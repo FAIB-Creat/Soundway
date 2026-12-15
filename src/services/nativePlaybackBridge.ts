@@ -929,10 +929,11 @@ function ensureNativeListenerAttached(): void {
       return;
     }
 
+    const isAdvancingPosition = (isTimeUpdateOnly && posMs > 0) || posMs > 50;
     const isActivelyPlayingOrAdvancing =
       (event.isPlaying === true && event.isBuffering !== true) ||
       event.state === 'PLAYING' ||
-      posMs > 0;
+      isAdvancingPosition;
 
     if (isActivelyPlayingOrAdvancing) {
       const idx = candidateIndex;
@@ -959,7 +960,7 @@ function ensureNativeListenerAttached(): void {
       if (durSec > 1) {
         sessionDurationSec = durSec;
       }
-      if (posMs > nativeBaselinePosMs + 150) {
+      if (posMs > nativeBaselinePosMs + 50 || (event.isPlaying === true && !event.isBuffering)) {
         nativeConfirmedPlaying = true;
         lockedEngine = 'native';
       }
@@ -981,6 +982,7 @@ function ensureNativeListenerAttached(): void {
     }
 
     if (event.state === 'LOADING') {
+      nativeLoadingClearedForSession = false;
       const keepPlaying = lastUserIntendedPlaying !== false;
       stampLocalMonotonicClock(posMs, keepPlaying, sessionPlaybackSpeed, true);
       if (!isTimeUpdateOnly) {
@@ -1235,9 +1237,9 @@ function tryHtml5CandidateOnCurrentUrl(seq: number, idx: number): void {
     const curSec = audio.currentTime || 0;
     const durSec =
       Number.isFinite(audio.duration) && audio.duration > 1 ? audio.duration : sessionDurationSec;
-    if (!html5ConfirmedPlaying && !audio.paused && (curSec >= baselineTimeSec + 0.15 || playingFired)) {
+    if (!html5ConfirmedPlaying && !audio.paused && (curSec > 0.05 || curSec >= baselineTimeSec + 0.05 || playingFired)) {
       playingFired = true;
-      if (curSec >= baselineTimeSec + 0.15) {
+      if (curSec > 0.05 || curSec >= baselineTimeSec + 0.05) {
         html5ConfirmedPlaying = true;
         lockedEngine = 'html5';
         clearHtmlStallWatchdog();
@@ -1332,7 +1334,7 @@ function tryHtml5CandidateOnCurrentUrl(seq: number, idx: number): void {
         1000
     );
 
-    if (html5ConfirmedPlaying || curSec >= baselineTimeSec + 0.15) {
+    if (html5ConfirmedPlaying || curSec > 0.05 || curSec >= baselineTimeSec + 0.05) {
       clearHtmlStallWatchdog();
       html5ConfirmedPlaying = true;
       lockedEngine = 'html5';

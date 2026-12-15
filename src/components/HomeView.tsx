@@ -1,8 +1,11 @@
-import { memo, type CSSProperties } from 'react';
-import { SlidersHorizontal, User, Play, Pause, Headphones, Loader2 } from 'lucide-react';
+import { memo, useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { SlidersHorizontal, Play, Pause, Headphones, Loader2, Disc3 } from 'lucide-react';
 import { MOOD_CATEGORIES, STARTER_TRACKS_BY_MOOD } from '../data/starterTracks';
 import {
+  filterDistinctHomeTracks,
   HOME_ERA_OPTIONS,
+  resolveCoverDisplayUrl,
+  subscribeCoverBlobReady,
   type HomeEraId,
   type PersonalizedHomeShelves,
 } from '../services/musicCatalog';
@@ -13,7 +16,50 @@ import type {
   Track,
 } from '../types/music';
 import { formatDuration, getEffectLabel } from '../utils/musicHelpers';
-import { TrackArtwork } from './TrackArtwork';
+
+function InstantCoverImage({
+  src,
+  alt,
+  className = '',
+  iconSize = 20,
+}: {
+  src?: string;
+  alt: string;
+  className?: string;
+  iconSize?: number;
+}) {
+  const [, setBlobTick] = useState(0);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
+  useEffect(() => subscribeCoverBlobReady(() => setBlobTick((n) => n + 1)), []);
+
+  const resolvedSrc = resolveCoverDisplayUrl(src);
+  if (failed) {
+    return (
+      <div
+        className={`flex items-center justify-center bg-gradient-to-br from-[#232329] to-[#121216] text-zinc-400 select-none ${className}`}
+      >
+        <Disc3 size={iconSize} />
+      </div>
+    );
+  }
+
+  return (
+    <img
+      src={resolvedSrc}
+      alt={alt}
+      loading="eager"
+      decoding="async"
+      fetchPriority="high"
+      onError={() => setFailed(true)}
+      className={`object-cover bg-[#141418] ${className}`}
+    />
+  );
+}
 
 interface HomeViewProps {
   selectedMood: MoodCategory;
@@ -21,8 +67,8 @@ interface HomeViewProps {
   tracks: Track[];
   youtubeTrendingTracks: Track[];
   crossPlatformHitTracks: Track[];
-  personalizedTracks: Track[];
-  personalizedSubtitle: string;
+  personalizedTracks?: Track[];
+  personalizedSubtitle?: string;
   personalizedShelves?: PersonalizedHomeShelves;
   isPersonalizedLoading?: boolean;
   selectedEra: HomeEraId;
@@ -47,10 +93,7 @@ export const HomeView = memo(function HomeView({
   tracks,
   youtubeTrendingTracks,
   crossPlatformHitTracks,
-  personalizedTracks,
-  personalizedSubtitle,
   personalizedShelves,
-  isPersonalizedLoading = false,
   selectedEra,
   onSelectEra,
   eraTracks,
@@ -72,7 +115,42 @@ export const HomeView = memo(function HomeView({
       : STARTER_TRACKS_BY_MOOD[selectedMood]?.length
       ? STARTER_TRACKS_BY_MOOD[selectedMood]
       : STARTER_TRACKS_BY_MOOD['Viral TikTok'];
-  const speedDialTracks = activeMoodTracks.slice(0, 9);
+
+  const {
+    forYouTracks,
+    speedDialTracks,
+    visibleYoutubeTrending,
+    visibleCrossPlatformHits,
+    visibleEraTracks,
+  } = useMemo(() => {
+    const usedIds = new Set<string>();
+    const usedCoreTitles = new Set<string>();
+    const forYou = personalizedShelves?.enabled
+      ? filterDistinctHomeTracks(
+          personalizedShelves.topShelfTracks || [],
+          usedIds,
+          usedCoreTitles,
+          6
+        )
+      : [];
+    const speedDial = filterDistinctHomeTracks(activeMoodTracks, usedIds, usedCoreTitles, 9);
+    const ytTrending = filterDistinctHomeTracks(youtubeTrendingTracks, usedIds, usedCoreTitles, 12);
+    const topHits = filterDistinctHomeTracks(crossPlatformHitTracks, usedIds, usedCoreTitles, 10);
+    const era = filterDistinctHomeTracks(eraTracks, usedIds, usedCoreTitles, 8);
+    return {
+      forYouTracks: forYou,
+      speedDialTracks: speedDial,
+      visibleYoutubeTrending: ytTrending,
+      visibleCrossPlatformHits: topHits,
+      visibleEraTracks: era,
+    };
+  }, [
+    personalizedShelves,
+    activeMoodTracks,
+    youtubeTrendingTracks,
+    crossPlatformHitTracks,
+    eraTracks,
+  ]);
 
   const handleCardMainTap = (track: Track, queue: Track[]) => {
     if (currentTrack?.id === track.id) {
@@ -136,25 +214,27 @@ export const HomeView = memo(function HomeView({
         })}
       </div>
 
-      {/* Personalized Beranda Shelves (rendered at top once user has listening history or likes) */}
-      {personalizedShelves?.enabled && personalizedShelves.topShelfTracks.length > 0 && (
-        <section className="space-y-3" aria-label={personalizedShelves.topShelfTitle}>
+      {/* At most ONE compact personalized shelf (hidden until user has repeat plays or likes) */}
+      {forYouTracks.length > 0 && (
+        <section className="space-y-3" aria-label={personalizedShelves?.topShelfTitle || 'Untuk Kamu'}>
           <div className="min-w-0">
             <h2 className="text-base sm:text-lg font-bold text-[#F4F4F5] tracking-tight truncate">
-              {personalizedShelves.topShelfTitle}
+              {personalizedShelves?.topShelfTitle || 'Untuk Kamu'}
             </h2>
-            <p className="text-xs text-[#71717A] truncate mt-0.5">
-              {personalizedShelves.topShelfSubtitle}
-            </p>
+            {personalizedShelves?.topShelfSubtitle && (
+              <p className="text-xs text-[#71717A] truncate mt-0.5">
+                {personalizedShelves.topShelfSubtitle}
+              </p>
+            )}
           </div>
 
           <div className="flex items-stretch gap-2.5 overflow-x-auto no-scrollbar pb-1 snap-x">
-            {personalizedShelves.topShelfTracks.slice(0, 10).map((track, idx) => {
+            {forYouTracks.map((track, idx) => {
               const isCurrent = currentTrack?.id === track.id;
               return (
                 <div
                   key={`top_shelf_${track.id}`}
-                  style={{ '--stagger-delay': `${Math.min(idx, 10) * 30}ms` } as CSSProperties}
+                  style={{ '--stagger-delay': `${Math.min(idx, 6) * 30}ms` } as CSSProperties}
                   className={`snap-start w-[244px] sm:w-[264px] shrink-0 rounded-xl p-2 flex items-center gap-2.5 animate-stagger-in perf-dial-card active:scale-[0.97] transition-all duration-150 ${
                     isCurrent
                       ? 'bg-white/[0.10]'
@@ -163,7 +243,7 @@ export const HomeView = memo(function HomeView({
                 >
                   <button
                     type="button"
-                    onClick={() => handleCardMainTap(track, personalizedShelves.topShelfTracks)}
+                    onClick={() => handleCardMainTap(track, forYouTracks)}
                     className="flex items-center gap-2.5 flex-1 min-w-0 text-left min-h-[44px]"
                     aria-label={
                       isCurrent
@@ -171,7 +251,7 @@ export const HomeView = memo(function HomeView({
                         : `Putar ${track.title}`
                     }
                   >
-                    <TrackArtwork
+                    <InstantCoverImage
                       src={track.artworkUrl}
                       alt={track.title}
                       className="w-12 h-12 rounded-lg shrink-0"
@@ -189,167 +269,7 @@ export const HomeView = memo(function HomeView({
 
                   <button
                     type="button"
-                    onClick={() => handleRightPlayButtonTap(track, personalizedShelves.topShelfTracks)}
-                    aria-label={
-                      isCurrent && isPlaying ? `Jeda ${track.title}` : `Putar ${track.title}`
-                    }
-                    className="min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center shrink-0 text-[#E4E4E7] hover:text-white hover:bg-white/[0.08] active:scale-95 transition-all"
-                  >
-                    {isCurrent && isLoading ? (
-                      <span className="flex items-center justify-center gap-0.5" aria-hidden="true">
-                        <span className="w-1 h-1 rounded-full bg-[#F4F4F5] micro-wave-dot" style={{ animationDelay: '0ms' }} />
-                        <span className="w-1 h-1 rounded-full bg-[#F4F4F5] micro-wave-dot" style={{ animationDelay: '150ms' }} />
-                        <span className="w-1 h-1 rounded-full bg-[#F4F4F5] micro-wave-dot" style={{ animationDelay: '300ms' }} />
-                      </span>
-                    ) : isCurrent && isPlaying ? (
-                      <Pause size={15} />
-                    ) : (
-                      <Play size={15} className="ml-0.5" />
-                    )}
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-      )}
-
-      {personalizedShelves?.enabled &&
-        personalizedShelves.artistShelves.map(
-          (shelf) =>
-            shelf.tracks.length > 0 && (
-              <section
-                key={`artist_shelf_${shelf.artistKey}`}
-                className="space-y-3"
-                aria-label={shelf.title}
-              >
-                <div className="min-w-0">
-                  <h2 className="text-base sm:text-lg font-bold text-[#F4F4F5] tracking-tight truncate">
-                    {shelf.title}
-                  </h2>
-                  <p className="text-xs text-[#71717A] truncate mt-0.5">{shelf.subtitle}</p>
-                </div>
-
-                <div className="flex items-stretch gap-2.5 overflow-x-auto no-scrollbar pb-1 snap-x">
-                  {shelf.tracks.slice(0, 10).map((track, idx) => {
-                    const isCurrent = currentTrack?.id === track.id;
-                    return (
-                      <div
-                        key={`artist_shelf_${shelf.artistKey}_${track.id}`}
-                        style={{ '--stagger-delay': `${Math.min(idx, 10) * 30}ms` } as CSSProperties}
-                        className={`snap-start w-[244px] sm:w-[264px] shrink-0 rounded-xl p-2 flex items-center gap-2.5 animate-stagger-in perf-dial-card active:scale-[0.97] transition-all duration-150 ${
-                          isCurrent
-                            ? 'bg-white/[0.10]'
-                            : 'bg-white/[0.04] hover:bg-white/[0.07]'
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => handleCardMainTap(track, shelf.tracks)}
-                          className="flex items-center gap-2.5 flex-1 min-w-0 text-left min-h-[44px]"
-                          aria-label={
-                            isCurrent
-                              ? `Buka pemutar penuh ${track.title}`
-                              : `Putar ${track.title}`
-                          }
-                        >
-                          <TrackArtwork
-                            src={track.artworkUrl}
-                            alt={track.title}
-                            className="w-12 h-12 rounded-lg shrink-0"
-                            iconSize={18}
-                          />
-                          <div className="min-w-0 flex-1">
-                            <p className="text-[13px] font-medium text-[#E4E4E7] truncate leading-snug">
-                              {track.title}
-                            </p>
-                            <p className="text-xs text-[#71717A] truncate mt-0.5 tabular-nums">
-                              {track.artist} · {formatDuration(track.duration)}
-                            </p>
-                          </div>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => handleRightPlayButtonTap(track, shelf.tracks)}
-                          aria-label={
-                            isCurrent && isPlaying ? `Jeda ${track.title}` : `Putar ${track.title}`
-                          }
-                          className="min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center shrink-0 text-[#E4E4E7] hover:text-white hover:bg-white/[0.08] active:scale-95 transition-all"
-                        >
-                          {isCurrent && isLoading ? (
-                            <span className="flex items-center justify-center gap-0.5" aria-hidden="true">
-                              <span className="w-1 h-1 rounded-full bg-[#F4F4F5] micro-wave-dot" style={{ animationDelay: '0ms' }} />
-                              <span className="w-1 h-1 rounded-full bg-[#F4F4F5] micro-wave-dot" style={{ animationDelay: '150ms' }} />
-                              <span className="w-1 h-1 rounded-full bg-[#F4F4F5] micro-wave-dot" style={{ animationDelay: '300ms' }} />
-                            </span>
-                          ) : isCurrent && isPlaying ? (
-                            <Pause size={15} />
-                          ) : (
-                            <Play size={15} className="ml-0.5" />
-                          )}
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              </section>
-            )
-        )}
-
-      {personalizedShelves?.enabled && personalizedShelves.vibeShelfTracks.length > 0 && (
-        <section className="space-y-3" aria-label={personalizedShelves.vibeShelfTitle}>
-          <div className="min-w-0">
-            <h2 className="text-base sm:text-lg font-bold text-[#F4F4F5] tracking-tight truncate">
-              {personalizedShelves.vibeShelfTitle}
-            </h2>
-            <p className="text-xs text-[#71717A] truncate mt-0.5">
-              {personalizedShelves.vibeShelfSubtitle}
-            </p>
-          </div>
-
-          <div className="flex items-stretch gap-2.5 overflow-x-auto no-scrollbar pb-1 snap-x">
-            {personalizedShelves.vibeShelfTracks.slice(0, 10).map((track, idx) => {
-              const isCurrent = currentTrack?.id === track.id;
-              return (
-                <div
-                  key={`vibe_shelf_${track.id}`}
-                  style={{ '--stagger-delay': `${Math.min(idx, 10) * 30}ms` } as CSSProperties}
-                  className={`snap-start w-[244px] sm:w-[264px] shrink-0 rounded-xl p-2 flex items-center gap-2.5 animate-stagger-in perf-dial-card active:scale-[0.97] transition-all duration-150 ${
-                    isCurrent
-                      ? 'bg-white/[0.10]'
-                      : 'bg-white/[0.04] hover:bg-white/[0.07]'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => handleCardMainTap(track, personalizedShelves.vibeShelfTracks)}
-                    className="flex items-center gap-2.5 flex-1 min-w-0 text-left min-h-[44px]"
-                    aria-label={
-                      isCurrent
-                        ? `Buka pemutar penuh ${track.title}`
-                        : `Putar ${track.title}`
-                    }
-                  >
-                    <TrackArtwork
-                      src={track.artworkUrl}
-                      alt={track.title}
-                      className="w-12 h-12 rounded-lg shrink-0"
-                      iconSize={18}
-                    />
-                    <div className="min-w-0 flex-1">
-                      <p className="text-[13px] font-medium text-[#E4E4E7] truncate leading-snug">
-                        {track.title}
-                      </p>
-                      <p className="text-xs text-[#71717A] truncate mt-0.5 tabular-nums">
-                        {track.artist} · {formatDuration(track.duration)}
-                      </p>
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => handleRightPlayButtonTap(track, personalizedShelves.vibeShelfTracks)}
+                    onClick={() => handleRightPlayButtonTap(track, forYouTracks)}
                     aria-label={
                       isCurrent && isPlaying ? `Jeda ${track.title}` : `Putar ${track.title}`
                     }
@@ -411,7 +331,7 @@ export const HomeView = memo(function HomeView({
                           ? `Buka pemutar penuh untuk ${track.title}`
                           : `Putar ${track.title} oleh ${track.artist}`
                       }
-                      onClick={() => handleCardMainTap(track, activeMoodTracks)}
+                      onClick={() => handleCardMainTap(track, speedDialTracks)}
                       className="w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 rounded-[10px]"
                     >
                       <div
@@ -421,7 +341,7 @@ export const HomeView = memo(function HomeView({
                             : ''
                         }`}
                       >
-                        <TrackArtwork
+                        <InstantCoverImage
                           src={track.artworkUrl}
                           alt={track.title}
                           className="w-full h-full transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:scale-[1.03]"
@@ -466,7 +386,7 @@ export const HomeView = memo(function HomeView({
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        handleRightPlayButtonTap(track, activeMoodTracks);
+                        handleRightPlayButtonTap(track, speedDialTracks);
                       }}
                       aria-label={
                         isCurrent && isPlaying
@@ -511,7 +431,7 @@ export const HomeView = memo(function HomeView({
               onClick={onOpenFullPlayer}
               className="flex items-center gap-3.5 text-left p-2.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.07] active:scale-[0.98] transition-all duration-150"
             >
-              <TrackArtwork
+              <InstantCoverImage
                 src={currentTrack.artworkUrl}
                 alt={currentTrack.title}
                 className="w-18 h-18 rounded-lg shrink-0"
@@ -552,7 +472,7 @@ export const HomeView = memo(function HomeView({
       </div>
 
       {/* Section 1: Sedang Viral di TikTok */}
-      {youtubeTrendingTracks.length > 0 && (
+      {visibleYoutubeTrending.length > 0 && (
         <section className="space-y-3" aria-label="Sedang Viral di TikTok">
           <div className="min-w-0">
             <h2 className="text-base sm:text-lg font-bold text-[#F4F4F5] tracking-tight truncate">
@@ -564,7 +484,7 @@ export const HomeView = memo(function HomeView({
           </div>
 
           <div className="flex items-stretch gap-2.5 overflow-x-auto no-scrollbar pb-1 snap-x">
-            {youtubeTrendingTracks.slice(0, 12).map((track, idx) => {
+            {visibleYoutubeTrending.map((track, idx) => {
               const isCurrent = currentTrack?.id === track.id;
               return (
                 <div
@@ -578,7 +498,7 @@ export const HomeView = memo(function HomeView({
                 >
                   <button
                     type="button"
-                    onClick={() => handleCardMainTap(track, youtubeTrendingTracks)}
+                    onClick={() => handleCardMainTap(track, visibleYoutubeTrending)}
                     className="flex items-center gap-2.5 flex-1 min-w-0 text-left min-h-[44px]"
                     aria-label={
                       isCurrent
@@ -586,7 +506,7 @@ export const HomeView = memo(function HomeView({
                         : `Putar ${track.title}`
                     }
                   >
-                    <TrackArtwork
+                    <InstantCoverImage
                       src={track.artworkUrl}
                       alt={track.title}
                       className="w-12 h-12 rounded-lg shrink-0"
@@ -604,7 +524,7 @@ export const HomeView = memo(function HomeView({
 
                   <button
                     type="button"
-                    onClick={() => handleRightPlayButtonTap(track, youtubeTrendingTracks)}
+                    onClick={() => handleRightPlayButtonTap(track, visibleYoutubeTrending)}
                     aria-label={
                       isCurrent && isPlaying ? `Jeda ${track.title}` : `Putar ${track.title}`
                     }
@@ -630,7 +550,7 @@ export const HomeView = memo(function HomeView({
       )}
 
       {/* Section 2: Soundway Top Hits */}
-      {crossPlatformHitTracks.length > 0 && (
+      {visibleCrossPlatformHits.length > 0 && (
         <section className="space-y-3" aria-label="Soundway Top Hits">
           <div className="min-w-0">
             <h2 className="text-base sm:text-lg font-bold text-[#F4F4F5] tracking-tight truncate">
@@ -642,7 +562,7 @@ export const HomeView = memo(function HomeView({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-            {crossPlatformHitTracks.slice(0, 10).map((track, idx) => {
+            {visibleCrossPlatformHits.map((track, idx) => {
               const isCurrent = currentTrack?.id === track.id;
               return (
                 <div
@@ -656,7 +576,7 @@ export const HomeView = memo(function HomeView({
                 >
                   <button
                     type="button"
-                    onClick={() => handleCardMainTap(track, crossPlatformHitTracks)}
+                    onClick={() => handleCardMainTap(track, visibleCrossPlatformHits)}
                     className="flex items-center gap-3 flex-1 min-w-0 text-left min-h-[44px]"
                     aria-label={
                       isCurrent
@@ -667,7 +587,7 @@ export const HomeView = memo(function HomeView({
                     <span className="w-5 text-xs font-mono tabular-nums text-[#71717A] text-center shrink-0">
                       {idx + 1}
                     </span>
-                    <TrackArtwork
+                    <InstantCoverImage
                       src={track.artworkUrl}
                       alt={track.title}
                       className="w-11 h-11 rounded-lg shrink-0"
@@ -685,7 +605,7 @@ export const HomeView = memo(function HomeView({
 
                   <button
                     type="button"
-                    onClick={() => handleRightPlayButtonTap(track, crossPlatformHitTracks)}
+                    onClick={() => handleRightPlayButtonTap(track, visibleCrossPlatformHits)}
                     aria-label={
                       isCurrent && isPlaying ? `Jeda ${track.title}` : `Putar ${track.title}`
                     }
@@ -710,97 +630,7 @@ export const HomeView = memo(function HomeView({
         </section>
       )}
 
-      {/* Section 3: Untuk Kamu (Berdasarkan Genre & Artis Favoritmu) */}
-      <section className="space-y-3" aria-label="Untuk Kamu">
-        <div className="min-w-0">
-          <h2 className="text-base sm:text-lg font-bold text-[#F4F4F5] tracking-tight truncate">
-            Untuk Kamu
-          </h2>
-          <p className="text-xs text-[#71717A] truncate mt-0.5">{personalizedSubtitle}</p>
-        </div>
-
-        {isPersonalizedLoading && personalizedTracks.length === 0 ? (
-          <div className="bg-white/[0.03] rounded-2xl p-6 flex items-center justify-center gap-2.5 text-xs text-[#A1A1AA]">
-            <Loader2 size={16} className="animate-spin text-[#F4F4F5]" />
-            <span>Menyiapkan rekomendasi sesuai seleramu...</span>
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-            {personalizedTracks.slice(0, 8).map((track, idx) => {
-              const isCurrent = currentTrack?.id === track.id;
-              return (
-                <div
-                  key={`for_you_${track.id}`}
-                  style={{ '--stagger-delay': `${Math.min(idx, 8) * 30}ms` } as CSSProperties}
-                  className={`flex items-center gap-2.5 px-2.5 py-2 rounded-xl animate-stagger-in perf-track-card active:scale-[0.98] transition-all duration-150 ${
-                    isCurrent
-                      ? 'bg-white/[0.09]'
-                      : 'hover:bg-white/[0.05]'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => handleCardMainTap(track, personalizedTracks)}
-                    className="flex items-center gap-3 flex-1 min-w-0 text-left min-h-[44px]"
-                    aria-label={
-                      isCurrent
-                        ? `Buka pemutar penuh ${track.title}`
-                        : `Putar ${track.title}`
-                    }
-                  >
-                    <TrackArtwork
-                      src={track.artworkUrl}
-                      alt={track.title}
-                      className="w-11 h-11 rounded-lg shrink-0"
-                      iconSize={18}
-                    />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        {isCurrent && isPlaying && !isLoading && (
-                          <span className="flex items-end gap-[2px] h-3 shrink-0" aria-hidden="true">
-                            <span className="w-[2px] h-full bg-[#F4F4F5] rounded-full eq-bar-1" />
-                            <span className="w-[2px] h-full bg-[#F4F4F5] rounded-full eq-bar-2" />
-                            <span className="w-[2px] h-full bg-[#D4D4D8] rounded-full eq-bar-3" />
-                          </span>
-                        )}
-                        <p className={`text-sm font-medium truncate ${isCurrent ? 'text-white' : 'text-[#E4E4E7]'}`}>
-                          {track.title}
-                        </p>
-                      </div>
-                      <p className="text-xs text-[#71717A] truncate mt-0.5 tabular-nums">
-                        {track.artist} · {formatDuration(track.duration)}
-                      </p>
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => handleRightPlayButtonTap(track, personalizedTracks)}
-                    aria-label={
-                      isCurrent && isPlaying ? `Jeda ${track.title}` : `Putar ${track.title}`
-                    }
-                    className="min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center shrink-0 text-[#D4D4D8] hover:text-white hover:bg-white/[0.08] active:scale-95 transition-all"
-                  >
-                    {isCurrent && isLoading ? (
-                      <span className="flex items-center justify-center gap-0.5" aria-hidden="true">
-                        <span className="w-1 h-1 rounded-full bg-[#F4F4F5] micro-wave-dot" style={{ animationDelay: '0ms' }} />
-                        <span className="w-1 h-1 rounded-full bg-[#F4F4F5] micro-wave-dot" style={{ animationDelay: '150ms' }} />
-                        <span className="w-1 h-1 rounded-full bg-[#F4F4F5] micro-wave-dot" style={{ animationDelay: '300ms' }} />
-                      </span>
-                    ) : isCurrent && isPlaying ? (
-                      <Pause size={15} />
-                    ) : (
-                      <Play size={15} className="ml-0.5" />
-                    )}
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </section>
-
-      {/* Section 4: Jelajahi Era & Genre */}
+      {/* Section 3: Jelajahi Era & Genre */}
       <section className="space-y-3" aria-label="Jelajahi Era dan Genre">
         <div className="min-w-0">
           <h2 className="text-base sm:text-lg font-bold text-[#F4F4F5] tracking-tight truncate">
@@ -831,14 +661,14 @@ export const HomeView = memo(function HomeView({
           })}
         </div>
 
-        {isEraLoading && eraTracks.length === 0 ? (
+        {isEraLoading && visibleEraTracks.length === 0 ? (
           <div className="bg-white/[0.03] rounded-2xl p-6 flex items-center justify-center gap-2.5 text-xs text-[#A1A1AA]">
             <Loader2 size={16} className="animate-spin text-[#F4F4F5]" />
             <span>Memuat koleksi lagu pilihan...</span>
           </div>
         ) : (
           <div className="divide-y divide-white/[0.05]">
-            {eraTracks.slice(0, 8).map((track, idx) => {
+            {visibleEraTracks.map((track, idx) => {
               const isCurrent = currentTrack?.id === track.id;
               return (
                 <div
@@ -850,7 +680,7 @@ export const HomeView = memo(function HomeView({
                 >
                   <button
                     type="button"
-                    onClick={() => handleCardMainTap(track, eraTracks)}
+                    onClick={() => handleCardMainTap(track, visibleEraTracks)}
                     className="flex items-center gap-3 flex-1 min-w-0 text-left min-h-[44px]"
                     aria-label={
                       isCurrent
@@ -858,7 +688,7 @@ export const HomeView = memo(function HomeView({
                         : `Putar ${track.title}`
                     }
                   >
-                    <TrackArtwork
+                    <InstantCoverImage
                       src={track.artworkUrl}
                       alt={track.title}
                       className="w-11 h-11 rounded-lg shrink-0"
@@ -885,7 +715,7 @@ export const HomeView = memo(function HomeView({
 
                   <button
                     type="button"
-                    onClick={() => handleRightPlayButtonTap(track, eraTracks)}
+                    onClick={() => handleRightPlayButtonTap(track, visibleEraTracks)}
                     aria-label={
                       isCurrent && isPlaying ? `Jeda ${track.title}` : `Putar ${track.title}`
                     }

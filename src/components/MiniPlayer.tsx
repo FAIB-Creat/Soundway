@@ -6,7 +6,7 @@ import {
   useTransform,
   type PanInfo,
 } from 'motion/react';
-import { Pause, Play, SkipBack, SkipForward } from 'lucide-react';
+import { Disc3, Pause, Play, SkipBack, SkipForward } from 'lucide-react';
 import { soundclubEngine } from '../audio/soundclubEngine';
 import {
   evaluateLyricsTimeline,
@@ -14,14 +14,15 @@ import {
   getCachedLyrics,
   type LyricsResult,
 } from '../services/lyricsService';
+import { resolveCoverDisplayUrl, subscribeCoverBlobReady } from '../services/musicCatalog';
 import type { SoundEffectMode, Track } from '../types/music';
 import { getEffectLabel } from '../utils/musicHelpers';
-import { TrackArtwork } from './TrackArtwork';
 
 interface MiniPlayerProps {
   track: Track;
   isPlaying: boolean;
   isLoading: boolean;
+  currentTime?: number;
   effect: SoundEffectMode;
   eightDActive?: boolean;
   progressPercent?: number;
@@ -31,6 +32,50 @@ interface MiniPlayerProps {
   onTogglePlay: () => void;
   onNext: () => void;
   onPrev: () => void;
+}
+
+function InstantCoverImage({
+  src,
+  alt,
+  className = '',
+  iconSize = 16,
+}: {
+  src?: string;
+  alt: string;
+  className?: string;
+  iconSize?: number;
+}) {
+  const [, setBlobTick] = useState(0);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
+  useEffect(() => subscribeCoverBlobReady(() => setBlobTick((n) => n + 1)), []);
+
+  const resolvedSrc = resolveCoverDisplayUrl(src);
+  if (failed) {
+    return (
+      <div
+        className={`flex items-center justify-center bg-gradient-to-br from-[#232329] to-[#121216] text-zinc-400 select-none ${className}`}
+      >
+        <Disc3 size={iconSize} />
+      </div>
+    );
+  }
+
+  return (
+    <img
+      src={resolvedSrc}
+      alt={alt}
+      loading="eager"
+      decoding="async"
+      fetchPriority="high"
+      onError={() => setFailed(true)}
+      className={`object-cover bg-[#141418] ${className}`}
+    />
+  );
 }
 
 const RING_SIZE = 44;
@@ -151,6 +196,7 @@ export const MiniPlayer = memo(function MiniPlayer({
   track,
   isPlaying,
   isLoading,
+  currentTime = 0,
   effect,
   eightDActive = false,
   progressPercent = 0,
@@ -161,6 +207,7 @@ export const MiniPlayer = memo(function MiniPlayer({
   onNext,
   onPrev,
 }: MiniPlayerProps) {
+  const showLoadingSpinner = isLoading && !isPlaying && currentTime < 0.05;
   const modeLabel = useMemo(
     () => getSonicModeLabel(effect, eightDActive),
     [effect, eightDActive]
@@ -271,8 +318,8 @@ export const MiniPlayer = memo(function MiniPlayer({
     onExpand();
   };
 
-  const displayingLyric = Boolean(isPlaying && !isLoading && activeLyricLine && !showArtistSlice);
-  const subtitleKey = isLoading
+  const displayingLyric = Boolean(isPlaying && !showLoadingSpinner && activeLyricLine && !showArtistSlice);
+  const subtitleKey = showLoadingSpinner
     ? 'loading'
     : displayingLyric
     ? `lyric:${activeLyricLine}`
@@ -286,8 +333,8 @@ export const MiniPlayer = memo(function MiniPlayer({
         className="pointer-events-none absolute -inset-x-1 -bottom-2 top-1.5 rounded-full transition-[background,opacity,transform] duration-500"
         style={{
           background: `radial-gradient(62% 115% at 18% 60%, ${glowColor}5C 0%, ${glowColor}24 44%, rgba(10,10,12,0) 76%)`,
-          opacity: isPlaying && !isLoading ? 0.55 : 0.32,
-          transform: isPlaying && !isLoading ? 'scale(1.01)' : 'scale(0.985)',
+          opacity: isPlaying && !showLoadingSpinner ? 0.55 : 0.32,
+          transform: isPlaying && !showLoadingSpinner ? 'scale(1.01)' : 'scale(0.985)',
         }}
       />
 
@@ -349,19 +396,19 @@ export const MiniPlayer = memo(function MiniPlayer({
               <div
                 className="relative w-full h-full rounded-full overflow-hidden bg-[#0A0A0C] animate-vinyl-spin"
                 style={{
-                  animationPlayState: isPlaying && !isLoading ? 'running' : 'paused',
+                  animationPlayState: isPlaying && !showLoadingSpinner ? 'running' : 'paused',
                 }}
               >
-                <AnimatePresence mode="popLayout">
+                <AnimatePresence mode="popLayout" initial={false}>
                   <motion.div
                     key={track.id}
-                    initial={{ opacity: 0 }}
+                    initial={false}
                     animate={{ opacity: 1 }}
                     exit={{ opacity: 0 }}
-                    transition={{ duration: 0.4, ease: [0.22, 1, 0.36, 1] }}
+                    transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
                     className="w-full h-full"
                   >
-                    <TrackArtwork
+                    <InstantCoverImage
                       src={track.artworkUrl}
                       alt={track.title}
                       className="w-full h-full rounded-full"
@@ -386,21 +433,6 @@ export const MiniPlayer = memo(function MiniPlayer({
                 aria-hidden="true"
                 className="pointer-events-none absolute inset-0 m-auto w-2.5 h-2.5 rounded-full bg-[#0A0A0C] ring-1 ring-white/40 shadow-[0_0_4px_rgba(0,0,0,0.9)]"
               />
-
-              {isLoading && (
-                <div
-                  aria-hidden="true"
-                  className="pointer-events-none absolute inset-0 rounded-full overflow-hidden"
-                >
-                  <div
-                    className="animate-shimmer absolute inset-y-0 left-0 w-[70%]"
-                    style={{
-                      background:
-                        'linear-gradient(110deg, transparent 20%, rgba(255,255,255,0.34) 50%, transparent 80%)',
-                    }}
-                  />
-                </div>
-              )}
             </div>
 
             {/* Track Title + 4-Bar Micro-Equalizer + Alternating Artist/Lyric Ticker */}
@@ -412,7 +444,7 @@ export const MiniPlayer = memo(function MiniPlayer({
               <div className="flex items-center gap-1.5 min-w-0 mt-0.5 h-4 overflow-hidden">
                 <LiveMicroEqualizer
                   isPlaying={isPlaying}
-                  isLoading={isLoading}
+                  isLoading={showLoadingSpinner}
                   effect={effect}
                   glowColor={glowColor}
                 />
@@ -431,7 +463,7 @@ export const MiniPlayer = memo(function MiniPlayer({
                           : 'text-[#A1A1AA]'
                       }`}
                     >
-                      {isLoading
+                      {showLoadingSpinner
                         ? 'Menyiapkan audio...'
                         : displayingLyric
                         ? activeLyricLine
@@ -448,13 +480,13 @@ export const MiniPlayer = memo(function MiniPlayer({
             type="button"
             onPointerDown={(e) => e.stopPropagation()}
             onClick={onTogglePlay}
-            aria-label={isLoading ? 'Menyiapkan audio' : isPlaying ? 'Jeda lagu' : 'Putar lagu'}
+            aria-label={showLoadingSpinner ? 'Menyiapkan audio' : isPlaying ? 'Jeda lagu' : 'Putar lagu'}
             className="relative w-11 h-11 rounded-full flex items-center justify-center text-[#F4F4F5] hover:bg-white/[0.06] active:scale-95 transition-transform shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
           >
             <MiniPlayerProgressRing trackId={track.id} initialPercent={progressPercent} />
 
             <span className="relative z-10 flex items-center justify-center">
-              {isLoading ? (
+              {showLoadingSpinner ? (
                 <span className="flex items-center justify-center gap-0.5" aria-hidden="true">
                   <span
                     className="w-1 h-1 rounded-full bg-[#F4F4F5] micro-wave-dot"

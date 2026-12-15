@@ -627,16 +627,92 @@ export function getDominantTasteSummary(
   };
 }
 
+export function isSongQualifiedForForYou(
+  metric: SongTasteMetric,
+  likedIdSet?: Set<string>,
+  likedIdentitySet?: Set<string>
+): boolean {
+  if (!metric || !metric.track || !metric.track.id || !metric.track.title) return false;
+  const identity = normalizeTrackIdentityKey(metric.track.title, metric.track.artist);
+  const liked = Boolean(
+    metric.isLiked ||
+      likedIdSet?.has(metric.track.id) ||
+      (identity && identity !== '::' && likedIdentitySet?.has(identity))
+  );
+  if (metric.earlySkipCount > 0 && metric.completedCount === 0 && !liked) {
+    return false;
+  }
+  return metric.completedCount >= 2 || metric.playCount >= 3 || liked;
+}
+
+export function getQualifiedForYouTracks(
+  profile?: TasteProfileState,
+  likedTracks: Track[] = [],
+  limit = 6
+): Track[] {
+  const active = profile || readTasteProfile();
+  const likedIdSet = new Set(likedTracks.map((t) => t.id).filter(Boolean));
+  const likedIdentitySet = new Set(
+    likedTracks
+      .map((t) => normalizeTrackIdentityKey(t.title, t.artist))
+      .filter((k) => Boolean(k && k !== '::'))
+  );
+
+  const scored: Array<{ track: Track; score: number }> = [];
+  const seenKeys = new Set<string>();
+
+  for (const metric of Object.values(active.songs)) {
+    if (!isSongQualifiedForForYou(metric, likedIdSet, likedIdentitySet)) continue;
+    const t = metric.track;
+    const identity = normalizeTrackIdentityKey(t.title, t.artist);
+    const liked = Boolean(
+      metric.isLiked ||
+        likedIdSet.has(t.id) ||
+        (identity && identity !== '::' && likedIdentitySet.has(identity))
+    );
+    const score =
+      (liked ? 24 : 0) +
+      metric.completedCount * 14 +
+      metric.playCount * 7 -
+      metric.earlySkipCount * 6 +
+      metric.lastPlayedAt / 1e12;
+    scored.push({ track: t, score });
+    seenKeys.add(t.id);
+    if (identity && identity !== '::') seenKeys.add(identity);
+  }
+
+  for (const liked of likedTracks) {
+    if (!liked || !liked.id || !liked.title) continue;
+    const identity = normalizeTrackIdentityKey(liked.title, liked.artist);
+    if (seenKeys.has(liked.id) || (identity && identity !== '::' && seenKeys.has(identity))) {
+      continue;
+    }
+    scored.push({ track: liked, score: 24 });
+    seenKeys.add(liked.id);
+    if (identity && identity !== '::') seenKeys.add(identity);
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+
+  const out: Track[] = [];
+  const outIds = new Set<string>();
+  const outCores = new Set<string>();
+  for (const entry of scored) {
+    const t = entry.track;
+    if (outIds.has(t.id)) continue;
+    const core = extractCoreTitle(t.title);
+    if (core && outCores.has(core)) continue;
+    outIds.add(t.id);
+    if (core) outCores.add(core);
+    out.push(t);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
 export function isHomePersonalizationEligible(
   profile?: TasteProfileState,
   likedTracks: Track[] = []
 ): boolean {
-  const active = profile || readTasteProfile();
-  if (likedTracks.length >= 1) return true;
-  if (active.totalPlays >= 2) return true;
-  const recordedSongPlays = Object.values(active.songs).reduce(
-    (sum, s) => sum + s.playCount + s.completedCount,
-    0
-  );
-  return recordedSongPlays >= 2;
+  return getQualifiedForYouTracks(profile, likedTracks, 1).length > 0;
 }

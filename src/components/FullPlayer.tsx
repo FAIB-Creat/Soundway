@@ -40,6 +40,7 @@ import {
   getLocalMonotonicClockState,
   isNativeAndroidPlatform,
 } from '../services/nativePlaybackBridge';
+import { resolveCoverDisplayUrl, subscribeCoverBlobReady } from '../services/musicCatalog';
 import type {
   AudioDeviceStatus,
   LyricsTextSize,
@@ -49,7 +50,51 @@ import type {
 } from '../types/music';
 import { formatDuration } from '../utils/musicHelpers';
 import { AmbientMeshGlow } from './AmbientMeshGlow';
-import { TrackArtwork, useAdaptiveGlowColor } from './TrackArtwork';
+import { useAdaptiveGlowColor } from './TrackArtwork';
+
+function InstantCoverImage({
+  src,
+  alt,
+  className = '',
+  iconSize = 52,
+}: {
+  src?: string;
+  alt: string;
+  className?: string;
+  iconSize?: number;
+}) {
+  const [, setBlobTick] = useState(0);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
+  useEffect(() => subscribeCoverBlobReady(() => setBlobTick((n) => n + 1)), []);
+
+  const resolvedSrc = resolveCoverDisplayUrl(src);
+  if (failed) {
+    return (
+      <div
+        className={`flex items-center justify-center bg-gradient-to-br from-[#232329] to-[#121216] text-zinc-400 select-none ${className}`}
+      >
+        <Disc3 size={iconSize} />
+      </div>
+    );
+  }
+
+  return (
+    <img
+      src={resolvedSrc}
+      alt={alt}
+      loading="eager"
+      decoding="async"
+      fetchPriority="high"
+      onError={() => setFailed(true)}
+      className={`object-cover bg-[#141418] ${className}`}
+    />
+  );
+}
 
 interface FullPlayerProps {
   track: Track;
@@ -84,7 +129,7 @@ interface FullPlayerProps {
 
 const COVER_TRANSITION_VARIANTS = {
   enter: {
-    opacity: 0.6,
+    opacity: 1,
     scale: 0.96,
   },
   center: {
@@ -572,6 +617,7 @@ export const FullPlayer = memo(function FullPlayer({
   onSelectEffect,
   onSaveToPlaylist,
 }: FullPlayerProps) {
+  const showLoadingSpinner = isLoading && !isPlaying && currentTime < 0.05;
   const glowColor = useAdaptiveGlowColor(track.artworkUrl, track.fallbackColor || '#71717A');
   const safeDuration = duration > 0 ? duration : track.duration > 0 ? track.duration : 210;
   const [coverScale] = useState(1);
@@ -1447,7 +1493,7 @@ export const FullPlayer = memo(function FullPlayer({
                       style={{ willChange: 'transform, opacity' }}
                       className="w-full h-full"
                     >
-                      <TrackArtwork
+                      <InstantCoverImage
                         src={track.artworkUrl}
                         alt={track.title}
                         className="w-full h-full object-cover"
@@ -1455,29 +1501,13 @@ export const FullPlayer = memo(function FullPlayer({
                       />
                     </motion.div>
                   </AnimatePresence>
-
-                  {/* Silk light shimmer sweep across album cover during buffering */}
-                  {isLoading && (
-                    <div
-                      aria-hidden="true"
-                      className="pointer-events-none absolute inset-0 overflow-hidden bg-black/15"
-                    >
-                      <div
-                        className="animate-shimmer absolute inset-y-0 left-0 w-[68%]"
-                        style={{
-                          background:
-                            'linear-gradient(110deg, transparent 15%, rgba(255,255,255,0.16) 45%, rgba(255,255,255,0.34) 50%, rgba(255,255,255,0.16) 55%, transparent 85%)',
-                        }}
-                      />
-                    </div>
-                  )}
                 </div>
 
                 <SmoothLiquidAuroraWave
                   trackId={track.id}
                   isPlaying={isPlaying}
-                  isLoading={isLoading}
-                  paused={lyricsOpen || (!isPlaying && !isLoading)}
+                  isLoading={showLoadingSpinner}
+                  paused={lyricsOpen || (!isPlaying && !showLoadingSpinner)}
                   effect={effect}
                   glowColor={glowColor}
                 />
@@ -1586,7 +1616,7 @@ export const FullPlayer = memo(function FullPlayer({
           </button>
 
           <div className="relative flex items-center justify-center">
-            {isLoading && (
+            {showLoadingSpinner && (
               <>
                 <span
                   aria-hidden="true"
@@ -1610,13 +1640,13 @@ export const FullPlayer = memo(function FullPlayer({
             <button
               type="button"
               onClick={onTogglePlay}
-              aria-label={isLoading ? 'Menyiapkan audio' : isPlaying ? 'Jeda lagu' : 'Putar lagu'}
+              aria-label={showLoadingSpinner ? 'Menyiapkan audio' : isPlaying ? 'Jeda lagu' : 'Putar lagu'}
               className="relative z-10 w-18 h-18 rounded-full bg-[#F4F4F5] text-[#0A0A0C] flex items-center justify-center hover:bg-white active:scale-95 transition-all"
               style={{
                 boxShadow: `0 0 38px ${glowColor}70, 0 10px 30px rgba(0, 0, 0, 0.55)`,
               }}
             >
-              {isLoading ? (
+              {showLoadingSpinner ? (
                 <span className="flex items-center justify-center gap-1.5" aria-hidden="true">
                   <span
                     className="w-1.5 h-1.5 rounded-full bg-[#0A0A0C] micro-wave-dot"

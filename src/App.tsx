@@ -7,27 +7,32 @@ import { soundclubEngine, type EngineSnapshot } from './audio/soundclubEngine';
 import { useAudioOutputDevice } from './hooks/useAudioOutputDevice';
 import {
   appendRecommendationsToQueueTail,
+  ARTWORK_CACHE_STORAGE_KEY,
   buildPersonalizedHomeShelves,
   deduplicateTracksByTitle,
-  enrichPersonalizedHomeShelves,
   fetchExploreEraOrGenre,
   fetchPersonalizedRecommendations,
   fetchSmartAutoDjExpansion,
   filterUnplayedTracks,
   getCachedPlayableTrack,
+  HOME_SNAPSHOT_STORAGE_KEY,
   isCleanQualityTrack,
   LATIN_CATALOG_VERSION_KEY,
   normalizeTitleDedupeKey,
   prewarmNextTrackMetadataOnly,
+  prewarmTopCoverArt,
   purgeLegacyStreamCaches,
   purgeStaleSearchCatalogCaches,
+  readHomeSnapshotFromStorage,
   resolveFreshBackupStreams,
   resolveNextQueueStep,
   resolvePrevQueueStep,
   resolveTrackPlayable,
+  saveHomeSnapshotToStorage,
   searchAllCatalogs,
   toNotificationThumbnailUrl,
   VIRAL_DATA_VERSION_STORAGE_KEY,
+  withGuaranteedTrackArtworks,
   type HomeEraId,
   type PersonalizedHomeShelves,
 } from './services/musicCatalog';
@@ -86,6 +91,7 @@ import {
   registerAuthoritativePositionProvider,
   registerNativeAppActiveListener,
   registerNativeMediaActionHandlers,
+  registerNativePlaybackStateListener,
   requestOverlayPermission,
   setNativePlaybackSpeed,
   setNextTrack,
@@ -294,24 +300,36 @@ function readStoredLiked(): Track[] {
   }
 }
 
-const CURATED_TOP_HITS: Track[] = deduplicateTracksByTitle([
-  ...(STARTER_TRACKS_BY_MOOD['Viral TikTok'] || []),
-  ...(STARTER_TRACKS_BY_MOOD['Senang'] || []),
-  ...(STARTER_TRACKS_BY_MOOD['Bersantai'] || []),
-  ...(STARTER_TRACKS_BY_MOOD['Jedag-Jedug'] || []),
-]).slice(0, 10);
+const CURATED_TOP_HITS: Track[] = withGuaranteedTrackArtworks(
+  deduplicateTracksByTitle([
+    ...(STARTER_TRACKS_BY_MOOD['Viral TikTok'] || []),
+    ...(STARTER_TRACKS_BY_MOOD['Senang'] || []),
+    ...(STARTER_TRACKS_BY_MOOD['Bersantai'] || []),
+    ...(STARTER_TRACKS_BY_MOOD['Jedag-Jedug'] || []),
+  ]).slice(0, 10)
+);
+
+const INITIAL_HOME_SNAPSHOT = readHomeSnapshotFromStorage();
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('beranda');
-  const [selectedMood, setSelectedMood] = useState<MoodCategory>('Viral TikTok');
-
-  const [homeTracks, setHomeTracks] = useState<Track[]>(
-    () => STARTER_TRACKS_BY_MOOD['Viral TikTok'] || []
+  const [selectedMood, setSelectedMood] = useState<MoodCategory>(
+    () => INITIAL_HOME_SNAPSHOT?.selectedMood || 'Viral TikTok'
   );
+
+  const [homeTracks, setHomeTracks] = useState<Track[]>(() => {
+    if (INITIAL_HOME_SNAPSHOT?.homeTracks && INITIAL_HOME_SNAPSHOT.homeTracks.length > 0) {
+      return INITIAL_HOME_SNAPSHOT.homeTracks;
+    }
+    const moodKey = INITIAL_HOME_SNAPSHOT?.selectedMood || 'Viral TikTok';
+    return withGuaranteedTrackArtworks(
+      STARTER_TRACKS_BY_MOOD[moodKey] || STARTER_TRACKS_BY_MOOD['Viral TikTok'] || []
+    );
+  });
   const [isHomeLoading] = useState(false);
 
-  const [youtubeTrendingTracks] = useState<Track[]>(
-    () => STARTER_TRACKS_BY_MOOD['Viral TikTok'] || []
+  const [youtubeTrendingTracks] = useState<Track[]>(() =>
+    withGuaranteedTrackArtworks(STARTER_TRACKS_BY_MOOD['Viral TikTok'] || [])
   );
   const [crossPlatformHitTracks] = useState<Track[]>(() => CURATED_TOP_HITS);
 
@@ -327,11 +345,17 @@ export default function App() {
     tasteProfileRef.current = tasteProfile;
   }, [tasteProfile]);
 
-  const [personalizedTracks, setPersonalizedTracks] = useState<Track[]>([]);
+  const [personalizedTracks, setPersonalizedTracks] = useState<Track[]>(
+    () => INITIAL_HOME_SNAPSHOT?.personalizedTracks || []
+  );
   const [isPersonalizedLoading, setIsPersonalizedLoading] = useState(false);
 
-  const [selectedEra, setSelectedEra] = useState<HomeEraId>('terkini_2026');
-  const [eraTracks, setEraTracks] = useState<Track[]>([]);
+  const [selectedEra, setSelectedEra] = useState<HomeEraId>(
+    () => INITIAL_HOME_SNAPSHOT?.selectedEra || 'terkini_2026'
+  );
+  const [eraTracks, setEraTracks] = useState<Track[]>(
+    () => INITIAL_HOME_SNAPSHOT?.eraTracks || []
+  );
   const [isEraLoading, setIsEraLoading] = useState(false);
 
   const [queue, setQueue] = useState<Track[]>([]);
@@ -448,6 +472,8 @@ export default function App() {
         'soundway_overlay_prompt_dismissed_v1',
         VIRAL_DATA_VERSION_STORAGE_KEY,
         LATIN_CATALOG_VERSION_KEY,
+        ARTWORK_CACHE_STORAGE_KEY,
+        HOME_SNAPSHOT_STORAGE_KEY,
         'soundway_stream_cache_v466_complete',
         'soundway_audio_resolver_cache_v466',
       ]);
@@ -498,9 +524,11 @@ export default function App() {
 
   // Lock Home Viral TikTok & mood feeds permanently to curated authentic lists (never overwrite with random RSS/chart feeds)
   useEffect(() => {
-    const curatedForMood =
-      STARTER_TRACKS_BY_MOOD[selectedMood] || STARTER_TRACKS_BY_MOOD['Viral TikTok'] || [];
+    const curatedForMood = withGuaranteedTrackArtworks(
+      STARTER_TRACKS_BY_MOOD[selectedMood] || STARTER_TRACKS_BY_MOOD['Viral TikTok'] || []
+    );
     setHomeTracks(curatedForMood);
+    prewarmTopCoverArt(curatedForMood, 24);
     if (!currentTrackRef.current && queueRef.current.length === 0 && curatedForMood.length > 0) {
       currentQueueIndexRef.current = 0;
       syncQueue(curatedForMood);
@@ -1097,19 +1125,23 @@ export default function App() {
       masterVolumeRef.current = snap.masterVolume;
       setMasterVolume(snap.masterVolume);
       const now = Date.now();
+      const audioAdvancing = snap.currentTime > 0.05 && (snap.isPlaying || userIntentPlayRef.current);
+      const effectiveLoading = audioAdvancing ? false : snap.isLoading;
       const withinUserActionLock =
         now - lastUserActionAtRef.current < 800 && userActionIntentRef.current !== null;
       if (withinUserActionLock) {
         const lockedPlaying = Boolean(userActionIntentRef.current);
         setEngineState({
           ...snap,
+          isLoading: audioAdvancing ? false : effectiveLoading,
           isPlaying: lockedPlaying,
         });
         return;
       }
-      if (snap.isLoading && userIntentPlayRef.current && !snap.isPlaying) {
+      if (effectiveLoading && userIntentPlayRef.current && !snap.isPlaying) {
         setEngineState({
           ...snap,
+          isLoading: effectiveLoading,
           isPlaying: true,
         });
         return;
@@ -1123,11 +1155,42 @@ export default function App() {
       ) {
         setEngineState({
           ...snap,
+          isLoading: effectiveLoading,
           isPlaying: true,
         });
         return;
       }
-      setEngineState(snap);
+      setEngineState({
+        ...snap,
+        isLoading: effectiveLoading,
+      });
+    });
+    const unsubNativeState = registerNativePlaybackStateListener((event) => {
+      const activeTrackId = currentTrackRef.current?.id;
+      if (event.trackId && activeTrackId && event.trackId !== activeTrackId) {
+        return;
+      }
+      const posSec = Math.max(0, (event.positionMs || 0) / 1000);
+      const isPlayingReady =
+        (event.state === 'PLAYING' && event.isPlaying !== false && event.isBuffering !== true) ||
+        (event.positionMs > 50 &&
+          event.state !== 'PAUSED' &&
+          event.state !== 'IDLE' &&
+          event.state !== 'ENDED' &&
+          event.state !== 'ERROR');
+      if (isPlayingReady) {
+        engineIsLoadingRef.current = false;
+        engineIsPlayingRef.current = true;
+        setEngineState((prev) => {
+          if (!prev.isLoading && prev.isPlaying) return prev;
+          return {
+            ...prev,
+            isLoading: false,
+            isPlaying: true,
+            currentTime: Math.max(prev.currentTime, posSec),
+          };
+        });
+      }
     });
     const unsubAutoDisable = soundclubEngine.subscribeEightDAutoDisable((msg) => {
       showAudioToast(msg);
@@ -1141,6 +1204,7 @@ export default function App() {
     return () => {
       soundclubEngine.setBackupStreamResolver(null);
       unsubEngine();
+      unsubNativeState();
       unsubAutoDisable();
       unsubPlaybackError();
     };
@@ -1212,6 +1276,21 @@ export default function App() {
     return soundclubEngine.subscribeProgress(({ currentTime, duration }) => {
       if (duration > 0) {
         engineDurationRef.current = duration;
+      }
+      if (currentTime > 0.05 && engineIsLoadingRef.current && userIntentPlayRef.current !== false) {
+        engineIsLoadingRef.current = false;
+        engineIsPlayingRef.current = true;
+        setEngineState((prev) =>
+          prev.isLoading
+            ? {
+                ...prev,
+                isLoading: false,
+                isPlaying: true,
+                currentTime,
+                ...(duration > 0 ? { duration } : {}),
+              }
+            : prev
+        );
       }
       const track = currentTrackRef.current;
       if (!track) return;
@@ -1356,31 +1435,35 @@ export default function App() {
   );
 
   useEffect(() => {
-    setPersonalizedShelves((prev) => {
-      const immediate = buildPersonalizedHomeShelves(tasteProfile, likedTracks);
-      if (!immediate.enabled) return immediate;
-      return {
-        ...immediate,
-        artistShelves: immediate.artistShelves.map((shelf) => {
-          const prevMatch = prev.artistShelves.find((p) => p.artistKey === shelf.artistKey);
-          if (!prevMatch || prevMatch.tracks.length <= shelf.tracks.length) return shelf;
-          const seen = new Set(shelf.tracks.map((t) => t.id));
-          const merged = [...shelf.tracks, ...prevMatch.tracks.filter((t) => !seen.has(t.id))];
-          return { ...shelf, tracks: merged.slice(0, 10) };
-        }),
-      };
-    });
-
-    let active = true;
-    void enrichPersonalizedHomeShelves(tasteProfile, likedTracks)
-      .then((enriched) => {
-        if (active) setPersonalizedShelves(enriched);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
+    setPersonalizedShelves(buildPersonalizedHomeShelves(tasteProfile, likedTracks));
   }, [tasteProfile, likedTracks]);
+
+  useEffect(() => {
+    saveHomeSnapshotToStorage({
+      selectedMood,
+      homeTracks,
+      personalizedTracks,
+      selectedEra,
+      eraTracks,
+      personalizedShelves,
+    });
+    prewarmTopCoverArt(
+      [
+        ...(personalizedShelves.topShelfTracks || []),
+        ...homeTracks,
+        ...personalizedTracks,
+        ...eraTracks,
+      ],
+      24
+    );
+  }, [
+    selectedMood,
+    homeTracks,
+    personalizedTracks,
+    selectedEra,
+    eraTracks,
+    personalizedShelves,
+  ]);
 
   const topUpQueueTailInBackground = useCallback(
     (seedTrack: Track, contextId: number) => {
@@ -3320,6 +3403,7 @@ export default function App() {
                   track={currentTrack}
                   isPlaying={engineState.isPlaying}
                   isLoading={engineState.isLoading}
+                  currentTime={engineState.currentTime}
                   effect={engineState.effect}
                   eightDActive={
                     engineState.deviceStatus.eightDActive &&
@@ -3380,6 +3464,7 @@ export default function App() {
                 transitionDirection={trackTransitionDir}
                 isPlaying={engineState.isPlaying}
                 isLoading={engineState.isLoading}
+                currentTime={engineState.currentTime}
                 duration={engineState.duration}
                 effect={engineState.effect}
                 deviceStatus={engineState.deviceStatus}

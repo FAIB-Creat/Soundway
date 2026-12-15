@@ -343,6 +343,7 @@ public class MusicPlaybackService extends Service {
     private volatile long activeNativeSessionId = 0L;
     private volatile boolean nativeAdvanceConfirmed = false;
     private volatile long playbackBaselinePosMs = 0L;
+    private volatile long lastTickPosMs = -1L;
     private volatile long playbackStartedAtElapsed = 0L;
     private volatile boolean isDucked = false;
     private volatile long volumeRampToken = 0L;
@@ -531,13 +532,20 @@ public class MusicPlaybackService extends Service {
                     long dur = Math.max(currentDurationMs, Math.max(0L, nativePlayer.getDuration()));
                     if (dur > 0) currentDurationMs = dur;
 
-                    isLoading = false;
-                    isPlaying = true;
+                    boolean posAdvanced = pos > lastTickPosMs;
+                    if (posAdvanced) {
+                        lastTickPosMs = pos;
+                        isLoading = false;
+                        isPlaying = true;
+                    } else {
+                        isLoading = false;
+                        isPlaying = true;
+                    }
                     lastPositionMs = pos;
                     lastPositionSyncedAtElapsed = SystemClock.elapsedRealtime();
 
                     if (!nativeAdvanceConfirmed
-                            && pos > playbackBaselinePosMs + 150L
+                            && (pos > playbackBaselinePosMs + 150L || (posAdvanced && pos > 0L))
                             && (currentDurationMs <= 0L || currentDurationMs >= 70_000L)) {
                         nativeAdvanceConfirmed = true;
                         cancelAdvanceTimeout();
@@ -2174,6 +2182,7 @@ public class MusicPlaybackService extends Service {
             playbackWanted = true;
             nativeAdvanceConfirmed = false;
             playbackBaselinePosMs = Math.max(0L, startPositionMs);
+            lastTickPosMs = -1L;
             isPlaying = true;
             isLoading = true;
             lastPositionMs = Math.max(0L, startPositionMs);
@@ -2387,6 +2396,10 @@ public class MusicPlaybackService extends Service {
                             nativeAdvanceConfirmed = false;
                             isLoading = false;
                             isPlaying = true;
+                            long preparedPos = Math.max(0L, safeGetNativePosition());
+                            lastPositionMs = preparedPos;
+                            lastTickPosMs = preparedPos - 1L;
+                            lastPositionSyncedAtElapsed = SystemClock.elapsedRealtime();
                             acquireLocks();
                             updateMediaSessionAndNotification();
                             updateOutsideAppOverlay();
@@ -2432,7 +2445,7 @@ public class MusicPlaybackService extends Service {
                             emitStateToBridge("LOADING", null);
                         }
                     } else if (what == MediaPlayer.MEDIA_INFO_BUFFERING_END) {
-                        if (nativeAdvanceConfirmed && playbackWanted) {
+                        if (playbackWanted && (nativeAdvanceConfirmed || player.isPlaying())) {
                             isPlaying = true;
                             isLoading = false;
                             lastPositionMs = safeGetNativePosition();
@@ -2760,6 +2773,7 @@ public class MusicPlaybackService extends Service {
         nativePlayerSeq++;
         takeoverActive = false;
         nativeAdvanceConfirmed = false;
+        lastTickPosMs = -1L;
         isPlaying = false;
         isLoading = false;
         stopPositionTicker();

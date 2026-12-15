@@ -36,10 +36,8 @@ import {
   normalizeArtistKey,
 } from './smartQueueService';
 import {
-  getDominantTasteSummary,
-  getTopTasteArtists,
+  getQualifiedForYouTracks,
   isHomePersonalizationEligible,
-  scoreCandidateTaste,
   type TasteProfileState,
 } from './tasteProfileService';
 import { isValidStudioMatch, resolveAudioStreamMultiSource } from './audioResolver';
@@ -705,9 +703,11 @@ export async function searchItunesMetadata(
     const res = await fetchJsonWithTimeout<{ results?: Record<string, unknown>[] }>(url, 5500);
     if (!res.ok || !res.data) return [];
     const results = Array.isArray(res.data.results) ? res.data.results : [];
-    return results
-      .map(normalizeItunesTrack)
-      .filter((t): t is Track => t !== null);
+    return withGuaranteedTrackArtworks(
+      results
+        .map(normalizeItunesTrack)
+        .filter((t): t is Track => t !== null)
+    );
   } catch {
     return [];
   }
@@ -731,29 +731,31 @@ export async function searchDeezerTracks(
     }>(url, 4500);
     if (!res.ok || !res.data) return [];
     const items = Array.isArray(res.data.data) ? res.data.data : [];
-    return items
-      .map((item): Track | null => {
-        const title = (item.title || item.title_short || '').trim();
-        const artist = (item.artist?.name || '').trim();
-        const dur = typeof item.duration === 'number' ? Math.round(item.duration) : 0;
-        const art =
-          item.album?.cover_xl || item.album?.cover_big || item.album?.cover_medium || '';
-        if (!item.id || !title || !artist || !art.startsWith('https://') || dur <= 45) {
-          return null;
-        }
-        return {
-          id: `deezer_${item.id}`,
-          title,
-          artist,
-          artworkUrl: art,
-          streamUrl: '',
-          searchQuery: `${title} ${artist}`.trim(),
-          source: 'deezer',
-          duration: dur,
-          officialDuration: dur,
-        };
-      })
-      .filter((t): t is Track => t !== null);
+    return withGuaranteedTrackArtworks(
+      items
+        .map((item): Track | null => {
+          const title = (item.title || item.title_short || '').trim();
+          const artist = (item.artist?.name || '').trim();
+          const dur = typeof item.duration === 'number' ? Math.round(item.duration) : 0;
+          const art =
+            item.album?.cover_xl || item.album?.cover_big || item.album?.cover_medium || '';
+          if (!item.id || !title || !artist || !art.startsWith('https://') || dur <= 45) {
+            return null;
+          }
+          return {
+            id: `deezer_${item.id}`,
+            title,
+            artist,
+            artworkUrl: art,
+            streamUrl: '',
+            searchQuery: `${title} ${artist}`.trim(),
+            source: 'deezer',
+            duration: dur,
+            officialDuration: dur,
+          };
+        })
+        .filter((t): t is Track => t !== null)
+    );
   } catch {
     return [];
   }
@@ -2408,6 +2410,10 @@ async function enrichTracksWithItunesHdMetadata(
 
 export const VIRAL_DATA_VERSION_STORAGE_KEY = 'soundway_viral_data_version_v1';
 export const LATIN_CATALOG_VERSION_KEY = 'soundway_latin_catalog_v2';
+export const ARTWORK_CACHE_STORAGE_KEY = 'soundway_artwork_cache_v1';
+export const HOME_SNAPSHOT_STORAGE_KEY = 'soundway_home_snapshot_v1';
+const COVER_CACHE_API_NAME = 'soundway-covers-v1';
+const FALLBACK_TRACK_ARTWORK_URL = '/icon-192.png';
 
 const PRESERVED_USER_STORAGE_KEYS = new Set([
   'soundway_playlists_v1',
@@ -2425,6 +2431,8 @@ const PRESERVED_USER_STORAGE_KEYS = new Set([
   STREAM_CACHE_STORAGE_KEY,
   VIRAL_DATA_VERSION_STORAGE_KEY,
   LATIN_CATALOG_VERSION_KEY,
+  ARTWORK_CACHE_STORAGE_KEY,
+  HOME_SNAPSHOT_STORAGE_KEY,
 ]);
 
 export function purgeStaleSearchCatalogCaches(): boolean {
@@ -2525,16 +2533,18 @@ export function syncBrowserViralCacheVersion(dataVersion?: string): boolean {
 }
 
 function getCuratedViralFallbackTracks(): Track[] {
-  return [...(STARTER_TRACKS_BY_MOOD['Viral TikTok'] || [])];
+  return withGuaranteedTrackArtworks(STARTER_TRACKS_BY_MOOD['Viral TikTok'] || []);
 }
 
 function getCuratedTopHitsTracks(): Track[] {
-  return deduplicateTracksByTitle([
-    ...(STARTER_TRACKS_BY_MOOD['Viral TikTok'] || []),
-    ...(STARTER_TRACKS_BY_MOOD['Senang'] || []),
-    ...(STARTER_TRACKS_BY_MOOD['Bersantai'] || []),
-    ...(STARTER_TRACKS_BY_MOOD['Jedag-Jedug'] || []),
-  ]).slice(0, 12);
+  return withGuaranteedTrackArtworks(
+    deduplicateTracksByTitle([
+      ...(STARTER_TRACKS_BY_MOOD['Viral TikTok'] || []),
+      ...(STARTER_TRACKS_BY_MOOD['Senang'] || []),
+      ...(STARTER_TRACKS_BY_MOOD['Bersantai'] || []),
+      ...(STARTER_TRACKS_BY_MOOD['Jedag-Jedug'] || []),
+    ]).slice(0, 12)
+  );
 }
 
 export async function fetchBackendViralTikTok(_forceRefresh = false): Promise<Track[]> {
@@ -2559,7 +2569,9 @@ export async function fetchMultiPlatformCharts(_options?: {
 }
 
 export async function fetchLiveViralCharts(mood: MoodCategory = 'Viral TikTok'): Promise<Track[]> {
-  return [...(STARTER_TRACKS_BY_MOOD[mood] || STARTER_TRACKS_BY_MOOD['Viral TikTok'] || [])];
+  return withGuaranteedTrackArtworks(
+    STARTER_TRACKS_BY_MOOD[mood] || STARTER_TRACKS_BY_MOOD['Viral TikTok'] || []
+  );
 }
 
 export async function fetchExploreEraOrGenre(eraId: HomeEraId): Promise<Track[]> {
@@ -2629,13 +2641,15 @@ export async function fetchExploreEraOrGenre(eraId: HomeEraId): Promise<Track[]>
     tracks = deduplicateTracksByTitle([...p, ...it]).slice(0, 10);
   }
 
-  if (tracks.length > 0) {
+  const finalizedEraTracks = withGuaranteedTrackArtworks(tracks);
+  if (finalizedEraTracks.length > 0) {
     eraChartCache.set(eraId, {
-      tracks,
+      tracks: finalizedEraTracks,
       expiresAt: Date.now() + CHART_CACHE_TTL_MS,
     });
+    prewarmTopCoverArt(finalizedEraTracks, 10);
   }
-  return tracks;
+  return finalizedEraTracks;
 }
 
 export async function fetchPersonalizedRecommendations(
@@ -2665,10 +2679,14 @@ export async function fetchPersonalizedRecommendations(
     .filter((r): r is PromiseFulfilledResult<Track[]> => r.status === 'fulfilled')
     .flatMap((r) => filterCleanIndonesianTracks(r.value, 2005).slice(0, 4));
 
-  const deduped = deduplicateTracksByTitle(gathered).filter(
-    (t) => !excludeIds.has(t.id)
+  const deduped = withGuaranteedTrackArtworks(
+    deduplicateTracksByTitle(gathered).filter((t) => !excludeIds.has(t.id))
   );
-  return deduped.slice(0, 10);
+  const finalTracks = deduped.slice(0, 10);
+  if (finalTracks.length > 0) {
+    prewarmTopCoverArt(finalTracks, 10);
+  }
+  return finalTracks;
 }
 
 export interface PersonalizedArtistShelf {
@@ -2690,197 +2708,71 @@ export interface PersonalizedHomeShelves {
   vibeShelfTracks: Track[];
 }
 
-const HOME_SHELF_ITUNES_CACHE_TTL_MS = 10 * 60 * 1000;
-const homeShelfItunesCache = new Map<string, { tracks: Track[]; expiresAt: number }>();
-
-async function fetchHomeShelfItunesMetadata(query: string, limit = 10): Promise<Track[]> {
-  const key = `${query.trim().toLowerCase()}::${limit}`;
-  const cached = homeShelfItunesCache.get(key);
-  if (cached && cached.expiresAt > Date.now()) {
-    return cached.tracks;
-  }
-  const raw = await searchItunesMetadata(query, limit, 'ID');
-  const cleaned = raw.filter(
-    (t) =>
-      isCleanQualityTrack(t) &&
-      !NON_STUDIO_VARIANT_RE.test(t.title) &&
-      !MASHUP_OR_MEDLEY_TITLE_RE.test(t.title)
-  );
-  if (cleaned.length > 0) {
-    homeShelfItunesCache.set(key, {
-      tracks: cleaned,
-      expiresAt: Date.now() + HOME_SHELF_ITUNES_CACHE_TTL_MS,
-    });
-  }
-  return cleaned;
-}
-
-function getAllCuratedCatalogPool(): Track[] {
-  return deduplicateTracks([
-    ...(STARTER_TRACKS_BY_MOOD['Viral TikTok'] || []),
-    ...(STARTER_TRACKS_BY_MOOD['Senang'] || []),
-    ...(STARTER_TRACKS_BY_MOOD['Bersantai'] || []),
-    ...(STARTER_TRACKS_BY_MOOD['Jedag-Jedug'] || []),
-  ]);
-}
-
-function mergeDistinctShelfTracks(primary: Track[], extra: Track[], limit = 10): Track[] {
-  const combined = deduplicateTracksByTitle([...primary, ...extra]);
-  const seenCores = new Set<string>();
+export function filterDistinctHomeTracks(
+  tracks: Track[],
+  seenIds: Set<string>,
+  seenCoreTitles: Set<string>,
+  limit?: number
+): Track[] {
   const out: Track[] = [];
-  for (const t of combined) {
-    if (!t || !t.id || !t.title) continue;
-    const core = extractCoreTitle(t.title);
-    if (core && seenCores.has(core)) continue;
-    if (core) seenCores.add(core);
-    out.push(t);
-    if (out.length >= limit) break;
+  for (const track of tracks) {
+    if (!track || !track.id || !track.title) continue;
+    if (seenIds.has(track.id)) continue;
+    const core = extractCoreTitle(track.title);
+    const norm = normalizeTitle(track.title, track.artist);
+    if (core && seenCoreTitles.has(core)) continue;
+    if (norm && seenCoreTitles.has(norm)) continue;
+    seenIds.add(track.id);
+    if (core) seenCoreTitles.add(core);
+    if (norm) seenCoreTitles.add(norm);
+    out.push(track);
+    if (typeof limit === 'number' && out.length >= limit) break;
   }
   return out;
 }
 
 export function buildPersonalizedHomeShelves(
   tasteProfile: TasteProfileState,
-  likedTracks: Track[] = [],
-  extraCatalogPool: Track[] = []
+  likedTracks: Track[] = []
 ): PersonalizedHomeShelves {
-  const enabled = isHomePersonalizationEligible(tasteProfile, likedTracks);
-  if (!enabled) {
-    return {
-      enabled: false,
-      topShelfTitle: 'Untuk Kamu • Sering Diputar',
-      topShelfSubtitle: '',
-      topShelfTracks: [],
-      artistShelves: [],
-      vibeShelfTitle: '',
-      vibeShelfSubtitle: '',
-      vibeShelfTracks: [],
-    };
+  const emptyShelves: PersonalizedHomeShelves = {
+    enabled: false,
+    topShelfTitle: 'Untuk Kamu',
+    topShelfSubtitle: '',
+    topShelfTracks: [],
+    artistShelves: [],
+    vibeShelfTitle: '',
+    vibeShelfSubtitle: '',
+    vibeShelfTracks: [],
+  };
+
+  if (!isHomePersonalizationEligible(tasteProfile, likedTracks)) {
+    return emptyShelves;
   }
 
-  const dominant = getDominantTasteSummary(tasteProfile, likedTracks);
-  const topArtists = getTopTasteArtists(tasteProfile, 2, likedTracks);
-  const curatedPool = getAllCuratedCatalogPool();
-  const historyTracks = Object.values(tasteProfile.songs).map((s) => s.track);
-  const combinedPool = deduplicateTracks([
-    ...likedTracks,
-    ...historyTracks,
-    ...extraCatalogPool,
-    ...curatedPool,
-  ]).filter((t) => t.source === 'local' || isCleanQualityTrack(t));
+  const qualified = getQualifiedForYouTracks(tasteProfile, likedTracks, 12).filter(
+    (t) => t.source === 'local' || isCleanQualityTrack(t)
+  );
+  const topShelfTracks = filterDistinctHomeTracks(
+    qualified,
+    new Set<string>(),
+    new Set<string>(),
+    6
+  );
 
-  const likedIdSet = new Set(likedTracks.map((t) => t.id));
-  const songMetrics = Object.values(tasteProfile.songs);
-
-  const scoredFrequentAndLiked = new Map<string, { track: Track; score: number }>();
-  for (const metric of songMetrics) {
-    const t = metric.track;
-    if (!t || !t.id) continue;
-    if (metric.earlySkipCount > 0 && metric.completedCount === 0 && !metric.isLiked && !likedIdSet.has(t.id)) {
-      continue;
-    }
-    const baseScore =
-      metric.completedCount * 14 +
-      metric.playCount * 7 +
-      (metric.isLiked || likedIdSet.has(t.id) ? 18 : 0) -
-      metric.earlySkipCount * 6 +
-      scoreCandidateTaste(t, tasteProfile).total * 0.25;
-    scoredFrequentAndLiked.set(t.id, { track: t, score: baseScore });
+  if (topShelfTracks.length === 0) {
+    return emptyShelves;
   }
-
-  for (const liked of likedTracks) {
-    const existing = scoredFrequentAndLiked.get(liked.id);
-    if (!existing) {
-      scoredFrequentAndLiked.set(liked.id, {
-        track: liked,
-        score: 18 + scoreCandidateTaste(liked, tasteProfile).total * 0.25,
-      });
-    } else {
-      existing.score += 10;
-    }
-  }
-
-  const rankedUserPicks = Array.from(scoredFrequentAndLiked.values())
-    .sort((a, b) => b.score - a.score)
-    .map((entry) => entry.track);
-
-  const cohesiveGenreRecs = combinedPool
-    .filter((cand) => {
-      const prof = classifyTrackMusicalProfile(cand);
-      return prof.subGenre === dominant.subGenre || prof.languageRegion === dominant.languageRegion;
-    })
-    .map((cand) => {
-      const prof = classifyTrackMusicalProfile(cand);
-      const genreBonus = prof.subGenre === dominant.subGenre ? 40 : 18;
-      return {
-        track: cand,
-        score: genreBonus + scoreCandidateTaste(cand, tasteProfile).total,
-      };
-    })
-    .sort((a, b) => b.score - a.score)
-    .map((entry) => entry.track);
-
-  const interleavedTop: Track[] = [];
-  const maxMix = Math.max(rankedUserPicks.length, cohesiveGenreRecs.length);
-  for (let i = 0; i < maxMix && interleavedTop.length < 18; i++) {
-    if (i < rankedUserPicks.length) interleavedTop.push(rankedUserPicks[i]);
-    if (i < rankedUserPicks.length && i + 1 < rankedUserPicks.length && i % 2 === 0) {
-      interleavedTop.push(rankedUserPicks[i + 1]);
-    }
-    if (i < cohesiveGenreRecs.length) interleavedTop.push(cohesiveGenreRecs[i]);
-  }
-  const topShelfTracks = mergeDistinctShelfTracks(rankedUserPicks.slice(0, 4), interleavedTop, 10);
-
-  const artistShelves: PersonalizedArtistShelf[] = topArtists
-    .map((artistEntry) => {
-      const artistLower = artistEntry.artistKey;
-      const matched = combinedPool
-        .filter((cand) => {
-          const candKey = normalizeArtistKey(cand.artist);
-          return (
-            candKey === artistLower ||
-            candKey.includes(artistLower) ||
-            artistLower.includes(candKey)
-          );
-        })
-        .sort(
-          (a, b) =>
-            scoreCandidateTaste(b, tasteProfile).total - scoreCandidateTaste(a, tasteProfile).total
-        );
-      return {
-        artistKey: artistEntry.artistKey,
-        artistName: artistEntry.artistName,
-        title: `Karena Kamu Suka ${artistEntry.artistName}`,
-        subtitle: `Lagu pilihan & karya populer dari ${artistEntry.artistName}`,
-        tracks: mergeDistinctShelfTracks(matched, [], 10),
-      };
-    })
-    .filter((shelf) => shelf.artistName.trim().length > 0);
-
-  const vibeCandidates = combinedPool
-    .filter((cand) => {
-      const prof = classifyTrackMusicalProfile(cand);
-      return prof.subGenre === dominant.subGenre || prof.languageRegion === dominant.languageRegion;
-    })
-    .sort((a, b) => {
-      const aExact = classifyTrackMusicalProfile(a).subGenre === dominant.subGenre ? 30 : 0;
-      const bExact = classifyTrackMusicalProfile(b).subGenre === dominant.subGenre ? 30 : 0;
-      return (
-        bExact +
-        scoreCandidateTaste(b, tasteProfile).total -
-        (aExact + scoreCandidateTaste(a, tasteProfile).total)
-      );
-    });
 
   return {
     enabled: true,
-    topShelfTitle: 'Untuk Kamu • Sering Diputar',
-    topShelfSubtitle: `Dipadukan dari lagu favoritmu & genre ${dominant.label}`,
-    topShelfTracks,
-    artistShelves,
-    vibeShelfTitle: `Vibe ${dominant.label}`,
-    vibeShelfSubtitle: 'Kurasi seirama yang paling cocok dengan kebiasaan dengar kamu',
-    vibeShelfTracks: mergeDistinctShelfTracks(vibeCandidates, [], 10),
+    topShelfTitle: 'Untuk Kamu',
+    topShelfSubtitle: 'Lagu yang sering kamu putar & sukai',
+    topShelfTracks: withGuaranteedTrackArtworks(topShelfTracks),
+    artistShelves: [],
+    vibeShelfTitle: '',
+    vibeShelfSubtitle: '',
+    vibeShelfTracks: [],
   };
 }
 
@@ -2888,26 +2780,7 @@ export async function enrichPersonalizedHomeShelves(
   tasteProfile: TasteProfileState,
   likedTracks: Track[] = []
 ): Promise<PersonalizedHomeShelves> {
-  const base = buildPersonalizedHomeShelves(tasteProfile, likedTracks);
-  if (!base.enabled) return base;
-
-  const dominant = getDominantTasteSummary(tasteProfile, likedTracks);
-  const topArtists = getTopTasteArtists(tasteProfile, 2, likedTracks);
-
-  const artistQueries = topArtists.map((a) => fetchHomeShelfItunesMetadata(a.artistName, 8));
-  const vibeQueries = dominant.keywords
-    .slice(0, 2)
-    .map((kw) => fetchHomeShelfItunesMetadata(kw, 8));
-
-  const settled = await Promise.allSettled([...artistQueries, ...vibeQueries]);
-  const extraPool: Track[] = [];
-  for (const res of settled) {
-    if (res.status === 'fulfilled' && Array.isArray(res.value)) {
-      extraPool.push(...res.value);
-    }
-  }
-
-  return buildPersonalizedHomeShelves(tasteProfile, likedTracks, extraPool);
+  return buildPersonalizedHomeShelves(tasteProfile, likedTracks);
 }
 
 /**
@@ -4178,7 +4051,7 @@ export async function searchAllCatalogs(term: string): Promise<Track[]> {
     lyricMatchKeys,
   });
 
-  return deduplicateBestStudioByTitle(ranked);
+  return withGuaranteedTrackArtworks(deduplicateBestStudioByTitle(ranked));
 }
 
 function mergeVideoIds(...lists: Array<Array<string | undefined> | undefined>): string[] {
@@ -4800,7 +4673,7 @@ export function getCachedPlayableTrack(track: Track): Track | null {
     return null;
   }
   const officialDuration = track.officialDuration ?? cached.officialDuration;
-  return {
+  return withGuaranteedTrackArtwork({
     ...track,
     streamUrl: cached.streamUrl,
     fallbackUrls: (cached.fallbackUrls || []).filter(
@@ -4819,7 +4692,7 @@ export function getCachedPlayableTrack(track: Track): Track | null {
     artworkUrl: track.artworkUrl || cached.artworkUrl || '',
     duration: officialDuration || cached.duration || track.duration,
     ...(officialDuration ? { officialDuration } : {}),
-  };
+  });
 }
 
 export async function resolveFreshBackupStreams(
@@ -4966,7 +4839,7 @@ export async function resolveTrackPlayable(
   const cached = getValidCachedStreamEntry(track);
   if (cached && !isNonAudioStreamCandidate(undefined, cached.streamUrl)) {
     const officialDuration = track.officialDuration ?? cached.officialDuration;
-    return {
+    return withGuaranteedTrackArtwork({
       ...track,
       streamUrl: cached.streamUrl,
       fallbackUrls: (cached.fallbackUrls || []).filter(
@@ -4985,7 +4858,7 @@ export async function resolveTrackPlayable(
       artworkUrl: track.artworkUrl || cached.artworkUrl || '',
       duration: officialDuration || cached.duration || track.duration,
       ...(officialDuration ? { officialDuration } : {}),
-    };
+    });
   }
 
   let entry = inFlightResolutions.get(track.id) || inFlightResolutions.get(keyByTitle);
@@ -5087,21 +4960,343 @@ export async function hydrateTrackArtworks(tracks: Track[]): Promise<Track[]> {
   const updated = await Promise.all(
     tracks.map(async (track) => {
       if (track.artworkUrl && track.artworkUrl.startsWith('https://')) {
-        return track;
+        return withGuaranteedTrackArtwork(track);
       }
       const matches = await searchItunesMetadata(
         track.searchQuery || `${track.title} ${track.artist}`,
         1
       );
       if (matches[0]?.artworkUrl) {
-        return {
+        return withGuaranteedTrackArtwork({
           ...track,
           artworkUrl: matches[0].artworkUrl,
           duration: track.duration || matches[0].duration,
-        };
+        });
       }
-      return track;
+      return withGuaranteedTrackArtwork(track);
     })
   );
   return updated;
+}
+
+const MAX_ARTWORK_CACHE_ENTRIES = 420;
+const artworkUrlCache = new Map<string, string>();
+let artworkCacheHydrated = false;
+let artworkCachePersistTimer: ReturnType<typeof setTimeout> | null = null;
+
+const coverBlobUrlMap = new Map<string, string>();
+const inFlightCoverWarmMap = new Map<string, Promise<void>>();
+const coverBlobListeners = new Set<() => void>();
+
+function isValidArtworkSrc(url?: string | null): url is string {
+  if (!url || typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  return (
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('blob:') ||
+    trimmed.startsWith('data:') ||
+    trimmed.startsWith('/')
+  );
+}
+
+function getArtworkLookupKey(track: Pick<Track, 'title' | 'artist'>): string {
+  const t = normalizeTitle(track.title || '');
+  const a = normalizeArtistKey(track.artist || '');
+  return t && a ? `${t}::${a}` : t || '';
+}
+
+function hydrateArtworkUrlCache(): void {
+  if (artworkCacheHydrated) return;
+  artworkCacheHydrated = true;
+  if (typeof localStorage === 'undefined') return;
+  try {
+    const raw = localStorage.getItem(ARTWORK_CACHE_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as Record<string, string>;
+    if (!parsed || typeof parsed !== 'object') return;
+    for (const [k, v] of Object.entries(parsed)) {
+      if (k && isValidArtworkSrc(v) && v !== FALLBACK_TRACK_ARTWORK_URL) {
+        artworkUrlCache.set(k, v.includes('mzstatic.com') ? upgradeItunesArtwork(v) : v);
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function scheduleArtworkUrlCachePersist(): void {
+  if (typeof localStorage === 'undefined') return;
+  if (artworkCachePersistTimer !== null) return;
+  artworkCachePersistTimer = setTimeout(() => {
+    artworkCachePersistTimer = null;
+    try {
+      while (artworkUrlCache.size > MAX_ARTWORK_CACHE_ENTRIES) {
+        const oldest = artworkUrlCache.keys().next().value;
+        if (!oldest) break;
+        artworkUrlCache.delete(oldest);
+      }
+      localStorage.setItem(
+        ARTWORK_CACHE_STORAGE_KEY,
+        JSON.stringify(Object.fromEntries(artworkUrlCache.entries()))
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, 200);
+}
+
+export function cacheResolvedTrackArtwork(track: Track | null | undefined): void {
+  if (!track) return;
+  hydrateArtworkUrlCache();
+  const rawArt = (track.artworkUrl || '').trim();
+  if (!rawArt.startsWith('https://')) return;
+  const upgraded = rawArt.includes('mzstatic.com') ? upgradeItunesArtwork(rawArt) : rawArt;
+  let dirty = false;
+  if (track.id && artworkUrlCache.get(track.id) !== upgraded) {
+    artworkUrlCache.set(track.id, upgraded);
+    dirty = true;
+  }
+  const titleKey = getArtworkLookupKey(track);
+  if (titleKey && artworkUrlCache.get(titleKey) !== upgraded) {
+    artworkUrlCache.set(titleKey, upgraded);
+    dirty = true;
+  }
+  if (dirty) {
+    scheduleArtworkUrlCachePersist();
+  }
+}
+
+function resolveStarterFallbackArtwork(track: Pick<Track, 'id' | 'title' | 'artist'>): string {
+  const targetKey = getArtworkLookupKey(track);
+  for (const list of Object.values(STARTER_TRACKS_BY_MOOD)) {
+    for (const item of list) {
+      if (
+        (track.id && item.id === track.id) ||
+        (targetKey && getArtworkLookupKey(item) === targetKey)
+      ) {
+        if (isValidArtworkSrc(item.artworkUrl)) {
+          return item.artworkUrl;
+        }
+      }
+    }
+  }
+  return '';
+}
+
+export function withGuaranteedTrackArtwork(track: Track): Track {
+  hydrateArtworkUrlCache();
+  const direct = (track.artworkUrl || '').trim();
+  if (isValidArtworkSrc(direct) && direct !== FALLBACK_TRACK_ARTWORK_URL) {
+    const normalized = direct.includes('mzstatic.com') ? upgradeItunesArtwork(direct) : direct;
+    cacheResolvedTrackArtwork(
+      normalized === direct ? track : { ...track, artworkUrl: normalized }
+    );
+    return normalized === track.artworkUrl ? track : { ...track, artworkUrl: normalized };
+  }
+
+  const byId = track.id ? artworkUrlCache.get(track.id) : undefined;
+  const byTitle = artworkUrlCache.get(getArtworkLookupKey(track));
+  const starterArt = resolveStarterFallbackArtwork(track);
+  const resolved = byId || byTitle || starterArt || FALLBACK_TRACK_ARTWORK_URL;
+  return {
+    ...track,
+    artworkUrl: resolved,
+  };
+}
+
+export function withGuaranteedTrackArtworks(tracks: Track[]): Track[] {
+  return tracks.map(withGuaranteedTrackArtwork);
+}
+
+export function subscribeCoverBlobReady(listener: () => void): () => void {
+  coverBlobListeners.add(listener);
+  return () => {
+    coverBlobListeners.delete(listener);
+  };
+}
+
+function notifyCoverBlobListeners(): void {
+  coverBlobListeners.forEach((cb) => {
+    try {
+      cb();
+    } catch {
+      // ignore subscriber errors
+    }
+  });
+}
+
+export function resolveCoverDisplayUrl(rawUrl?: string | null): string {
+  const clean = (rawUrl || '').trim();
+  if (!isValidArtworkSrc(clean)) {
+    return FALLBACK_TRACK_ARTWORK_URL;
+  }
+  const normalized = clean.includes('mzstatic.com') ? upgradeItunesArtwork(clean) : clean;
+  const blobUrl = coverBlobUrlMap.get(normalized) || coverBlobUrlMap.get(clean);
+  return blobUrl || normalized;
+}
+
+async function warmSingleCoverInCacheApi(rawUrl: string): Promise<void> {
+  const clean = rawUrl.trim();
+  if (!clean.startsWith('https://')) return;
+  const normalized = clean.includes('mzstatic.com') ? upgradeItunesArtwork(clean) : clean;
+  if (coverBlobUrlMap.has(normalized)) return;
+
+  const existing = inFlightCoverWarmMap.get(normalized);
+  if (existing) return existing;
+
+  const task = (async () => {
+    try {
+      if (typeof Image !== 'undefined') {
+        const preloadImg = new Image();
+        preloadImg.decoding = 'async';
+        preloadImg.src = normalized;
+      }
+      if (typeof caches === 'undefined' || typeof URL === 'undefined' || !URL.createObjectURL) {
+        return;
+      }
+      const cache = await caches.open(COVER_CACHE_API_NAME);
+      let response = await cache.match(normalized);
+      if (!response) {
+        const fetched = await fetch(normalized, { mode: 'cors', credentials: 'omit' });
+        if (fetched.ok) {
+          await cache.put(normalized, fetched.clone());
+          response = fetched;
+        }
+      }
+      if (response) {
+        const blob = await response.blob();
+        if (blob && blob.size > 0) {
+          const objectUrl = URL.createObjectURL(blob);
+          coverBlobUrlMap.set(normalized, objectUrl);
+          if (clean !== normalized) {
+            coverBlobUrlMap.set(clean, objectUrl);
+          }
+          notifyCoverBlobListeners();
+        }
+      }
+    } catch {
+      // keep standard HTTP/HTTPS image decoding when CORS Cache API isn't permitted
+    } finally {
+      inFlightCoverWarmMap.delete(normalized);
+    }
+  })();
+
+  inFlightCoverWarmMap.set(normalized, task);
+  return task;
+}
+
+export function prewarmTopCoverArt(tracks: Track[], limit = 24): void {
+  if (typeof window === 'undefined' || !Array.isArray(tracks) || tracks.length === 0) return;
+  const seenUrls = new Set<string>();
+  const targets: string[] = [];
+  for (const track of tracks) {
+    const guaranteed = withGuaranteedTrackArtwork(track);
+    const url = (guaranteed.artworkUrl || '').trim();
+    if (!url.startsWith('https://') || seenUrls.has(url)) continue;
+    seenUrls.add(url);
+    targets.push(url);
+    if (targets.length >= limit) break;
+  }
+  if (targets.length === 0) return;
+  for (const url of targets) {
+    void warmSingleCoverInCacheApi(url);
+  }
+}
+
+export interface HomeFeedSnapshot {
+  selectedMood?: MoodCategory;
+  homeTracks?: Track[];
+  personalizedTracks?: Track[];
+  selectedEra?: HomeEraId;
+  eraTracks?: Track[];
+  personalizedShelves?: PersonalizedHomeShelves;
+  updatedAt?: number;
+}
+
+export function readHomeSnapshotFromStorage(): HomeFeedSnapshot | null {
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(HOME_SNAPSHOT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as HomeFeedSnapshot;
+    if (!parsed || typeof parsed !== 'object') return null;
+    return {
+      ...parsed,
+      homeTracks: Array.isArray(parsed.homeTracks)
+        ? withGuaranteedTrackArtworks(parsed.homeTracks)
+        : undefined,
+      personalizedTracks: Array.isArray(parsed.personalizedTracks)
+        ? withGuaranteedTrackArtworks(parsed.personalizedTracks)
+        : undefined,
+      eraTracks: Array.isArray(parsed.eraTracks)
+        ? withGuaranteedTrackArtworks(parsed.eraTracks)
+        : undefined,
+      personalizedShelves: parsed.personalizedShelves
+        ? {
+            ...parsed.personalizedShelves,
+            topShelfTitle: 'Untuk Kamu',
+            topShelfTracks: withGuaranteedTrackArtworks(
+              (parsed.personalizedShelves.topShelfTracks || []).slice(0, 6)
+            ),
+            artistShelves: [],
+            vibeShelfTitle: '',
+            vibeShelfSubtitle: '',
+            vibeShelfTracks: [],
+          }
+        : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveHomeSnapshotToStorage(snapshot: HomeFeedSnapshot): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    const payload: HomeFeedSnapshot = {
+      ...snapshot,
+      homeTracks: snapshot.homeTracks ? withGuaranteedTrackArtworks(snapshot.homeTracks) : undefined,
+      personalizedTracks: snapshot.personalizedTracks
+        ? withGuaranteedTrackArtworks(snapshot.personalizedTracks)
+        : undefined,
+      eraTracks: snapshot.eraTracks ? withGuaranteedTrackArtworks(snapshot.eraTracks) : undefined,
+      personalizedShelves: snapshot.personalizedShelves
+        ? {
+            ...snapshot.personalizedShelves,
+            topShelfTitle: 'Untuk Kamu',
+            topShelfTracks: withGuaranteedTrackArtworks(
+              (snapshot.personalizedShelves.topShelfTracks || []).slice(0, 6)
+            ),
+            artistShelves: [],
+            vibeShelfTitle: '',
+            vibeShelfSubtitle: '',
+            vibeShelfTracks: [],
+          }
+        : undefined,
+      updatedAt: Date.now(),
+    };
+    localStorage.setItem(HOME_SNAPSHOT_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+if (typeof window !== 'undefined') {
+  hydrateArtworkUrlCache();
+  const bootStarterPool = deduplicateTracks([
+    ...(STARTER_TRACKS_BY_MOOD['Viral TikTok'] || []),
+    ...(STARTER_TRACKS_BY_MOOD['Senang'] || []),
+    ...(STARTER_TRACKS_BY_MOOD['Bersantai'] || []),
+    ...(STARTER_TRACKS_BY_MOOD['Jedag-Jedug'] || []),
+  ]);
+  const snapshot = readHomeSnapshotFromStorage();
+  const bootTargets = deduplicateTracks([
+    ...(snapshot?.homeTracks || []),
+    ...(snapshot?.personalizedShelves?.topShelfTracks || []),
+    ...(snapshot?.personalizedTracks || []),
+    ...bootStarterPool,
+  ]);
+  prewarmTopCoverArt(bootTargets, 24);
 }
