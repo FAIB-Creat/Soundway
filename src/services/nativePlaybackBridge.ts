@@ -1722,7 +1722,7 @@ export async function setNextTrack(options: {
     headers: cleanHeaders,
   };
 
-  if (!isNativeAndroidPlatform()) return;
+  if (!isNativeAndroidPlatform() || !hasSyncedTrackInSession) return;
 
   try {
     await MusicPlayback.setNextTrack({
@@ -1779,7 +1779,7 @@ export async function setUpNextQueue(
     headers?: Record<string, string>;
   }>
 ): Promise<void> {
-  if (!isNativeAndroidPlatform() || !Array.isArray(entries)) return;
+  if (!isNativeAndroidPlatform() || !hasSyncedTrackInSession || !Array.isArray(entries)) return;
   const items: NativeUpNextQueueItem[] = [];
   for (const entry of entries) {
     if (!entry?.track) continue;
@@ -2005,7 +2005,7 @@ export function setNativePlaybackSpeed(speed: number): void {
 }
 
 export function syncNativeLyricLine(lyric: string, nextLyric = '', lyricWord = ''): void {
-  if (!isNativeAndroidPlatform()) return;
+  if (!isNativeAndroidPlatform() || !hasSyncedTrackInSession) return;
   const clean = sanitizeBridgeText(lyric, '');
   const cleanNext = sanitizeBridgeText(nextLyric, '');
   const cleanWord = sanitizeBridgeText(lyricWord, '');

@@ -113,8 +113,21 @@ public class MainActivity extends BridgeActivity {
         super.onStop();
     }
 
+    @Override
+    public void onDestroy() {
+        try {
+            if (isFinishing() && MusicPlaybackService.isServiceRunningOrActive()) {
+                stopService(new Intent(this, MusicPlaybackService.class));
+            }
+        } catch (Throwable ignored) {}
+        super.onDestroy();
+    }
+
     private void notifyServiceForegroundState(boolean inForeground) {
         try {
+            if (!MusicPlaybackService.isServiceRunningOrActive()) {
+                return;
+            }
             Intent intent = new Intent(this, MusicPlaybackService.class);
             intent.setAction(
                 inForeground

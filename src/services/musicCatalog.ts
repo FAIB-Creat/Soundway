@@ -30,7 +30,9 @@ import {
 } from './preferences';
 import {
   classifyTrackMusicalProfile,
+  detectLanguageRegion,
   extractCoreTitle,
+  isHitQualityRadioTrack,
   normalizeArtistKey,
 } from './smartQueueService';
 import {
@@ -3182,6 +3184,7 @@ export function buildPersonalizedRadioQueue(
   const currentGenre = inferTrackGenreBucket(currentTrack);
   const currentSubVibe = inferTrackSubVibe(currentTrack);
   const currentRegion = inferTrackRegion(currentTrack);
+  const currentLanguageRegion = detectLanguageRegion(currentTrack);
   const currentBpm = estimateTrackBpm(currentTrack);
   const allowRemix = currentSubVibe === 'dj_remix';
   const likedTracks = options?.likedTracks || [];
@@ -3194,7 +3197,13 @@ export function buildPersonalizedRadioQueue(
     mergedPool,
     options?.playedTrackIds,
     options?.playedNormalizedTitles
-  ).filter((t) => isCleanQualityTrack(t) && !isMashupOrVariantTitle(t.title, allowRemix));
+  ).filter(
+    (t) =>
+      detectLanguageRegion(t) === currentLanguageRegion &&
+      isHitQualityRadioTrack(t, currentTrack) &&
+      isCleanQualityTrack(t) &&
+      !isMashupOrVariantTitle(t.title, allowRemix)
+  );
 
   const uniqueByTitle = deduplicateTracksByTitle(unplayedCandidates);
 
@@ -3392,16 +3401,31 @@ export async function fetchSmartAutoDjExpansion(
     mixQuery ? searchPiped(mixQuery, 8).catch(() => [] as Track[]) : Promise.resolve([] as Track[]),
   ]);
 
+  const seedLanguageRegion = detectLanguageRegion(currentTrack);
   const itunesTracks = itunesSettled
     .filter((r): r is PromiseFulfilledResult<Track[]> => r.status === 'fulfilled')
-    .flatMap((r) => filterCleanIndonesianTracks(r.value, 2005));
+    .flatMap((r) =>
+      seedLanguageRegion === 'indo' || seedLanguageRegion === 'jawa_daerah'
+        ? filterCleanIndonesianTracks(r.value, 2005)
+        : r.value.filter((t) => isCleanQualityTrack(t))
+    )
+    .filter(
+      (t) =>
+        detectLanguageRegion(t) === seedLanguageRegion &&
+        isHitQualityRadioTrack(t, currentTrack)
+    );
 
   const cleanedPipedMix = pipedMixRes
     .map((t) => {
       const parsed = cleanPlaylistTrackTitleAndArtist(t.title, t.artist);
       return { ...t, title: parsed.title, artist: parsed.artist };
     })
-    .filter((t) => isCleanQualityTrack(t));
+    .filter(
+      (t) =>
+        isCleanQualityTrack(t) &&
+        detectLanguageRegion(t) === seedLanguageRegion &&
+        isHitQualityRadioTrack(t, currentTrack)
+    );
 
   return buildPersonalizedRadioQueue(
     currentTrack,
@@ -3480,10 +3504,13 @@ export function resolveNextQueueStep(params: {
     };
   }
 
-  // Non-playlist mode: skip over any queued track that shares a played ID or >80% similar title
+  // Non-playlist mode: skip over any queued track that shares a played ID, >80% similar title, or mismatched languageRegion
+  const currentLanguageRegion = detectLanguageRegion(currentTrack);
   for (let i = candidateStartIdx; i < queue.length; i++) {
     const cand = queue[i];
     if (!cand || cand.id === currentTrack.id) continue;
+    if (detectLanguageRegion(cand) !== currentLanguageRegion) continue;
+    if (!isHitQualityRadioTrack(cand, currentTrack)) continue;
     if (playedTrackIds && playedTrackIds.has(cand.id)) continue;
     if (areTitlesSimilar(currentTrack.title, cand.title, 0.8, currentTrack.artist, cand.artist)) {
       continue;
@@ -3511,6 +3538,8 @@ export function resolveNextQueueStep(params: {
     playedNormalizedTitles
   ).filter((cand) => {
     if (existingIds.has(cand.id)) return false;
+    if (detectLanguageRegion(cand) !== currentLanguageRegion) return false;
+    if (!isHitQualityRadioTrack(cand, currentTrack)) return false;
     return !isSimilarToAnyTitle(cand, existingEntries, 0.8);
   });
 
@@ -3529,14 +3558,21 @@ export function resolveNextQueueStep(params: {
   const nonSameTitleFallback = queue.find(
     (t) =>
       t.id !== currentTrack.id &&
+      detectLanguageRegion(t) === currentLanguageRegion &&
+      isHitQualityRadioTrack(t, currentTrack) &&
       !areTitlesSimilar(currentTrack.title, t.title, 0.8, currentTrack.artist, t.artist)
   );
-  const resetTrack = nonSameTitleFallback || queue[0];
-  const resetIdx = queue.findIndex((t) => t.id === resetTrack.id);
+  const sameRegionQueueTrack =
+    nonSameTitleFallback ||
+    queue.find((t) => t.id !== currentTrack.id && detectLanguageRegion(t) === currentLanguageRegion);
+  if (!sameRegionQueueTrack) {
+    return null;
+  }
+  const resetIdx = queue.findIndex((t) => t.id === sameRegionQueueTrack.id);
 
   return {
     nextIndex: resetIdx >= 0 ? resetIdx : 0,
-    nextTrack: resetTrack,
+    nextTrack: sameRegionQueueTrack,
     shouldTopUpTail: true,
     didWrapReset: true,
   };

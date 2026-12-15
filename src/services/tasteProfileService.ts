@@ -477,10 +477,20 @@ export function findSongTasteMetric(
 
 export function scoreCandidateTaste(
   track: Track,
-  profile?: TasteProfileState
+  profile?: TasteProfileState,
+  expectedRegion?: SmartLanguageRegion
 ): CandidateTasteBreakdown {
   const activeProfile = profile || readTasteProfile();
   const prof = classifyTrackMusicalProfile(track);
+  if (expectedRegion && prof.languageRegion !== expectedRegion) {
+    return {
+      total: 0,
+      artistAffinity: 0,
+      subGenreAffinity: 0,
+      moodAffinity: 0,
+      earlySkipPenalty: 0,
+    };
+  }
   const artistKey = prof.artistKey || normalizeArtistKey(track.artist);
   const artistAffinity = artistKey ? activeProfile.artist[artistKey] || 0 : 0;
   const subGenreAffinity =
