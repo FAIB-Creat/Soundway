@@ -25,6 +25,23 @@ body::-webkit-scrollbar {
 
 @layer base {
   html,
+  body,
+  button,
+  a,
+  [role="button"] {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  input,
+  textarea {
+    user-select: text;
+    -webkit-user-select: text;
+  }
+
+  html,
   body {
     height: 100%;
     overflow: hidden;
