@@ -2375,26 +2375,33 @@ export function evaluateLyricsTimeline(
     };
   }
 
+  const maxRawTime = lines.reduce((m, l) => (l && l.time > m ? l.time : m), 0);
+  const shouldScaleMsToSec =
+    maxRawTime > 1000 && (!totalDuration || totalDuration < 1000);
+  const normalizedLines = shouldScaleMsToSec
+    ? lines.map((l) => ({ ...l, time: l.time / 1000 }))
+    : lines;
+
   const time = Math.max(0, effectiveTime);
-  const lookahead = time + 0.06;
+  const lookahead = time + 0.15;
 
   // Long instrumental intro (> 4s) before first vocal line enters
-  if (lines[0].time > 4 && lookahead < lines[0].time) {
+  if (normalizedLines[0].time > 4 && lookahead < normalizedLines[0].time) {
     return {
       mode: 'intro_break',
       activeIndex: -1,
       breakAfterIndex: -1,
       lineProgress: 0,
-      breakProgress: Math.max(0, Math.min(1, time / lines[0].time)),
+      breakProgress: Math.max(0, Math.min(1, time / normalizedLines[0].time)),
       singDuration: 0,
-      naturalLineEnd: lines[0].time,
-      nextLineStartTime: lines[0].time,
+      naturalLineEnd: normalizedLines[0].time,
+      nextLineStartTime: normalizedLines[0].time,
     };
   }
 
   let resolvedIdx = -1;
-  for (let i = 0; i < lines.length; i++) {
-    if (lines[i].time <= lookahead) {
+  for (let i = 0; i < normalizedLines.length; i++) {
+    if (normalizedLines[i].time <= lookahead) {
       resolvedIdx = i;
     } else {
       break;
@@ -2402,8 +2409,8 @@ export function evaluateLyricsTimeline(
   }
   if (resolvedIdx < 0) resolvedIdx = 0;
 
-  const activeLine = lines[resolvedIdx];
-  const nextLine = lines[resolvedIdx + 1];
+  const activeLine = normalizedLines[resolvedIdx];
+  const nextLine = normalizedLines[resolvedIdx + 1];
   const { words, hasEnhancedTimestamps } = buildLineWordTimings(
     activeLine.text,
     activeLine.words

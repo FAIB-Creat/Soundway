@@ -687,6 +687,9 @@ export const FullPlayer = memo(function FullPlayer({
   }, [translateIdEnabled]);
 
   const expectedDurationRef = useRef<number>(duration > 20 ? duration : track.duration);
+  const latestCurrentTimeRef = useRef(currentTime);
+  latestCurrentTimeRef.current = currentTime;
+
   useEffect(() => {
     expectedDurationRef.current = duration > 20 ? duration : track.duration;
   }, [duration, track.duration]);
@@ -864,16 +867,29 @@ export const FullPlayer = memo(function FullPlayer({
       const htmlPausedOrBuffering = Boolean(audioEl && (audioEl.paused || audioEl.readyState < 3));
       const frozen =
         !isPlaying ||
-        (isNativeAndroid
-          ? !nativeClock.isPlaying || nativeClock.isBuffering
-          : !clock.isPlaying || clock.isBuffering || htmlPausedOrBuffering);
+        (!isNativeAndroid && (!clock.isPlaying || clock.isBuffering || htmlPausedOrBuffering));
 
       const authMs = isNativeAndroid ? nativeClock.positionMs : getAuthoritativePositionMs();
-      const directRawTime = isNativeAndroid
-        ? Math.max(0, authMs / 1000)
-        : audioEl && Number.isFinite(audioEl.currentTime)
-        ? Math.max(0, audioEl.currentTime - hardwareLatency)
-        : Math.max(0, authMs > 0 ? authMs / 1000 : clock.time);
+      const propTime = Number.isFinite(latestCurrentTimeRef.current)
+        ? Math.max(0, latestCurrentTimeRef.current)
+        : 0;
+      let directRawTime: number;
+      if (isNativeAndroid) {
+        const nativeSec = authMs > 0 ? Math.max(0, authMs / 1000) : 0;
+        directRawTime =
+          nativeSec > 0 && !(propTime - nativeSec > 1.0)
+            ? nativeSec
+            : Math.max(nativeSec, propTime);
+      } else {
+        const elTime =
+          audioEl && Number.isFinite(audioEl.currentTime)
+            ? Math.max(0, audioEl.currentTime - hardwareLatency)
+            : 0;
+        directRawTime =
+          elTime > 0
+            ? elTime
+            : Math.max(0, authMs > 0 ? authMs / 1000 : clock.time || propTime);
+      }
 
       const jumpDelta =
         lastDirectRawTime >= 0 ? Math.abs(directRawTime - lastDirectRawTime) : 1;
@@ -891,10 +907,9 @@ export const FullPlayer = memo(function FullPlayer({
       const rate = isNativeAndroid
         ? nativeClock.speed || clock.playbackRate || 1
         : clock.playbackRate || 1;
-      const deltaSec =
-        !frozen && !isNativeAndroid
-          ? Math.min(0.09, Math.max(0, (now - anchorPerfAt) / 1000)) * rate
-          : 0;
+      const deltaSec = !frozen
+        ? Math.min(0.15, Math.max(0, (now - anchorPerfAt) / 1000)) * rate
+        : 0;
       const rawInterpolated = Math.max(0, anchorRawTime + deltaSec);
       const liveTime =
         frozen || jumpDelta > 0.18
@@ -1039,7 +1054,7 @@ export const FullPlayer = memo(function FullPlayer({
   );
 
   const registerUserLyricScroll = useCallback(() => {
-    userScrollingUntilRef.current = Date.now() + 3000;
+    userScrollingUntilRef.current = Date.now() + 2500;
     if (relockTimerRef.current !== null) {
       window.clearTimeout(relockTimerRef.current);
     }
@@ -1048,7 +1063,7 @@ export const FullPlayer = memo(function FullPlayer({
       if (Date.now() >= userScrollingUntilRef.current) {
         scrollToActiveLyric('smooth');
       }
-    }, 3050);
+    }, 2550);
   }, [scrollToActiveLyric]);
 
   useEffect(() => {
