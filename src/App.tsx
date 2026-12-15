@@ -1071,10 +1071,17 @@ export default function App() {
       const withinUserActionLock =
         now - lastUserActionAtRef.current < 800 && userActionIntentRef.current !== null;
       if (withinUserActionLock) {
-        const lockedPlaying = snap.isLoading ? false : Boolean(userActionIntentRef.current);
+        const lockedPlaying = Boolean(userActionIntentRef.current);
         setEngineState({
           ...snap,
           isPlaying: lockedPlaying,
+        });
+        return;
+      }
+      if (snap.isLoading && userIntentPlayRef.current && !snap.isPlaying) {
+        setEngineState({
+          ...snap,
+          isPlaying: true,
         });
         return;
       }
@@ -1084,6 +1091,9 @@ export default function App() {
       showAudioToast(msg);
     });
     const unsubPlaybackError = soundclubEngine.subscribePlaybackError((msg) => {
+      userIntentPlayRef.current = false;
+      shouldAutoPlayRef.current = false;
+      userActionIntentRef.current = null;
       showAudioToast(msg, 5200);
     });
     return () => {
@@ -1435,13 +1445,13 @@ export default function App() {
       setCurrentTrack(track);
       engineDurationRef.current = optimisticDur;
       engineIsLoadingRef.current = true;
-      engineIsPlayingRef.current = false;
+      engineIsPlayingRef.current = true;
       setEngineState((prev) => ({
         ...prev,
         currentTime: 0,
         duration: optimisticDur,
         isLoading: true,
-        isPlaying: false,
+        isPlaying: true,
       }));
       const rawImmediateLyrics = getCachedLyrics(track.title, track.artist);
       const immediateCachedLyrics =
@@ -1461,18 +1471,18 @@ export default function App() {
       } else {
         soundclubEngine.prepareUiForPendingTrack(track, sessionId, resolvedEffect);
       }
-      syncMediaSessionMetadata(track, false);
+      syncMediaSessionMetadata(track, true);
       syncMediaSessionPosition(optimisticDur, 0, 1);
       if (isNativeAndroidPlatform()) {
         updateNativeMetadata({
           track,
-          isPlaying: false,
+          isPlaying: true,
           durationSec: optimisticDur,
           playSessionId: sessionId,
         });
         syncNativeLyricLine('', '', '');
         syncNativePlaybackState(track, {
-          isPlaying: false,
+          isPlaying: true,
           streamUrl: '',
           positionSec: 0,
           durationSec: optimisticDur,
@@ -1686,6 +1696,9 @@ export default function App() {
               finalError = playErr;
             }
           }
+          userIntentPlayRef.current = false;
+          shouldAutoPlayRef.current = false;
+          userActionIntentRef.current = null;
           engineIsLoadingRef.current = false;
           engineIsPlayingRef.current = false;
           setEngineState((prev) => ({
@@ -2567,7 +2580,7 @@ export default function App() {
     const nextTrack = nextItem && nextItem.id !== currentTrack?.id ? nextItem : null;
     const nextCached = nextTrack ? getCachedPlayableTrack(nextTrack) : null;
     syncNativePlaybackState(currentTrack, {
-      isPlaying: engineState.isPlaying,
+      isPlaying: engineState.isPlaying || (engineState.isLoading && userIntentPlayRef.current),
       streamUrl: soundclubEngine.getActiveStreamUrl() || currentTrack?.streamUrl || '',
       ...(currentTrack?.streamHeaders ? { headers: currentTrack.streamHeaders } : {}),
       positionSec: clock.time,

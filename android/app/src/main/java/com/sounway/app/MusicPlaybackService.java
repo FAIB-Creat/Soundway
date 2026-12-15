@@ -316,7 +316,7 @@ public class MusicPlaybackService extends Service {
     private final ExecutorService artworkExecutor = Executors.newSingleThreadExecutor();
 
     private static final long PREPARE_TIMEOUT_MS = 5000L;
-    private static final long ADVANCE_TIMEOUT_MS = 2400L;
+    private static final long ADVANCE_TIMEOUT_MS = 2500L;
     private static final long USER_TOGGLE_LOCK_MS = 800L;
     private static final long OUTGOING_FADE_MS = 140L;
     private static final long INCOMING_RAMP_MS = 320L;
@@ -329,6 +329,9 @@ public class MusicPlaybackService extends Service {
     private volatile long activeNativeSessionId = 0L;
     private volatile boolean nativeAdvanceConfirmed = false;
     private volatile long playbackBaselinePosMs = 0L;
+    private volatile long playbackStartedAtElapsed = 0L;
+    private volatile boolean isDucked = false;
+    private volatile long volumeRampToken = 0L;
     private volatile long lastNativeUserToggleElapsed = 0L;
     @Nullable
     private ValueAnimator volumeRampAnimator;
@@ -546,47 +549,64 @@ public class MusicPlaybackService extends Service {
             if (!takeoverActive || nativePlayer == null) {
                 return;
             }
-            // Keep music playing continuously during games / transient app audio without pausing
-            if (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK
-                    || focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+            if (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) {
                 try {
-                    float vol = currentVolume > 0.01f ? currentVolume : 1.0f;
-                    nativePlayer.setVolume(vol, vol);
+                    isDucked = true;
+                    cancelVolumeRamp();
+                    float baseVol = currentVolume > 0.01f ? Math.min(1.0f, currentVolume) : 1.0f;
+                    float duckVol = Math.min(0.35f, baseVol);
+                    nativePlayer.setVolume(duckVol, duckVol);
                     if (playbackWanted && nativePlayerPrepared && !nativePlayer.isPlaying()) {
                         nativePlayer.start();
+                        playbackStartedAtElapsed = SystemClock.elapsedRealtime();
                         startPositionTicker();
-                        if (nativeAdvanceConfirmed) {
-                            isPlaying = true;
-                            acquireLocks();
-                            updateMediaSessionAndNotification();
-                            updateOutsideAppOverlay();
-                            emitStateToBridge("PLAYING", null);
-                        }
+                    }
+                } catch (Throwable ignored) {}
+            } else if (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+                try {
+                    if (playbackWanted && nativePlayerPrepared && !nativePlayer.isPlaying()) {
+                        nativePlayer.start();
+                        playbackStartedAtElapsed = SystemClock.elapsedRealtime();
+                        startPositionTicker();
                     }
                 } catch (Throwable ignored) {}
             } else if (focusChange == AudioManager.AUDIOFOCUS_GAIN) {
                 try {
-                    float vol = currentVolume > 0.01f ? currentVolume : 1.0f;
+                    isDucked = false;
+                    cancelVolumeRamp();
+                    float vol = currentVolume > 0.01f ? Math.min(1.0f, currentVolume) : 1.0f;
+                    currentVolume = vol;
                     nativePlayer.setVolume(vol, vol);
                     if (playbackWanted && nativePlayerPrepared && !nativePlayer.isPlaying()) {
                         nativePlayer.start();
+                        playbackStartedAtElapsed = SystemClock.elapsedRealtime();
                         acquireLocks();
                         startPositionTicker();
-                        if (nativeAdvanceConfirmed) {
-                            isPlaying = true;
-                            isLoading = false;
-                            updateMediaSessionAndNotification();
-                            updateOutsideAppOverlay();
-                            emitStateToBridge("PLAYING", null);
-                        }
+                        isPlaying = true;
+                        isLoading = !nativeAdvanceConfirmed;
+                        updateMediaSessionAndNotification();
+                        updateOutsideAppOverlay();
+                        emitStateToBridge(nativeAdvanceConfirmed ? "PLAYING" : "LOADING", null);
                     }
                 } catch (Throwable ignored) {}
             } else if (focusChange == AudioManager.AUDIOFOCUS_LOSS) {
-                if (playbackWanted && nativePlayerPrepared) {
+                long activeMs = playbackStartedAtElapsed > 0L
+                    ? (SystemClock.elapsedRealtime() - playbackStartedAtElapsed)
+                    : 0L;
+                if (playbackWanted && nativePlayerPrepared && activeMs > 1500L) {
+                    mainHandler.post(() -> {
+                        try {
+                            if (playbackWanted && takeoverActive && nativePlayer != null && nativePlayerPrepared) {
+                                pauseNativeTakeoverPlayback();
+                            }
+                        } catch (Throwable ignored) {}
+                    });
+                } else if (playbackWanted && nativePlayerPrepared) {
                     mainHandler.postDelayed(() -> {
                         try {
                             if (playbackWanted && takeoverActive && nativePlayer != null && nativePlayerPrepared) {
-                                requestAudioFocus();
+                                float vol = currentVolume > 0.01f ? Math.min(1.0f, currentVolume) : 1.0f;
+                                nativePlayer.setVolume(vol, vol);
                                 if (!nativePlayer.isPlaying()) {
                                     nativePlayer.start();
                                 }
@@ -1029,7 +1049,8 @@ public class MusicPlaybackService extends Service {
         }
         currentDurationMs = durationMs;
         currentSpeed = speed > 0f ? speed : 1.0f;
-        currentVolume = Math.max(0f, Math.min(1f, vol));
+        currentVolume = vol > 0.01f ? Math.min(1f, vol) : 1.0f;
+        isDucked = false;
         lastPositionMs = positionMs;
         lastPositionSyncedAtElapsed = SystemClock.elapsedRealtime();
 
@@ -1179,7 +1200,7 @@ public class MusicPlaybackService extends Service {
         String engineMode = intent.getStringExtra(EXTRA_ENGINE_MODE);
         if (engineMode != null && ("html5".equals(engineMode) || "native".equals(engineMode))) {
             currentEngineMode = engineMode;
-            if ("html5".equals(engineMode) && takeoverActive) {
+            if ("html5".equals(engineMode) && (takeoverActive || nativePlayer != null)) {
                 stopNativeTakeoverPlayer();
             }
         }
@@ -1392,14 +1413,19 @@ public class MusicPlaybackService extends Service {
     private void handleUserPlayAction() {
         lastNativeUserToggleElapsed = SystemClock.elapsedRealtime();
         playbackWanted = true;
+        isDucked = false;
         if (takeoverActive && nativePlayer != null && nativePlayerPrepared) {
             requestAudioFocus();
             try {
                 cancelVolumeRamp();
-                float startVol = Math.max(0f, Math.min(1f, currentVolume * INCOMING_RAMP_START_FACTOR));
-                nativePlayer.setVolume(startVol, startVol);
-                nativePlayer.start();
-                rampNativeVolume(nativePlayer, INCOMING_RAMP_START_FACTOR, 1.0f, INCOMING_RAMP_MS, true, null);
+                float audibleVol = currentVolume > 0.01f ? Math.min(1.0f, currentVolume) : 1.0f;
+                currentVolume = audibleVol;
+                nativePlayer.setVolume(audibleVol, audibleVol);
+                if (!nativePlayer.isPlaying()) {
+                    nativePlayer.start();
+                }
+                nativePlayer.setVolume(audibleVol, audibleVol);
+                playbackStartedAtElapsed = SystemClock.elapsedRealtime();
                 if (nativeAdvanceConfirmed) {
                     isPlaying = true;
                     isLoading = false;
@@ -1411,14 +1437,22 @@ public class MusicPlaybackService extends Service {
                     emitStateToBridge("PLAYING", null);
                 } else {
                     playbackBaselinePosMs = safeGetNativePosition();
-                    isPlaying = false;
+                    isPlaying = true;
                     isLoading = true;
+                    acquireLocks();
                     startPositionTicker();
                     scheduleAdvanceTimeout(nativePlayerSeq, activeNativeSessionId, activeTrackId, nativePlayer, playbackBaselinePosMs);
                     updateMediaSessionAndNotification();
                     updateOutsideAppOverlay();
+                    emitStateToBridge("LOADING", null);
                 }
-                } catch (Throwable ignored) {}
+            } catch (Throwable startEx) {
+                nativePlayerPrepared = false;
+                releaseNativePlayerOnly();
+                if (isValidStreamUrl(currentStreamUrl)) {
+                    startNativeTakeoverPlayer(currentStreamUrl, lastPositionMs, activePlaySessionId, activeTrackId);
+                }
+            }
             dispatchMediaAction("play", 0L);
             return;
         }
@@ -1548,6 +1582,7 @@ public class MusicPlaybackService extends Service {
     }
 
     private void cancelVolumeRamp() {
+        volumeRampToken++;
         Runnable runCancel = () -> {
             try {
                 if (volumeRampAnimator != null) {
@@ -1571,8 +1606,12 @@ public class MusicPlaybackService extends Service {
         final boolean cubicOut,
         @Nullable final Runnable onComplete
     ) {
+        final long rampToken = ++volumeRampToken;
         Runnable startRamp = () -> {
             try {
+                if (rampToken != volumeRampToken) {
+                    return;
+                }
                 if (volumeRampAnimator != null) {
                     volumeRampAnimator.cancel();
                     volumeRampAnimator = null;
@@ -1599,6 +1638,10 @@ public class MusicPlaybackService extends Service {
                 }
                 anim.addUpdateListener(a -> {
                     try {
+                        if (rampToken != volumeRampToken || targetMp != nativePlayer) {
+                            a.cancel();
+                            return;
+                        }
                         float factor = (float) a.getAnimatedValue();
                         float v = Math.max(0f, Math.min(1f, factor * currentVolume));
                         targetMp.setVolume(v, v);
@@ -1618,7 +1661,7 @@ public class MusicPlaybackService extends Service {
                             if (volumeRampAnimator == animation) {
                                 volumeRampAnimator = null;
                             }
-                            if (!wasCancelled && onComplete != null) {
+                            if (!wasCancelled && rampToken == volumeRampToken && onComplete != null) {
                                 onComplete.run();
                             }
                         } catch (Throwable ignored) {}
@@ -1678,6 +1721,7 @@ public class MusicPlaybackService extends Service {
 
     private void applyVolume(float volume) {
         cancelVolumeRamp();
+        isDucked = false;
         currentVolume = Math.max(0f, Math.min(1f, volume));
         if (nativePlayer != null) {
             try {
@@ -1959,7 +2003,7 @@ public class MusicPlaybackService extends Service {
                     isLoading = false;
                     updateMediaSessionAndNotification();
                     updateOutsideAppOverlay();
-                    emitStateToBridge("ERROR", "MediaPlayer stalled >2400ms without advancing");
+                    emitStateToBridge("ERROR", "MediaPlayer stalled >2500ms without advancing");
                 }
             } catch (Throwable ignored) {}
         };
@@ -1996,39 +2040,53 @@ public class MusicPlaybackService extends Service {
         try {
             cancelPrepareTimeout();
             cancelAdvanceTimeout();
+            cancelVolumeRamp();
+            isDucked = false;
             takeoverActive = true;
             currentEngineMode = "native";
             playbackWanted = true;
             nativeAdvanceConfirmed = false;
             playbackBaselinePosMs = Math.max(0L, startPositionMs);
-            isPlaying = false;
+            isPlaying = true;
             isLoading = true;
             lastPositionMs = Math.max(0L, startPositionMs);
             lastPositionSyncedAtElapsed = SystemClock.elapsedRealtime();
-            boolean focusGranted = requestAudioFocus();
+            requestAudioFocus();
             stopPositionTicker();
             emitStateToBridge("LOADING", null);
             updateMediaSessionAndNotification();
             updateOutsideAppOverlay();
 
-            cancelVolumeRamp();
             if (nativePlayer == null) {
                 nativePlayer = new MediaPlayer();
             } else {
                 nativePlayerPrepared = false;
                 try {
-                    if (nativePlayer.isPlaying()) {
-                        nativePlayer.stop();
-                    }
-                } catch (Exception ignored) {}
+                    nativePlayer.setOnPreparedListener(null);
+                    nativePlayer.setOnInfoListener(null);
+                    nativePlayer.setOnCompletionListener(null);
+                    nativePlayer.setOnErrorListener(null);
+                } catch (Throwable ignored) {}
+                try {
+                    nativePlayer.stop();
+                } catch (Throwable ignored) {}
                 try {
                     nativePlayer.reset();
-                } catch (Exception resetEx) {
+                } catch (Throwable resetEx) {
                     try {
                         nativePlayer.release();
-                    } catch (Exception ignored) {}
+                    } catch (Throwable ignored) {}
                     nativePlayer = new MediaPlayer();
                 }
+            }
+
+            try {
+                nativePlayer.reset();
+            } catch (Throwable resetEx2) {
+                try {
+                    nativePlayer.release();
+                } catch (Throwable ignored) {}
+                nativePlayer = new MediaPlayer();
             }
 
             final MediaPlayer mp = nativePlayer;
@@ -2042,6 +2100,11 @@ public class MusicPlaybackService extends Service {
             } else {
                 mp.setAudioStreamType(AudioManager.STREAM_MUSIC);
             }
+            float initialVol = currentVolume > 0.01f ? Math.min(1.0f, currentVolume) : 1.0f;
+            currentVolume = initialVol;
+            try {
+                mp.setVolume(initialVol, initialVol);
+            } catch (Throwable ignored) {}
 
             Map<String, String> headers = new HashMap<>();
             if (streamUrl.contains("c=ANDROID_VR")) {
@@ -2094,6 +2157,23 @@ public class MusicPlaybackService extends Service {
             try {
                 mp.setDataSource(getApplicationContext(), Uri.parse(streamUrl), headers);
             } catch (Exception headerEx) {
+                try {
+                    mp.reset();
+                } catch (Throwable ignored) {}
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                    try {
+                        mp.setAudioAttributes(
+                            new AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_MEDIA)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                                .build()
+                        );
+                    } catch (Throwable ignored) {}
+                } else {
+                    try {
+                        mp.setAudioStreamType(AudioManager.STREAM_MUSIC);
+                    } catch (Throwable ignored) {}
+                }
                 mp.setDataSource(streamUrl);
             }
 
@@ -2129,9 +2209,22 @@ public class MusicPlaybackService extends Service {
                         currentDurationMs = dur;
                     }
                     requestAudioFocus();
+                    cancelVolumeRamp();
+                    isDucked = false;
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                        try {
+                            player.setAudioAttributes(
+                                new AudioAttributes.Builder()
+                                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                                    .build()
+                            );
+                        } catch (Throwable ignored) {}
+                    }
+                    float preparedVol = currentVolume > 0.01f ? Math.min(1.0f, currentVolume) : 1.0f;
+                    currentVolume = preparedVol;
                     try {
-                        float startVol = Math.max(0f, Math.min(1f, currentVolume * INCOMING_RAMP_START_FACTOR));
-                        player.setVolume(startVol, startVol);
+                        player.setVolume(preparedVol, preparedVol);
                     } catch (Throwable ignored) {}
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
                             && nativePlayerPrepared
@@ -2159,10 +2252,13 @@ public class MusicPlaybackService extends Service {
                     if (playbackWanted) {
                         try {
                             player.start();
-                            rampNativeVolume(player, INCOMING_RAMP_START_FACTOR, 1.0f, INCOMING_RAMP_MS, true, null);
+                            playbackStartedAtElapsed = SystemClock.elapsedRealtime();
+                            cancelVolumeRamp();
+                            player.setVolume(preparedVol, preparedVol);
                             nativeAdvanceConfirmed = false;
                             isLoading = true;
-                            isPlaying = false;
+                            isPlaying = true;
+                            acquireLocks();
                             startPositionTicker();
                             scheduleAdvanceTimeout(seq, sessionGuard, trackGuard, player, playbackBaselinePosMs);
                         } catch (Throwable startEx) {
@@ -2196,12 +2292,14 @@ public class MusicPlaybackService extends Service {
                         return true;
                     }
                     if (what == MediaPlayer.MEDIA_INFO_BUFFERING_START) {
-                        if (isPlaying) {
+                        if (playbackWanted || isPlaying) {
+                            isPlaying = true;
                             isLoading = true;
                             emitStateToBridge("LOADING", null);
                         }
                     } else if (what == MediaPlayer.MEDIA_INFO_BUFFERING_END) {
-                        if (nativeAdvanceConfirmed && playbackWanted && isPlaying) {
+                        if (nativeAdvanceConfirmed && playbackWanted) {
+                            isPlaying = true;
                             isLoading = false;
                             lastPositionMs = safeGetNativePosition();
                             lastPositionSyncedAtElapsed = SystemClock.elapsedRealtime();
@@ -2489,7 +2587,9 @@ public class MusicPlaybackService extends Service {
         cancelPrepareTimeout();
         cancelAdvanceTimeout();
         cancelVolumeRamp();
+        isDucked = false;
         playbackWanted = false;
+        playbackStartedAtElapsed = 0L;
         isPlaying = false;
         isLoading = false;
         stopPositionTicker();
@@ -2499,17 +2599,10 @@ public class MusicPlaybackService extends Service {
                 lastPositionMs = safeGetNativePosition();
                 lastPositionSyncedAtElapsed = SystemClock.elapsedRealtime();
                 if (targetMp.isPlaying()) {
-                    final long pauseSeq = nativePlayerSeq;
-                    rampNativeVolume(targetMp, 1.0f, 0.0f, OUTGOING_FADE_MS, false, () -> {
-                        try {
-                            if (!playbackWanted && pauseSeq == nativePlayerSeq && nativePlayer == targetMp && nativePlayerPrepared) {
-                                if (targetMp.isPlaying()) {
-                                    targetMp.pause();
-                                }
-                            }
-                        } catch (Throwable ignored) {}
-                    });
+                    targetMp.pause();
                 }
+                float audibleVol = currentVolume > 0.01f ? Math.min(1.0f, currentVolume) : 1.0f;
+                targetMp.setVolume(audibleVol, audibleVol);
             } catch (Exception ignored) {}
         } else if (targetMp != null) {
             releaseNativePlayerOnly();
@@ -2524,6 +2617,8 @@ public class MusicPlaybackService extends Service {
         cancelPrepareTimeout();
         cancelAdvanceTimeout();
         cancelVolumeRamp();
+        isDucked = false;
+        playbackStartedAtElapsed = 0L;
         nativePlayerSeq++;
         takeoverActive = false;
         nativeAdvanceConfirmed = false;

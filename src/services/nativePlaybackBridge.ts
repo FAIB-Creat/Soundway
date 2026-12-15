@@ -2,7 +2,11 @@ import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor
 import Hls from 'hls.js';
 import type { Track } from '../types/music';
 import { syncMediaSessionMetadata, syncMediaSessionPosition } from './mediaSessionService';
-import { evictStreamCacheUrl } from './audioResolver';
+import {
+  evictStreamCacheUrl,
+  isAudibleStreamCandidate,
+  resolveAudioStream,
+} from './audioResolver';
 import { evictCatalogStreamCacheUrl, resolveFreshBackupStreams } from './musicCatalog';
 
 export interface NativeMediaActionEvent {
@@ -228,11 +232,11 @@ const CapacitorAppPlugin = Capacitor.isPluginAvailable('App')
 
 const NATIVE_FAILOVER_WATCHDOG_MS = 4500;
 const HTML5_LOAD_TIMEOUT_MS = 6500;
-const HTML5_STALL_WATCHDOG_MS = 2400;
+const HTML5_STALL_WATCHDOG_MS = 2500;
 const USER_TOGGLE_GUARD_MS = 800;
-const OUTGOING_FADE_MS = 140;
-const INCOMING_RAMP_MS = 320;
-const INCOMING_RAMP_START_FACTOR = 0.15;
+const OUTGOING_FADE_MS = 0;
+const INCOMING_RAMP_MS = 0;
+const INCOMING_RAMP_START_FACTOR = 1.0;
 const SILENT_UNLOCK_WAV =
   'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
 
@@ -493,6 +497,12 @@ function isHlsStreamUrl(url: string): boolean {
   );
 }
 
+function isAudiblePlaybackUrl(url: string): boolean {
+  if (!url || !/^https?:\/\//i.test(url)) return false;
+  if (isPreviewStreamUrl(url)) return false;
+  return isAudibleStreamCandidate(undefined, url);
+}
+
 function formatUrlHost(rawUrl: string): string {
   try {
     return new URL(rawUrl).hostname || 'stream';
@@ -501,7 +511,20 @@ function formatUrlHost(rawUrl: string): string {
   }
 }
 
-function evictBadCandidateUrl(badUrl: string): void {
+function evictBadCandidateUrl(badUrl: string, purgeTrack = false): void {
+  if (!badUrl && !purgeTrack) return;
+  if (purgeTrack && sessionTrack) {
+    try {
+      evictStreamCacheUrl('', sessionTrack);
+    } catch {
+      // ignore cache eviction errors
+    }
+    try {
+      evictCatalogStreamCacheUrl('', sessionTrack);
+    } catch {
+      // ignore cache eviction errors
+    }
+  }
   if (!badUrl) return;
   try {
     evictStreamCacheUrl(badUrl, sessionTrack || undefined);
@@ -708,9 +731,10 @@ function rampHtmlAudioVolume(
   };
 }
 
-function stopFallbackHtmlAudio(fadeOutMs = 0): void {
+function stopFallbackHtmlAudio(_fadeOutMs = 0): void {
   clearHtmlLoadTimeout();
   clearHtmlStallWatchdog();
+  clearHtmlProgressTicker();
   cancelHtmlVolumeRamp();
   destroyFallbackHls();
   if (!fallbackAudioEl) return;
@@ -719,6 +743,9 @@ function stopFallbackHtmlAudio(fadeOutMs = 0): void {
     audio.onloadedmetadata = null;
     audio.onplaying = null;
     audio.ontimeupdate = null;
+    audio.onwaiting = null;
+    audio.onstalled = null;
+    audio.oncanplay = null;
     audio.onpause = null;
     audio.onended = null;
     audio.onerror = null;
@@ -726,23 +753,11 @@ function stopFallbackHtmlAudio(fadeOutMs = 0): void {
     if (currentSrc.startsWith('data:')) {
       return;
     }
-    if (fadeOutMs > 0 && !audio.paused && audio.volume > 0.02) {
-      fallbackAudioEl = null;
-      htmlAudioUnlocked = false;
-      rampHtmlAudioVolume(audio, audio.volume, 0, fadeOutMs, 'linear', () => {
-        try {
-          audio.pause();
-          audio.removeAttribute('src');
-          audio.load();
-        } catch {
-          // ignore cleanup errors
-        }
-      });
-      return;
-    }
     audio.pause();
     audio.removeAttribute('src');
     audio.load();
+    audio.muted = false;
+    audio.volume = sessionVolume > 0.01 ? Math.min(1, sessionVolume) : 1.0;
   } catch {
     // ignore cleanup errors
   }
@@ -859,10 +874,11 @@ function ensureNativeListenerAttached(): void {
     }
 
     if (event.state === 'LOADING') {
-      stampLocalMonotonicClock(event.positionMs || 0, false, sessionPlaybackSpeed, true);
+      const keepPlaying = lastUserIntendedPlaying !== false;
+      stampLocalMonotonicClock(event.positionMs || 0, keepPlaying, sessionPlaybackSpeed, true);
       emitPlaybackStateEvent({
         ...event,
-        isPlaying: false,
+        isPlaying: keepPlaying,
       });
       return;
     }
@@ -872,7 +888,7 @@ function ensureNativeListenerAttached(): void {
       if (event.durationMs > 0 && event.durationMs < 70_000) {
         clearFailoverWatchdog();
         const failedUrl = candidateUrls[idx] || event.streamUrl || '';
-        evictBadCandidateUrl(failedUrl);
+        evictBadCandidateUrl(failedUrl, true);
         recordCandidateDiagnostic(
           idx,
           failedUrl,
@@ -889,11 +905,12 @@ function ensureNativeListenerAttached(): void {
         nativeConfirmedPlaying = true;
         lockedEngine = 'native';
         clearFailoverWatchdog();
-        stopFallbackHtmlAudio();
+        stopFallbackHtmlAudio(0);
       }
+      const keepPlaying = nativeConfirmedPlaying || lastUserIntendedPlaying !== false;
       stampLocalMonotonicClock(
         event.positionMs || 0,
-        nativeConfirmedPlaying,
+        keepPlaying,
         sessionPlaybackSpeed,
         !nativeConfirmedPlaying
       );
@@ -901,7 +918,7 @@ function ensureNativeListenerAttached(): void {
         emitPlaybackStateEvent({
           ...event,
           state: 'LOADING',
-          isPlaying: false,
+          isPlaying: keepPlaying,
         });
         return;
       }
@@ -934,7 +951,7 @@ function ensureNativeListenerAttached(): void {
       const seq = bridgeSessionSeq;
       const idx = candidateIndex;
       const failedUrl = candidateUrls[idx] || event.streamUrl || '';
-      evictBadCandidateUrl(failedUrl);
+      evictBadCandidateUrl(failedUrl, true);
       recordCandidateDiagnostic(
         idx,
         failedUrl,
@@ -973,28 +990,51 @@ async function reResolveAndRetrySession(seq: number): Promise<void> {
   }
   freshReResolveAttempted = true;
   const track = sessionTrack;
-  evictBadCandidateUrl('');
+  evictBadCandidateUrl('', true);
   try {
-    const fresh = await resolveFreshBackupStreams(track);
+    const resolvedUncached = await resolveAudioStream(track, { bypassCache: true });
     if (seq !== bridgeSessionSeq) return;
-    const freshUrls = (fresh?.urls || []).filter(
-      (u) => Boolean(u) && /^https?:\/\//i.test(u) && !isPreviewStreamUrl(u)
-    );
+
+    let freshUrls: string[] = [];
+    let nextHeadersByUrl: Record<string, Record<string, string>> | undefined;
+    let nextDefaultHeaders: Record<string, string> | undefined;
+
+    if (resolvedUncached) {
+      const rawUrls =
+        resolvedUncached.candidateUrls && resolvedUncached.candidateUrls.length > 0
+          ? resolvedUncached.candidateUrls
+          : [resolvedUncached.primaryUrl || resolvedUncached.url, ...(resolvedUncached.backupUrls || [])];
+      freshUrls = rawUrls.filter((u) => isAudiblePlaybackUrl(u));
+      nextHeadersByUrl = resolvedUncached.headersByUrl;
+      nextDefaultHeaders = resolvedUncached.headers;
+    }
+
+    if (freshUrls.length === 0) {
+      const freshBackup = await resolveFreshBackupStreams(track);
+      if (seq !== bridgeSessionSeq) return;
+      freshUrls = (freshBackup?.urls || []).filter((u) => isAudiblePlaybackUrl(u));
+      nextHeadersByUrl = freshBackup?.headersByUrl;
+      nextDefaultHeaders = freshBackup?.headers;
+    }
+
     if (freshUrls.length === 0) {
       emitExhaustedError();
       return;
     }
     candidateUrls = freshUrls;
     candidateIndex = 0;
-    if (fresh?.headersByUrl) {
-      sessionHeadersByUrl = fresh.headersByUrl;
+    if (nextHeadersByUrl) {
+      sessionHeadersByUrl = nextHeadersByUrl;
     }
-    if (fresh?.headers) {
-      sessionDefaultHeaders = fresh.headers;
+    if (nextDefaultHeaders) {
+      sessionDefaultHeaders = nextDefaultHeaders;
     }
     if (lockedEngine === 'html5') {
       tryHtml5CandidateOnCurrentUrl(seq, 0);
     } else {
+      activeEngine = 'native';
+      lockedEngine = null;
+      stopFallbackHtmlAudio(0);
       await startNativeCandidateAt(seq, 0);
     }
   } catch {
@@ -1037,9 +1077,24 @@ function tryHtml5CandidateOnCurrentUrl(seq: number, idx: number): void {
   }
 
   const targetUrl = candidateUrls[idx];
+  if (!isAudiblePlaybackUrl(targetUrl)) {
+    evictBadCandidateUrl(targetUrl, true);
+    recordCandidateDiagnostic(idx, targetUrl, 'html5', 'Rejected non-audio stream candidate');
+    if (lockedEngine === 'html5') {
+      tryHtml5CandidateOnCurrentUrl(seq, idx + 1);
+    } else {
+      void startNativeCandidateAt(seq, idx + 1);
+    }
+    return;
+  }
+
+  if (isNativeAndroidPlatform()) {
+    void MusicPlayback.pause().catch(() => {});
+  }
+
   const audio = ensureFallbackHtmlAudio();
   if (!audio) {
-    evictBadCandidateUrl(targetUrl);
+    evictBadCandidateUrl(targetUrl, true);
     recordCandidateDiagnostic(idx, targetUrl, 'html5', 'HTMLAudioElement unavailable');
     void startNativeCandidateAt(seq, idx + 1);
     return;
@@ -1050,6 +1105,30 @@ function tryHtml5CandidateOnCurrentUrl(seq: number, idx: number): void {
   let playingFired = false;
   let html5ConfirmedPlaying = false;
   let baselineTimeSec = sessionPositionSec > 0.5 ? sessionPositionSec : 0;
+
+  const enforceAudibleHtmlVolume = () => {
+    const targetVol = sessionVolume > 0.01 ? Math.min(1, sessionVolume) : 1.0;
+    try {
+      audio.muted = false;
+      audio.volume = targetVol;
+    } catch {
+      // ignore volume assignment errors
+    }
+  };
+
+  const armHtmlStallWatchdog = () => {
+    if (htmlStallWatchdogTimer !== null || html5ConfirmedPlaying || typeof window === 'undefined') {
+      return;
+    }
+    htmlStallWatchdogTimer = window.setTimeout(() => {
+      htmlStallWatchdogTimer = null;
+      if (seq !== bridgeSessionSeq || activeEngine !== 'html5' || candidateIndex !== idx) return;
+      if (audio.ended || html5ConfirmedPlaying) return;
+      if ((audio.currentTime || 0) < baselineTimeSec + 0.25) {
+        handleFailure(`HTMLAudio stalled ${HTML5_STALL_WATCHDOG_MS}ms without advancing`);
+      }
+    }, HTML5_STALL_WATCHDOG_MS);
+  };
 
   const handleFailure = (reason: string) => {
     if (
@@ -1064,6 +1143,7 @@ function tryHtml5CandidateOnCurrentUrl(seq: number, idx: number): void {
     clearHtmlLoadTimeout();
     clearHtmlStallWatchdog();
     clearHtmlProgressTicker();
+    cancelHtmlVolumeRamp();
     audio.ontimeupdate = null;
     audio.onwaiting = null;
     audio.onstalled = null;
@@ -1071,9 +1151,8 @@ function tryHtml5CandidateOnCurrentUrl(seq: number, idx: number): void {
     const mediaErrDetail = audio.error
       ? `MediaError(${audio.error.code}${audio.error.message ? ': ' + audio.error.message : ''})`
       : reason;
-    evictBadCandidateUrl(targetUrl);
+    evictBadCandidateUrl(targetUrl, true);
     recordCandidateDiagnostic(idx, targetUrl, 'html5', mediaErrDetail);
-    // Keep strict single-engine lock if HTML5 already locked; otherwise advance to next URL
     if (lockedEngine === 'html5') {
       tryHtml5CandidateOnCurrentUrl(seq, idx + 1);
     } else {
@@ -1098,6 +1177,7 @@ function tryHtml5CandidateOnCurrentUrl(seq: number, idx: number): void {
       }
     }
     baselineTimeSec = audio.currentTime || 0;
+    armHtmlStallWatchdog();
   };
 
   audio.ontimeupdate = () => {
@@ -1113,10 +1193,12 @@ function tryHtml5CandidateOnCurrentUrl(seq: number, idx: number): void {
       handleFailure(`Rejected <70s preview stream (${Math.round(audio.duration)}s)`);
       return;
     }
+    enforceAudibleHtmlVolume();
     const curSec = audio.currentTime || 0;
     const durSec =
       Number.isFinite(audio.duration) && audio.duration > 1 ? audio.duration : sessionDurationSec;
-    if (playingFired && !html5ConfirmedPlaying && !audio.paused && curSec >= baselineTimeSec + 0.25) {
+    if (!html5ConfirmedPlaying && !audio.paused && curSec >= baselineTimeSec + 0.25) {
+      playingFired = true;
       html5ConfirmedPlaying = true;
       lockedEngine = 'html5';
       clearHtmlLoadTimeout();
@@ -1171,19 +1253,23 @@ function tryHtml5CandidateOnCurrentUrl(seq: number, idx: number): void {
   audio.onwaiting = () => {
     if (seq !== bridgeSessionSeq || activeEngine !== 'html5' || candidateIndex !== idx) return;
     const posMs = Math.round((audio.currentTime || 0) * 1000);
-    stampLocalMonotonicClock(posMs, !audio.paused, sessionPlaybackSpeed, true);
+    const keepPlaying = !audio.paused || lastUserIntendedPlaying !== false;
+    stampLocalMonotonicClock(posMs, keepPlaying, sessionPlaybackSpeed, true);
   };
 
   audio.onstalled = () => {
     if (seq !== bridgeSessionSeq || activeEngine !== 'html5' || candidateIndex !== idx) return;
     const posMs = Math.round((audio.currentTime || 0) * 1000);
-    stampLocalMonotonicClock(posMs, !audio.paused, sessionPlaybackSpeed, audio.readyState < 3);
+    const keepPlaying = !audio.paused || lastUserIntendedPlaying !== false;
+    stampLocalMonotonicClock(posMs, keepPlaying, sessionPlaybackSpeed, audio.readyState < 3);
   };
 
   audio.oncanplay = () => {
     if (seq !== bridgeSessionSeq || activeEngine !== 'html5' || candidateIndex !== idx) return;
     const posMs = Math.round((audio.currentTime || 0) * 1000);
-    stampLocalMonotonicClock(posMs, !audio.paused, sessionPlaybackSpeed, false);
+    const keepPlaying = !audio.paused || lastUserIntendedPlaying !== false;
+    stampLocalMonotonicClock(posMs, keepPlaying, sessionPlaybackSpeed, false);
+    armHtmlStallWatchdog();
   };
 
   audio.onplaying = () => {
@@ -1195,20 +1281,10 @@ function tryHtml5CandidateOnCurrentUrl(seq: number, idx: number): void {
     ) {
       return;
     }
-    const firstStart = !playingFired;
     playingFired = true;
     clearHtmlLoadTimeout();
-    clearHtmlStallWatchdog();
-    if (firstStart && sessionVolume > 0.01) {
-      cancelHtmlVolumeRamp();
-      htmlVolumeRampCancel = rampHtmlAudioVolume(
-        audio,
-        sessionVolume * INCOMING_RAMP_START_FACTOR,
-        sessionVolume,
-        INCOMING_RAMP_MS,
-        'cubicOut'
-      );
-    }
+    cancelHtmlVolumeRamp();
+    enforceAudibleHtmlVolume();
     const curSec = audio.currentTime || 0;
     const durMs = Math.round(
       (Number.isFinite(audio.duration) && audio.duration > 1 ? audio.duration : sessionDurationSec) *
@@ -1216,6 +1292,7 @@ function tryHtml5CandidateOnCurrentUrl(seq: number, idx: number): void {
     );
 
     if (html5ConfirmedPlaying || curSec >= baselineTimeSec + 0.25) {
+      clearHtmlStallWatchdog();
       html5ConfirmedPlaying = true;
       lockedEngine = 'html5';
       const posMs = Math.round(curSec * 1000);
@@ -1237,15 +1314,7 @@ function tryHtml5CandidateOnCurrentUrl(seq: number, idx: number): void {
 
     baselineTimeSec = curSec;
     startHtmlProgressTicker();
-    if (typeof window !== 'undefined') {
-      htmlStallWatchdogTimer = window.setTimeout(() => {
-        if (seq !== bridgeSessionSeq || activeEngine !== 'html5' || candidateIndex !== idx) return;
-        if (audio.paused || audio.ended || html5ConfirmedPlaying) return;
-        if ((audio.currentTime || 0) < baselineTimeSec + 0.25) {
-          handleFailure(`HTMLAudio stalled ${HTML5_STALL_WATCHDOG_MS}ms without advancing`);
-        }
-      }, HTML5_STALL_WATCHDOG_MS);
-    }
+    armHtmlStallWatchdog();
   };
 
   audio.onpause = () => {
@@ -1309,11 +1378,11 @@ function tryHtml5CandidateOnCurrentUrl(seq: number, idx: number): void {
     destroyFallbackHls();
     cancelHtmlVolumeRamp();
     audio.pause();
-    audio.muted = false;
-    audio.volume = Math.max(0, Math.min(1, sessionVolume * INCOMING_RAMP_START_FACTOR));
+    enforceAudibleHtmlVolume();
     audio.playbackRate = sessionPlaybackSpeed > 0 ? sessionPlaybackSpeed : 1;
 
     const triggerHtml5Play = () => {
+      enforceAudibleHtmlVolume();
       const playPromise = audio.play();
       if (playPromise && typeof playPromise.catch === 'function') {
         playPromise.catch((err: unknown) => {
@@ -1370,7 +1439,21 @@ function activateHtml5ForCurrentCandidate(seq: number, idx: number): void {
   clearFailoverWatchdog();
   activeEngine = 'html5';
   candidateIndex = idx;
-  void MusicPlayback.pause().catch(() => {});
+  if (isNativeAndroidPlatform()) {
+    void MusicPlayback.pause().catch(() => {});
+    if (sessionTrack) {
+      syncNativePlaybackState(sessionTrack, {
+        isPlaying: lastUserIntendedPlaying !== false,
+        streamUrl: candidateUrls[idx] || sessionTrack.streamUrl || '',
+        positionSec: Math.max(0, getAuthoritativePositionMs() / 1000),
+        durationSec: sessionDurationSec || sessionTrack.duration || 0,
+        playbackSpeed: sessionPlaybackSpeed,
+        engineMode: 'html5',
+        playSessionId: sessionPlaySessionId,
+        force: true,
+      });
+    }
+  }
   if (sessionTrack) {
     syncMediaSessionMetadata(sessionTrack, true);
   }
@@ -1384,7 +1467,7 @@ async function startNativeCandidateAt(seq: number, idx: number): Promise<void> {
     return;
   }
   clearFailoverWatchdog();
-  stopFallbackHtmlAudio();
+  stopFallbackHtmlAudio(0);
 
   if (idx >= candidateUrls.length) {
     if (sessionTrack && !freshReResolveAttempted) {
@@ -1400,6 +1483,12 @@ async function startNativeCandidateAt(seq: number, idx: number): Promise<void> {
   candidateIndex = idx;
 
   const targetUrl = candidateUrls[idx];
+  if (!isAudiblePlaybackUrl(targetUrl)) {
+    evictBadCandidateUrl(targetUrl, true);
+    recordCandidateDiagnostic(idx, targetUrl, 'native', 'Rejected non-audio stream candidate');
+    void startNativeCandidateAt(seq, idx + 1);
+    return;
+  }
   const targetHeaders = sessionHeadersByUrl[targetUrl] || sessionDefaultHeaders;
   const track = sessionTrack;
   if (!track) {
@@ -1419,7 +1508,7 @@ async function startNativeCandidateAt(seq: number, idx: number): Promise<void> {
       ) {
         return;
       }
-      evictBadCandidateUrl(targetUrl);
+      evictBadCandidateUrl(targetUrl, true);
       recordCandidateDiagnostic(
         idx,
         targetUrl,
@@ -1489,7 +1578,7 @@ async function startNativeCandidateAt(seq: number, idx: number): Promise<void> {
       candidateIndex === idx
     ) {
       clearFailoverWatchdog();
-      evictBadCandidateUrl(targetUrl);
+      evictBadCandidateUrl(targetUrl, true);
       recordCandidateDiagnostic(
         idx,
         targetUrl,
@@ -1695,7 +1784,7 @@ export async function playNativeStream(options: {
 
   const uniqueCandidates: string[] = [];
   for (const u of [options.url, ...(options.backupUrls || [])]) {
-    if (u && /^https?:\/\//i.test(u) && !isPreviewStreamUrl(u) && !uniqueCandidates.includes(u)) {
+    if (isAudiblePlaybackUrl(u) && !uniqueCandidates.includes(u)) {
       uniqueCandidates.push(u);
     }
   }
@@ -1703,7 +1792,7 @@ export async function playNativeStream(options: {
   candidateIndex = 0;
 
   if (candidateUrls.length === 0) {
-    diagnosticReasons.push('No valid HTTP(S) candidate URLs provided');
+    diagnosticReasons.push('No valid audible HTTP(S) candidate URLs provided');
     emitExhaustedError();
     return;
   }
@@ -1719,24 +1808,16 @@ export function pauseNativeStream(): void {
   if (activeEngine === 'html5' && fallbackAudioEl) {
     const audio = fallbackAudioEl;
     cancelHtmlVolumeRamp();
-    if (!audio.paused && audio.volume > 0.02) {
-      htmlVolumeRampCancel = rampHtmlAudioVolume(audio, audio.volume, 0, OUTGOING_FADE_MS, 'linear', () => {
-        try {
-          audio.pause();
-        } catch {
-          // ignore
-        }
-      });
-    } else {
-      try {
-        audio.pause();
-      } catch {
-        // ignore
-      }
+    try {
+      audio.pause();
+      audio.muted = false;
+      audio.volume = sessionVolume > 0.01 ? Math.min(1, sessionVolume) : 1.0;
+    } catch {
+      // ignore
     }
     return;
   }
-  stopFallbackHtmlAudio();
+  stopFallbackHtmlAudio(0);
   void MusicPlayback.pause().catch(() => {});
 }
 
@@ -1750,28 +1831,28 @@ export function resumeNativeStream(): void {
     activeEngine === 'native' && !nativeConfirmedPlaying
   );
   if (activeEngine === 'html5' && fallbackAudioEl) {
+    void MusicPlayback.pause().catch(() => {});
     const audio = fallbackAudioEl;
     cancelHtmlVolumeRamp();
+    const targetVol = sessionVolume > 0.01 ? Math.min(1, sessionVolume) : 1.0;
     try {
-      audio.volume = Math.max(0, Math.min(1, sessionVolume * INCOMING_RAMP_START_FACTOR));
+      audio.muted = false;
+      audio.volume = targetVol;
     } catch {
       // ignore
     }
     void audio.play().then(() => {
-      if (sessionVolume > 0.01) {
-        cancelHtmlVolumeRamp();
-        htmlVolumeRampCancel = rampHtmlAudioVolume(
-          audio,
-          sessionVolume * INCOMING_RAMP_START_FACTOR,
-          sessionVolume,
-          INCOMING_RAMP_MS,
-          'cubicOut'
-        );
+      cancelHtmlVolumeRamp();
+      try {
+        audio.muted = false;
+        audio.volume = targetVol;
+      } catch {
+        // ignore
       }
     }).catch(() => {});
     return;
   }
-  stopFallbackHtmlAudio();
+  stopFallbackHtmlAudio(0);
   void MusicPlayback.resume().catch(() => {});
 }
 

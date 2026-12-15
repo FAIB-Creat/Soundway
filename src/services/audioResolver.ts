@@ -32,6 +32,7 @@ export interface ResolveAudioOptions {
   category?: string;
   signal?: AbortSignal;
   metadataOnly?: boolean;
+  bypassCache?: boolean;
 }
 
 const STEP_B_TIMEOUT_MS = 4500;
@@ -417,6 +418,49 @@ export function evictStreamCacheUrl(
     }
     if (changed) {
       localStorage.setItem(STREAM_CACHE_STORAGE_KEY, JSON.stringify(map));
+    }
+
+    const legacyRaw = localStorage.getItem(LEGACY_SHARED_STREAM_CACHE_KEY);
+    if (legacyRaw) {
+      const legacyMap = JSON.parse(legacyRaw) as Record<string, unknown>;
+      if (legacyMap && typeof legacyMap === 'object') {
+        let legacyChanged = false;
+        for (const [k, rec] of Object.entries(legacyMap)) {
+          const item = rec as {
+            streamUrl?: string;
+            fallbackUrls?: string[];
+            title?: string;
+            artist?: string;
+            stream?: CachedStreamRecord['stream'];
+          } | null;
+          if (!item) {
+            delete legacyMap[k];
+            legacyChanged = true;
+            continue;
+          }
+          const urls = [
+            item.streamUrl,
+            ...(Array.isArray(item.fallbackUrls) ? item.fallbackUrls : []),
+            item.stream?.primaryUrl,
+            item.stream?.url,
+            ...(Array.isArray(item.stream?.candidateUrls) ? item.stream.candidateUrls : []),
+          ].filter((u): u is string => typeof u === 'string' && u.trim().length > 0);
+          const containsBad = Boolean(cleanBad) && urls.some((u) => u.trim() === cleanBad);
+          const keyTitle = normalizeMatchPlain(item.title || k.split('::')[0] || '');
+          const keyArtist = normalizeMatchPlain(item.artist || k.split('::')[1] || '');
+          const keyMatchesHint =
+            Boolean(hintTitle) &&
+            keyTitle === hintTitle &&
+            (!hintArtist || !keyArtist || keyArtist === hintArtist);
+          if (containsBad || (!cleanBad && keyMatchesHint)) {
+            delete legacyMap[k];
+            legacyChanged = true;
+          }
+        }
+        if (legacyChanged) {
+          localStorage.setItem(LEGACY_SHARED_STREAM_CACHE_KEY, JSON.stringify(legacyMap));
+        }
+      }
     }
   } catch {
     // ignore storage errors
@@ -972,15 +1016,13 @@ export function isAudibleStreamCandidate(
 
   const lowerUrl = cleanUrl.toLowerCase();
   const isHls = isHlsPlaylistUrl(cleanUrl);
+  const isMuxedItag18 = /[?&]itag=18(?:&|$)/i.test(lowerUrl);
   const mime = (mimeType || '').trim().toLowerCase();
 
   if (mime) {
     if (mime.startsWith('audio/')) return true;
-    if (
-      mime.startsWith('video/mp4') &&
-      (mime.includes('mp4a') || mime.includes('aac') || /[?&]itag=18(?:&|$)/i.test(lowerUrl))
-    ) {
-      return true;
+    if (mime.startsWith('video/')) {
+      return mime.startsWith('video/mp4') && isMuxedItag18;
     }
     if (
       isHls ||
@@ -993,11 +1035,7 @@ export function isAudibleStreamCandidate(
     return false;
   }
 
-  if (
-    /mime=video(?:%2f|\/)/i.test(lowerUrl) &&
-    !/[?&]itag=18(?:&|$)/i.test(lowerUrl) &&
-    !lowerUrl.includes('mp4a')
-  ) {
+  if (/mime=video(?:%2f|\/)/i.test(lowerUrl) && !isMuxedItag18) {
     return false;
   }
   return true;
@@ -1761,9 +1799,10 @@ function extractMuxedOrAudioUrlsFromPlayer(
       if (!f || typeof f.url !== 'string' || !f.url.startsWith('http')) return false;
       if (f.signatureCipher || f.cipher) return false;
       const mime = (f.mimeType || '').toLowerCase();
-      const hasAacMuxed =
-        f.itag === 18 || (mime.startsWith('video/mp4') && (mime.includes('mp4a') || mime.includes('aac')));
-      if (!hasAacMuxed) return false;
+      const isMuxed18 =
+        f.itag === 18 ||
+        (mime.startsWith('video/mp4') && /[?&]itag=18(?:&|$)/i.test(f.url));
+      if (!isMuxed18) return false;
       if (!isAudibleStreamCandidate(f.mimeType, f.url)) return false;
       return isFullTrackFormat(f);
     })
@@ -1776,7 +1815,8 @@ function extractMuxedOrAudioUrlsFromPlayer(
       if (!f || typeof f.url !== 'string' || !f.url.startsWith('http')) return false;
       if (f.signatureCipher || f.cipher) return false;
       const mime = (f.mimeType || '').toLowerCase();
-      const isAudioTarget = f.itag === 140 || f.itag === 251 || mime.startsWith('audio/');
+      if (mime.startsWith('video/')) return false;
+      const isAudioTarget = mime.startsWith('audio/') || f.itag === 140 || f.itag === 251;
       if (!isAudioTarget) return false;
       if (!isAudibleStreamCandidate(f.mimeType, f.url)) return false;
       if (isLowBitrateAudioFormat(f.url, f.bitrate, f.itag)) return false;
@@ -2421,7 +2461,7 @@ async function resolveFromSinglePipedInstance(
               typeof s.url === 'string' &&
               s.url.startsWith('http') &&
               isAudibleStreamCandidate(s.mimeType, s.url, s.videoOnly) &&
-              (!s.mimeType || s.mimeType.toLowerCase().startsWith('audio/')) &&
+              Boolean(s.mimeType && s.mimeType.toLowerCase().startsWith('audio/')) &&
               !isLowBitrateAudioFormat(s.url, s.bitrate)
           )
           .sort((a, b) => {
@@ -2797,9 +2837,11 @@ export async function resolveAudioStreamMultiSource(
     if (!trimmed || options?.signal?.aborted) return null;
 
     const cacheKey = buildStreamCacheKey(trimmed, preferredVideoId, options);
-    const cached = readCachedResolvedStream(cacheKey);
-    if (cached) {
-      return cached;
+    if (!options?.bypassCache) {
+      const cached = readCachedResolvedStream(cacheKey);
+      if (cached) {
+        return cached;
+      }
     }
 
     const raceCtrl = new AbortController();
@@ -2884,18 +2926,59 @@ export async function resolveAudioStreamMultiSource(
   }
 }
 
+export interface ResolveTrackInput {
+  title?: string;
+  artist?: string;
+  youtubeVideoId?: string;
+  officialDuration?: number;
+  duration?: number;
+  category?: string;
+}
+
+export async function resolveAudioStream(
+  track: ResolveTrackInput,
+  options?: { bypassCache?: boolean; signal?: AbortSignal }
+): Promise<ResolvedAudioStream | null>;
 export async function resolveAudioStream(
   title: string,
   artist: string,
   preferredVideoId?: string,
-  expectedDurationSec?: number | null
+  expectedDurationSec?: number | null,
+  options?: { bypassCache?: boolean; signal?: AbortSignal }
+): Promise<ResolvedAudioStream | null>;
+export async function resolveAudioStream(
+  titleOrTrack: string | ResolveTrackInput,
+  artistOrOptions?: string | { bypassCache?: boolean; signal?: AbortSignal },
+  preferredVideoId?: string,
+  expectedDurationSec?: number | null,
+  extraOptions?: { bypassCache?: boolean; signal?: AbortSignal }
 ): Promise<ResolvedAudioStream | null> {
   try {
-    const query = `${title || ''} ${artist || ''}`.trim();
+    if (typeof titleOrTrack === 'object' && titleOrTrack !== null) {
+      const optsObj = typeof artistOrOptions === 'object' ? artistOrOptions : undefined;
+      const title = (titleOrTrack.title || '').trim();
+      const artist = (titleOrTrack.artist || '').trim();
+      const query = `${title} ${artist}`.trim();
+      const dur = titleOrTrack.officialDuration || titleOrTrack.duration || null;
+      return await resolveAudioStreamMultiSource(query, titleOrTrack.youtubeVideoId, {
+        expectedTitle: title,
+        expectedArtist: artist,
+        expectedDurationSec: dur,
+        category: titleOrTrack.category,
+        bypassCache: optsObj?.bypassCache,
+        signal: optsObj?.signal,
+      });
+    }
+
+    const title = titleOrTrack || '';
+    const artist = typeof artistOrOptions === 'string' ? artistOrOptions : '';
+    const query = `${title} ${artist}`.trim();
     return await resolveAudioStreamMultiSource(query, preferredVideoId, {
       expectedTitle: title,
       expectedArtist: artist,
       expectedDurationSec,
+      bypassCache: extraOptions?.bypassCache,
+      signal: extraOptions?.signal,
     });
   } catch {
     return null;
