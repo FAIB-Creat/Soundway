@@ -183,7 +183,11 @@ function sanitizeBridgeArtworkUrl(value: unknown): string {
   if (typeof value !== 'string') return '';
   const trimmed = value.trim();
   if (!trimmed || /^data:/i.test(trimmed) || trimmed.length > 2048) return '';
-  return /^https?:\/\//i.test(trimmed) ? trimmed : '';
+  if (!/^https?:\/\//i.test(trimmed)) return '';
+  if (trimmed.includes('mzstatic.com')) {
+    return trimmed.replace(/\/\d{3,4}x\d{3,4}bb([./?#]|$)/i, '/300x300bb$1');
+  }
+  return trimmed;
 }
 
 function sanitizeBridgeInt(value: unknown, fallback = 0): number {
@@ -1232,7 +1236,8 @@ function tryHtml5CandidateOnCurrentUrl(seq: number, idx: number): void {
       const hls = new Hls({
         enableWorker: true,
         lowLatencyMode: false,
-        maxBufferLength: 24,
+        maxBufferLength: 22,
+        maxMaxBufferLength: 30,
       });
       fallbackHlsInstance = hls;
       hls.on(Hls.Events.ERROR, (_evt, data) => {

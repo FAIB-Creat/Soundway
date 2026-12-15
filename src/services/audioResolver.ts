@@ -31,6 +31,7 @@ export interface ResolveAudioOptions {
   expectedDurationSec?: number | null;
   category?: string;
   signal?: AbortSignal;
+  metadataOnly?: boolean;
 }
 
 const STEP_B_TIMEOUT_MS = 4500;
@@ -1002,6 +1003,34 @@ export function isAudibleStreamCandidate(
   return true;
 }
 
+const LOW_BITRATE_ITAG_RE = /(?:[?&]itag=)(139|249|250|599|600)(?:&|$)/i;
+
+function isLowBitrateAudioFormat(
+  url?: string,
+  bitrate?: number,
+  itag?: number
+): boolean {
+  if (itag === 139 || itag === 249 || itag === 250 || itag === 599 || itag === 600) {
+    return true;
+  }
+  const cleanUrl = (url || '').trim();
+  if (cleanUrl && LOW_BITRATE_ITAG_RE.test(cleanUrl)) {
+    return true;
+  }
+  if (typeof bitrate === 'number' && Number.isFinite(bitrate) && bitrate > 0) {
+    const bps = bitrate <= 1000 ? bitrate * 1000 : bitrate;
+    const isStandardHighItag =
+      itag === 140 ||
+      itag === 251 ||
+      /[?&]itag=(?:140|251)(?:&|$)/i.test(cleanUrl);
+    if (isStandardHighItag) {
+      return bps < 110_000;
+    }
+    return bps < 128_000;
+  }
+  return false;
+}
+
 function isMediaContentType(contentTypeRaw: string, url = ''): boolean {
   const ct = contentTypeRaw.trim().toLowerCase();
   if (!ct) return false;
@@ -1750,15 +1779,17 @@ function extractMuxedOrAudioUrlsFromPlayer(
       const isAudioTarget = f.itag === 140 || f.itag === 251 || mime.startsWith('audio/');
       if (!isAudioTarget) return false;
       if (!isAudibleStreamCandidate(f.mimeType, f.url)) return false;
+      if (isLowBitrateAudioFormat(f.url, f.bitrate, f.itag)) return false;
       return isFullTrackFormat(f);
     })
     .sort((a, b) => {
       const rank = (fmt: InnerTubeFormat): number => {
         const mime = (fmt.mimeType || '').toLowerCase();
         if (fmt.itag === 140) return 100;
-        if (mime.startsWith('audio/mp4')) return 80;
-        if (fmt.itag === 251) return 60;
-        return 20;
+        if (mime.startsWith('audio/mp4')) return 85;
+        if (fmt.itag === 251) return 75;
+        if (mime.startsWith('audio/webm') || mime.includes('opus')) return 65;
+        return 30;
       };
       const diff = rank(b) - rank(a);
       return diff !== 0 ? diff : (b.bitrate || 0) - (a.bitrate || 0);
@@ -1773,7 +1804,21 @@ function extractMuxedOrAudioUrlsFromPlayer(
     hasVideoDur &&
     videoDurSec >= MIN_FULL_TRACK_DURATION_SEC;
 
-  if (clientMode === 'ANDROID_VR') {
+  if (clientMode === 'IOS') {
+    for (const f of validAdaptiveAudio) {
+      if (f.url && !urls.includes(f.url)) {
+        urls.push(f.url);
+      }
+    }
+    if (hlsAllowed && !urls.includes(hlsUrl)) {
+      urls.push(hlsUrl);
+    }
+    for (const f of validMuxed) {
+      if (f.url && !urls.includes(f.url)) {
+        urls.push(f.url);
+      }
+    }
+  } else {
     for (const f of [...validAdaptiveAudio, ...validMuxed]) {
       if (f.url && !urls.includes(f.url)) {
         urls.push(f.url);
@@ -1781,24 +1826,6 @@ function extractMuxedOrAudioUrlsFromPlayer(
     }
     if (hlsAllowed && !urls.includes(hlsUrl)) {
       urls.push(hlsUrl);
-    }
-  } else if (clientMode === 'TVHTML5_SIMPLY_EMBEDDED_PLAYER') {
-    for (const f of [...validMuxed, ...validAdaptiveAudio]) {
-      if (f.url && !urls.includes(f.url)) {
-        urls.push(f.url);
-      }
-    }
-    if (hlsAllowed && !urls.includes(hlsUrl)) {
-      urls.push(hlsUrl);
-    }
-  } else {
-    if (hlsAllowed) {
-      urls.push(hlsUrl);
-    }
-    for (const f of [...validMuxed, ...validAdaptiveAudio]) {
-      if (f.url && !urls.includes(f.url)) {
-        urls.push(f.url);
-      }
     }
   }
 
@@ -2394,9 +2421,19 @@ async function resolveFromSinglePipedInstance(
               typeof s.url === 'string' &&
               s.url.startsWith('http') &&
               isAudibleStreamCandidate(s.mimeType, s.url, s.videoOnly) &&
-              (!s.mimeType || s.mimeType.toLowerCase().startsWith('audio/'))
+              (!s.mimeType || s.mimeType.toLowerCase().startsWith('audio/')) &&
+              !isLowBitrateAudioFormat(s.url, s.bitrate)
           )
-          .sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0))
+          .sort((a, b) => {
+            const rankMime = (mime?: string, url?: string): number => {
+              const sig = `${mime || ''} ${url || ''}`.toLowerCase();
+              if (sig.includes('audio/mp4') || sig.includes('mp4a') || sig.includes('itag=140')) return 3;
+              if (sig.includes('audio/webm') || sig.includes('opus') || sig.includes('itag=251')) return 2;
+              return 1;
+            };
+            const diff = rankMime(b.mimeType, b.url) - rankMime(a.mimeType, a.url);
+            return diff !== 0 ? diff : (b.bitrate || 0) - (a.bitrate || 0);
+          })
       : [];
 
     if (audioStreams.length === 0) {
@@ -2540,6 +2577,7 @@ async function resolveFromJioSaavn(
           .filter(
             (d) =>
               d.url.startsWith('https://') &&
+              (d.qNum === 0 || d.qNum >= 128) &&
               isAudibleStreamCandidate(undefined, d.url)
           )
           .sort((a, b) => b.qNum - a.qNum);
@@ -2633,6 +2671,7 @@ async function resolveFromNetEase(
   query: string,
   opts?: ResolveAudioOptions
 ): Promise<ResolvedAudioStream | null> {
+  if (opts?.metadataOnly) return null;
   try {
     const requestedTitle = opts?.expectedTitle || query;
     const searchQuery = [opts?.expectedTitle, opts?.expectedArtist]

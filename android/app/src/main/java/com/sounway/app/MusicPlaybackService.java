@@ -55,6 +55,7 @@ import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.TextUtils;
 import android.text.style.ForegroundColorSpan;
+import android.util.LruCache;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -328,6 +329,15 @@ public class MusicPlaybackService extends Service {
     private String nextStreamUrl = "";
     private long nextDurationMs = 0L;
     private final Map<String, String> nextStreamHeaders = new HashMap<>();
+
+    private static final int ARTWORK_CACHE_MAX_KB = 4 * 1024;
+    private final LruCache<String, Bitmap> artworkCache = new LruCache<String, Bitmap>(ARTWORK_CACHE_MAX_KB) {
+        @Override
+        protected int sizeOf(String key, Bitmap value) {
+            if (value == null || value.isRecycled()) return 0;
+            return Math.max(1, value.getAllocationByteCount() / 1024);
+        }
+    };
 
     private String loadedArtworkUrl = "";
     private Bitmap cachedArtworkBitmap = null;
@@ -3903,6 +3913,15 @@ public class MusicPlaybackService extends Service {
         } catch (Throwable ignored) {}
     }
 
+    private static String normalizeServiceArtworkResolution(String rawUrl) {
+        if (rawUrl == null) return "";
+        String trimmed = rawUrl.trim();
+        if (trimmed.contains("mzstatic.com")) {
+            return trimmed.replaceFirst("(?i)/\\d{3,4}x\\d{3,4}bb(?=[./?#]|$)", "/300x300bb");
+        }
+        return trimmed;
+    }
+
     private void loadArtworkAsyncIfNeeded(String artworkUrl) {
         try {
             if (artworkUrl == null || artworkUrl.trim().isEmpty()) {
@@ -3912,8 +3931,19 @@ public class MusicPlaybackService extends Service {
                 updateOutsideAppOverlay();
                 return;
             }
-            final String targetUrl = artworkUrl.trim();
-            if (targetUrl.equals(loadedArtworkUrl) && cachedArtworkBitmap != null) {
+            final String targetUrl = normalizeServiceArtworkResolution(artworkUrl);
+            Bitmap memCached = artworkCache.get(targetUrl);
+            if (memCached != null && !memCached.isRecycled()) {
+                if (targetUrl.equals(loadedArtworkUrl) && cachedArtworkBitmap == memCached) {
+                    return;
+                }
+                loadedArtworkUrl = targetUrl;
+                cachedArtworkBitmap = memCached;
+                updateMediaSessionAndNotification();
+                updateOutsideAppOverlay();
+                return;
+            }
+            if (targetUrl.equals(loadedArtworkUrl) && cachedArtworkBitmap != null && cachedArtworkBitmap != defaultLauncherBitmap) {
                 return;
             }
             loadedArtworkUrl = targetUrl;
@@ -3923,16 +3953,18 @@ public class MusicPlaybackService extends Service {
             try {
                 artworkExecutor.execute(() -> {
                     try {
-                        Bitmap downloaded = downloadBitmap(targetUrl);
-                        if (downloaded == null) return;
+                        Bitmap existing = artworkCache.get(targetUrl);
+                        Bitmap downloaded = (existing != null && !existing.isRecycled())
+                            ? existing
+                            : downloadBitmap(targetUrl);
+                        if (downloaded == null || downloaded.isRecycled()) return;
+                        artworkCache.put(targetUrl, downloaded);
                         mainHandler.post(() -> {
                             try {
-                                if (targetUrl.equals(loadedArtworkUrl)) {
+                                if (targetUrl.equals(loadedArtworkUrl) && !downloaded.isRecycled()) {
                                     cachedArtworkBitmap = downloaded;
                                     updateMediaSessionAndNotification();
                                     updateOutsideAppOverlay();
-                                } else if (!downloaded.isRecycled()) {
-                                    downloaded.recycle();
                                 }
                             } catch (Throwable ignored) {}
                         });
@@ -4168,6 +4200,9 @@ public class MusicPlaybackService extends Service {
             }
             try {
                 artworkExecutor.shutdownNow();
+            } catch (Throwable ignored) {}
+            try {
+                artworkCache.evictAll();
             } catch (Throwable ignored) {}
         } catch (Throwable ignored) {}
         super.onDestroy();

@@ -16,7 +16,7 @@ import {
   isCleanQualityTrack,
   LATIN_CATALOG_VERSION_KEY,
   normalizeTitleDedupeKey,
-  prewarmTracksConcurrency,
+  prewarmNextTrackMetadataOnly,
   purgeLegacyStreamCaches,
   purgeStaleSearchCatalogCaches,
   resolveFreshBackupStreams,
@@ -24,6 +24,7 @@ import {
   resolvePrevQueueStep,
   resolveTrackPlayable,
   searchAllCatalogs,
+  toNotificationThumbnailUrl,
   VIRAL_DATA_VERSION_STORAGE_KEY,
   type HomeEraId,
 } from './services/musicCatalog';
@@ -472,23 +473,6 @@ export default function App() {
       syncQueue(curatedForMood);
     }
   }, [selectedMood, syncQueue]);
-
-  const homeMountWarmupDoneRef = useRef(false);
-  useEffect(() => {
-    if (homeMountWarmupDoneRef.current || homeTracks.length === 0) return;
-    homeMountWarmupDoneRef.current = true;
-    const topVisible = homeTracks.slice(0, 3);
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => {
-      if (!controller.signal.aborted) {
-        void prewarmTracksConcurrency(topVisible, 2, controller.signal);
-      }
-    }, 800);
-    return () => {
-      controller.abort();
-      window.clearTimeout(timer);
-    };
-  }, [homeTracks]);
 
   // Personalized recommendations driven by real-time UserTasteProfile (+5 / -3 scoring)
   const prefSummary = useMemo(() => getTopPreferencesSummary(userTaste), [userTaste]);
@@ -1856,11 +1840,7 @@ export default function App() {
       nextTrack = queue.find((t) => t.id !== currentTrack.id) || null;
     }
 
-    const targets: Track[] = [
-      ...(nextTrack ? [nextTrack] : []),
-      ...homeTracksRef.current.slice(0, 3),
-    ];
-    if (targets.length === 0) return;
+    if (!nextTrack) return;
 
     const controller = new AbortController();
     let idleHandle: number | null = null;
@@ -1870,45 +1850,42 @@ export default function App() {
       if (controller.signal.aborted) return;
       const runPrewarm = () => {
         if (controller.signal.aborted) return;
-        if (nextTrack) {
-          const cachedNext = getCachedPlayableTrack(nextTrack);
-          if (cachedNext?.streamUrl) {
-            void setNextTrack({
-              url: cachedNext.streamUrl,
-              title: cachedNext.title,
-              artist: cachedNext.artist,
-              artworkUrl: cachedNext.artworkUrl,
-              headers: cachedNext.streamHeaders,
-              durationSec: cachedNext.officialDuration || cachedNext.duration,
-              trackId: cachedNext.id,
-            });
-          } else {
-            void resolveTrackPlayable(nextTrack, controller.signal)
-              .then((resolvedNext) => {
-                if (controller.signal.aborted || !resolvedNext.streamUrl) return;
-                void setNextTrack({
-                  url: resolvedNext.streamUrl,
-                  title: resolvedNext.title,
-                  artist: resolvedNext.artist,
-                  artworkUrl: resolvedNext.artworkUrl,
-                  headers: resolvedNext.streamHeaders,
-                  durationSec: resolvedNext.officialDuration || resolvedNext.duration,
-                  trackId: resolvedNext.id,
-                });
-              })
-              .catch(() => {});
-          }
-          if (!getCachedLyrics(nextTrack.title, nextTrack.artist)) {
-            void fetchTrackLyrics(
-              nextTrack.title,
-              nextTrack.artist,
-              controller.signal,
-              nextTrack.officialDuration || nextTrack.duration,
-              extractIntroSkipSec(nextTrack.skipSegments)
-            ).catch(() => {});
-          }
+        const cachedNext = getCachedPlayableTrack(nextTrack);
+        if (cachedNext?.streamUrl) {
+          void setNextTrack({
+            url: cachedNext.streamUrl,
+            title: cachedNext.title,
+            artist: cachedNext.artist,
+            artworkUrl: cachedNext.artworkUrl,
+            headers: cachedNext.streamHeaders,
+            durationSec: cachedNext.officialDuration || cachedNext.duration,
+            trackId: cachedNext.id,
+          });
+        } else {
+          void prewarmNextTrackMetadataOnly(nextTrack, controller.signal)
+            .then((resolvedNext) => {
+              if (controller.signal.aborted || !resolvedNext?.streamUrl) return;
+              void setNextTrack({
+                url: resolvedNext.streamUrl,
+                title: resolvedNext.title,
+                artist: resolvedNext.artist,
+                artworkUrl: resolvedNext.artworkUrl,
+                headers: resolvedNext.streamHeaders,
+                durationSec: resolvedNext.officialDuration || resolvedNext.duration,
+                trackId: resolvedNext.id,
+              });
+            })
+            .catch(() => {});
         }
-        void prewarmTracksConcurrency(homeTracksRef.current.slice(0, 3), 2, controller.signal);
+        if (!getCachedLyrics(nextTrack.title, nextTrack.artist)) {
+          void fetchTrackLyrics(
+            nextTrack.title,
+            nextTrack.artist,
+            controller.signal,
+            nextTrack.officialDuration || nextTrack.duration,
+            extractIntroSkipSec(nextTrack.skipSegments)
+          ).catch(() => {});
+        }
       };
 
       const win = window as Window & {
@@ -2546,7 +2523,7 @@ export default function App() {
       }
       if (artEl) {
         if (currentTrack?.artworkUrl) {
-          artEl.src = currentTrack.artworkUrl;
+          artEl.src = toNotificationThumbnailUrl(currentTrack.artworkUrl);
           artEl.style.display = 'block';
         } else {
           artEl.style.display = 'none';
@@ -2813,7 +2790,7 @@ export default function App() {
         {/* Main Scrollable Content Area */}
         <main
           ref={mainScrollRef}
-          className="flex-1 min-h-0 w-full overflow-y-auto overflow-x-hidden touch-pan-y overscroll-y-contain"
+          className="flex-1 min-h-0 w-full overflow-y-auto overflow-x-hidden no-scrollbar touch-pan-y overscroll-y-contain"
         >
           <div
             className={`relative z-10 w-full max-w-5xl mx-auto px-4 sm:px-6 ${

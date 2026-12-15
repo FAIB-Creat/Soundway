@@ -448,12 +448,21 @@ const inFlightResolutions = new Map<string, InFlightTrackResolution>();
 function rankAudioStreamFormat(mimeOrType?: string, url?: string): number {
   const sig = `${mimeOrType || ''} ${url || ''}`.toLowerCase();
   if (
+    /[?&]itag=18(?:&|$)/i.test(sig) ||
+    sig.includes('mime=video') ||
+    sig.startsWith('video/') ||
+    sig.includes(' video/')
+  ) {
+    return 0;
+  }
+  if (
     sig.includes('audio/mp4') ||
     sig.includes('mp4a') ||
     sig.includes('.m4a') ||
-    sig.includes('mime=audio%2fmp4')
+    sig.includes('mime=audio%2fmp4') ||
+    /[?&]itag=140(?:&|$)/i.test(sig)
   ) {
-    return 3;
+    return 4;
   }
   if (
     sig.includes('audio/mpeg') ||
@@ -461,12 +470,39 @@ function rankAudioStreamFormat(mimeOrType?: string, url?: string): number {
     sig.includes('.mp3') ||
     sig.includes('.aac')
   ) {
+    return 3;
+  }
+  if (sig.includes('webm') || sig.includes('opus') || /[?&]itag=251(?:&|$)/i.test(sig)) {
     return 2;
   }
-  if (sig.includes('webm') || sig.includes('opus')) {
-    return 0;
-  }
   return 1;
+}
+
+const LOW_BITRATE_CATALOG_ITAG_RE = /(?:[?&]itag=)(139|249|250|599|600)(?:&|$)/i;
+
+function isLowBitrateCatalogStream(url?: string, bitrateRaw?: number | string): boolean {
+  const cleanUrl = (url || '').trim();
+  if (cleanUrl && LOW_BITRATE_CATALOG_ITAG_RE.test(cleanUrl)) {
+    return true;
+  }
+  const num = Number(bitrateRaw || 0);
+  if (Number.isFinite(num) && num > 0) {
+    const bps = num <= 1000 ? num * 1000 : num;
+    if (/[?&]itag=(?:140|251)(?:&|$)/i.test(cleanUrl)) {
+      return bps < 110_000;
+    }
+    return bps < 128_000;
+  }
+  return false;
+}
+
+export function toNotificationThumbnailUrl(rawUrl?: string): string {
+  const clean = (rawUrl || '').trim();
+  if (!clean) return '';
+  if (clean.includes('mzstatic.com')) {
+    return clean.replace(/\/\d{3,4}x\d{3,4}bb([./?#]|$)/i, '/300x300bb$1');
+  }
+  return clean;
 }
 
 async function raceParallelEndpoints<T>(
@@ -1453,7 +1489,8 @@ async function queryPipedStreamInstance(
         typeof s.url === 'string' &&
         /^https?:\/\//i.test(s.url) &&
         !isNonAudioStreamCandidate(s.mimeType || s.format, s.url, s.videoOnly) &&
-        (!s.mimeType || s.mimeType.toLowerCase().startsWith('audio/'))
+        (!s.mimeType || s.mimeType.toLowerCase().startsWith('audio/')) &&
+        !isLowBitrateCatalogStream(s.url, s.bitrate)
     )
     .sort((a, b) => {
       const formatDiff =
@@ -1488,7 +1525,8 @@ async function queryInvidiousStreamInstance(
         /^https?:\/\//i.test(s.url) &&
         typeof s.type === 'string' &&
         s.type.toLowerCase().startsWith('audio/') &&
-        !isNonAudioStreamCandidate(s.type, s.url)
+        !isNonAudioStreamCandidate(s.type, s.url) &&
+        !isLowBitrateCatalogStream(s.url, s.bitrate)
     )
     .sort((a, b) => {
       const formatDiff =
@@ -1532,7 +1570,8 @@ export async function resolvePipedStreamWithMeta(
               typeof s.url === 'string' &&
               s.url.startsWith('https://') &&
               !isNonAudioStreamCandidate(s.mimeType || s.format, s.url, s.videoOnly) &&
-              (!s.mimeType || s.mimeType.toLowerCase().startsWith('audio/'))
+              (!s.mimeType || s.mimeType.toLowerCase().startsWith('audio/')) &&
+              !isLowBitrateCatalogStream(s.url, s.bitrate)
           )
           .sort((a, b) => {
             const formatDiff =
@@ -3908,7 +3947,11 @@ async function resolveOfficialStudioDurationClient(track: Track): Promise<number
 }
 
 
-async function resolveTrackInternal(track: Track, signal?: AbortSignal): Promise<Track> {
+async function resolveTrackInternal(
+  track: Track,
+  signal?: AbortSignal,
+  options?: { metadataOnly?: boolean }
+): Promise<Track> {
   if (signal?.aborted) {
     throw new DOMException('Aborted', 'AbortError');
   }
@@ -4181,7 +4224,7 @@ async function resolveTrackInternal(track: Track, signal?: AbortSignal): Promise
                   url: (d.url || d.link || '').replace(/^http:\/\//i, 'https://'),
                   qScore: Number((d.quality || '').replace(/\D+/g, '')) || 0,
                 }))
-                .filter((d) => d.url.startsWith('https://'))
+                .filter((d) => d.url.startsWith('https://') && (d.qScore === 0 || d.qScore >= 128))
                 .sort((a, b) => {
                   const fmtDiff = rankAudioStreamFormat(undefined, b.url) - rankAudioStreamFormat(undefined, a.url);
                   return fmtDiff !== 0 ? fmtDiff : b.qScore - a.qScore;
@@ -4236,6 +4279,7 @@ async function resolveTrackInternal(track: Track, signal?: AbortSignal): Promise
           expectedDurationSec: targetDuration,
           category: track.mood,
           signal: raceCtrl.signal,
+          metadataOnly: Boolean(options?.metadataOnly),
         }
       );
       const primary = res?.primaryUrl || res?.url || '';
@@ -4363,6 +4407,7 @@ async function resolveTrackInternal(track: Track, signal?: AbortSignal): Promise
           expectedDurationSec: targetDurForFallback,
           category: track.mood,
           signal,
+          metadataOnly: Boolean(options?.metadataOnly),
         }
       );
       const fallbackPrimary = fallbackResolved?.primaryUrl || fallbackResolved?.url || '';
@@ -4619,7 +4664,8 @@ export async function resolveFreshBackupStreams(
 
 export async function resolveTrackPlayable(
   track: Track,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  options?: { metadataOnly?: boolean }
 ): Promise<Track> {
   if (track.source === 'local') return track;
   if (signal?.aborted) {
@@ -4655,7 +4701,7 @@ export async function resolveTrackPlayable(
   let entry = inFlightResolutions.get(track.id) || inFlightResolutions.get(keyByTitle);
   if (!entry) {
     const controller = new AbortController();
-    const promise = resolveTrackInternal(track, controller.signal).finally(() => {
+    const promise = resolveTrackInternal(track, controller.signal, options).finally(() => {
       if (inFlightResolutions.get(track.id) === entry) {
         inFlightResolutions.delete(track.id);
       }
@@ -4719,41 +4765,28 @@ export async function resolveTrackPlayable(
 export async function prewarmNextTrackMetadataOnly(
   track: Track | null | undefined,
   signal?: AbortSignal
-): Promise<void> {
-  if (!track || track.source === 'local' || signal?.aborted) return;
-  if (getValidCachedStreamEntry(track)) return;
+): Promise<Track | null> {
+  if (!track || track.source === 'local' || signal?.aborted) return null;
+  const cached = getCachedPlayableTrack(track);
+  if (cached?.streamUrl) return cached;
   try {
-    await resolveTrackPlayable(track, signal);
+    return await resolveTrackPlayable(track, signal, { metadataOnly: true });
   } catch {
-    // ignore prewarm cancellation or transient network failure
+    return null;
   }
 }
 
 export async function prewarmTracksConcurrency(
   tracks: Array<Track | null | undefined>,
-  concurrency = 2,
+  _concurrency = 1,
   signal?: AbortSignal
 ): Promise<void> {
   if (signal?.aborted) return;
-  const seen = new Set<string>();
-  const queue: Track[] = [];
-  for (const t of tracks) {
-    if (!t || t.source === 'local' || seen.has(t.id) || getValidCachedStreamEntry(t)) continue;
-    seen.add(t.id);
-    queue.push(t);
-  }
-  if (queue.length === 0) return;
-
-  const limit = Math.max(1, Math.min(concurrency, queue.length));
-  let cursor = 0;
-  const worker = async () => {
-    while (!signal?.aborted) {
-      const idx = cursor++;
-      if (idx >= queue.length) break;
-      await prewarmNextTrackMetadataOnly(queue[idx], signal);
-    }
-  };
-  await Promise.all(Array.from({ length: limit }, () => worker()));
+  const singleNext = tracks.find(
+    (t): t is Track => Boolean(t && t.source !== 'local' && !getValidCachedStreamEntry(t))
+  );
+  if (!singleNext) return;
+  await prewarmNextTrackMetadataOnly(singleNext, signal);
 }
 
 export function prefetchTracksInBackground(_tracks: Track[]): void {

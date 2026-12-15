@@ -99,6 +99,8 @@ public class MainActivity extends BridgeActivity {
             if (getBridge() == null) return;
             WebView webView = getBridge().getWebView();
             if (webView == null) return;
+            webView.setVerticalScrollBarEnabled(false);
+            webView.setHorizontalScrollBarEnabled(false);
             WebSettings settings = webView.getSettings();
             if (settings != null) {
                 settings.setMediaPlaybackRequiresUserGesture(false);

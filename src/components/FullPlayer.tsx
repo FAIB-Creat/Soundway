@@ -1052,7 +1052,7 @@ export const FullPlayer = memo(function FullPlayer({
         backfaceVisibility: 'hidden',
         WebkitBackfaceVisibility: 'hidden',
       }}
-      className="fixed inset-0 z-50 bg-[#121215]/95 flex flex-col overflow-y-auto touch-pan-y overscroll-y-contain"
+      className="fixed inset-0 z-50 bg-[#121215]/95 flex flex-col overflow-y-auto no-scrollbar touch-pan-y overscroll-y-contain"
       role="dialog"
       aria-label="Pemutar Lagu Penuh"
     >
