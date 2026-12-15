@@ -1798,7 +1798,7 @@ export async function setUpNextQueue(
       streamUrl: cleanUrl,
       ...(cleanHeaders ? { headers: cleanHeaders } : {}),
     });
-    if (items.length >= 5) break;
+    if (items.length >= 10) break;
   }
   try {
     await MusicPlayback.setUpNextQueue({ tracks: items });
