@@ -932,3 +932,35 @@ export async function fetchCohesiveSmartNextCandidates(
 
   return buildCohesiveSmartQueue(seed, raw, recentTrackIds, 12, recentCoreTitles).slice(1);
 }
+
+export function getUpcomingLookaheadTracks(
+  currentTrack: Track | null,
+  queue: Track[],
+  count = 3
+): Track[] {
+  if (!currentTrack || !Array.isArray(queue) || queue.length === 0 || count <= 0) {
+    return [];
+  }
+  const idx = queue.findIndex((t) => t && t.id === currentTrack.id);
+  const orderedCandidates =
+    idx >= 0 ? [...queue.slice(idx + 1), ...queue.slice(0, idx)] : queue;
+
+  const picked: Track[] = [];
+  const seenIds = new Set<string>([currentTrack.id]);
+  const seenKeys = new Set<string>([
+    normalizeTrackIdentityKey(currentTrack.title, currentTrack.artist),
+  ]);
+
+  for (const cand of orderedCandidates) {
+    if (!cand || !cand.id || seenIds.has(cand.id)) continue;
+    const key = normalizeTrackIdentityKey(cand.title, cand.artist);
+    if (seenKeys.has(key)) continue;
+    seenIds.add(cand.id);
+    seenKeys.add(key);
+    picked.push(cand);
+    if (picked.length >= count) break;
+  }
+
+  return picked;
+}
+

@@ -36,19 +36,44 @@ public class MusicPlaybackPlugin extends Plugin {
     private volatile boolean requestedNotificationPermission = false;
 
     private final MusicPlaybackService.StateListener serviceStateListener =
-        (stateName, isPlaying, positionMs, durationMs, streamUrl, errorMsg) -> {
+        (sessionId, trackId, stateName, isPlaying, positionMs, durationMs, streamUrl, errorMsg) -> {
             try {
                 JSObject payload = new JSObject();
+                payload.put("sessionId", sessionId);
+                payload.put("playSessionId", sessionId);
+                payload.put("trackId", trackId != null ? trackId : "");
                 payload.put("state", stateName);
                 payload.put("isPlaying", isPlaying);
                 payload.put("positionMs", positionMs);
                 payload.put("durationMs", durationMs);
+                payload.put("durationSec", durationMs / 1000.0d);
                 payload.put("streamUrl", streamUrl != null ? streamUrl : "");
                 if (errorMsg != null && !errorMsg.isEmpty()) {
                     payload.put("error", errorMsg);
                 }
                 notifyListeners("playbackStateChanged", payload);
                 notifyListeners("playbackState", payload);
+                notifyListeners("timeupdate", payload);
+            } catch (Throwable ignored) {}
+        };
+
+    private final MusicPlaybackService.TrackAdvancedListener trackAdvancedListener =
+        (sessionId, trackId, title, artist, album, artworkUrl, durationMs, streamUrl, positionMs, isPlaying) -> {
+            try {
+                JSObject payload = new JSObject();
+                payload.put("sessionId", sessionId);
+                payload.put("playSessionId", sessionId);
+                payload.put("trackId", trackId != null ? trackId : "");
+                payload.put("title", title != null ? title : "Soundway");
+                payload.put("artist", artist != null ? artist : "Pemutar Musik");
+                payload.put("album", album != null ? album : "Soundway");
+                payload.put("artworkUrl", artworkUrl != null ? artworkUrl : "");
+                payload.put("durationMs", durationMs);
+                payload.put("durationSec", durationMs / 1000.0d);
+                payload.put("streamUrl", streamUrl != null ? streamUrl : "");
+                payload.put("positionMs", positionMs);
+                payload.put("isPlaying", isPlaying);
+                notifyListeners("nativeTrackAdvanced", payload);
             } catch (Throwable ignored) {}
         };
 
@@ -69,6 +94,7 @@ public class MusicPlaybackPlugin extends Plugin {
         super.load();
         try {
             MusicPlaybackService.setStateListener(serviceStateListener);
+            MusicPlaybackService.setTrackAdvancedListener(trackAdvancedListener);
             MusicPlaybackService.addActionListener(remoteActionListener);
         } catch (Throwable ignored) {}
     }
@@ -77,6 +103,7 @@ public class MusicPlaybackPlugin extends Plugin {
     protected void handleOnDestroy() {
         try {
             MusicPlaybackService.setStateListener(null);
+            MusicPlaybackService.setTrackAdvancedListener(null);
             MusicPlaybackService.removeActionListener(remoteActionListener);
         } catch (Throwable ignored) {}
         super.handleOnDestroy();
@@ -110,6 +137,7 @@ public class MusicPlaybackPlugin extends Plugin {
 
             Intent intent = new Intent(context, MusicPlaybackService.class);
             intent.setAction(MusicPlaybackService.ACTION_SYNC);
+            intent.putExtra(MusicPlaybackService.EXTRA_TRACK_ID, sanitizeText(call.getString("trackId", ""), "", 200));
             intent.putExtra(MusicPlaybackService.EXTRA_TITLE, sanitizeText(call.getString("title", "Soundway"), "Soundway", 200));
             intent.putExtra(MusicPlaybackService.EXTRA_ARTIST, sanitizeText(call.getString("artist", "Pemutar Musik"), "Pemutar Musik", 200));
             intent.putExtra(MusicPlaybackService.EXTRA_ALBUM, sanitizeText(call.getString("album", "Soundway"), "Soundway", 200));
@@ -126,9 +154,12 @@ public class MusicPlaybackPlugin extends Plugin {
             intent.putExtra(MusicPlaybackService.EXTRA_LYRIC_WORD, sanitizeText(call.getString("lyricWord", ""), "", 200));
             intent.putExtra(MusicPlaybackService.EXTRA_DEVICE_LABEL, sanitizeText(call.getString("deviceLabel", "Speaker Perangkat"), "Speaker Perangkat", 200));
             intent.putExtra(MusicPlaybackService.EXTRA_ENGINE_MODE, call.getString("engineMode", "native"));
-            intent.putExtra(MusicPlaybackService.EXTRA_SESSION_ID, getLongArg(call, "playSessionId", 0L));
+            long syncSessionId = getLongArg(call, "sessionId", getLongArg(call, "playSessionId", 0L));
+            intent.putExtra(MusicPlaybackService.EXTRA_SESSION_ID, syncSessionId);
+            intent.putExtra(MusicPlaybackService.EXTRA_NEXT_TRACK_ID, sanitizeText(call.getString("nextTrackId", ""), "", 200));
             intent.putExtra(MusicPlaybackService.EXTRA_NEXT_TITLE, sanitizeText(call.getString("nextTitle", ""), "", 200));
             intent.putExtra(MusicPlaybackService.EXTRA_NEXT_ARTIST, sanitizeText(call.getString("nextArtist", ""), "", 200));
+            intent.putExtra(MusicPlaybackService.EXTRA_NEXT_ALBUM, sanitizeText(call.getString("nextAlbum", "Soundway"), "Soundway", 200));
             intent.putExtra(MusicPlaybackService.EXTRA_NEXT_ARTWORK_URL, sanitizeArtworkUrl(call.getString("nextArtworkUrl", "")));
             intent.putExtra(MusicPlaybackService.EXTRA_NEXT_STREAM_URL, call.getString("nextStreamUrl", ""));
             intent.putExtra(MusicPlaybackService.EXTRA_NEXT_DURATION_MS, getLongArg(call, "nextDurationMs", 0L));
@@ -137,6 +168,13 @@ public class MusicPlaybackPlugin extends Plugin {
                 String headersStr = headersObj.toString();
                 if (headersStr.length() <= 4096) {
                     intent.putExtra(MusicPlaybackService.EXTRA_HEADERS, headersStr);
+                }
+            }
+            JSObject nextHeadersObj = call.getObject("nextHeaders");
+            if (nextHeadersObj != null) {
+                String nextHeadersStr = nextHeadersObj.toString();
+                if (nextHeadersStr.length() <= 4096) {
+                    intent.putExtra(MusicPlaybackService.EXTRA_NEXT_HEADERS, nextHeadersStr);
                 }
             }
 
@@ -159,13 +197,88 @@ public class MusicPlaybackPlugin extends Plugin {
             }
             Intent intent = new Intent(context, MusicPlaybackService.class);
             intent.setAction(MusicPlaybackService.ACTION_UPDATE_METADATA);
+            intent.putExtra(MusicPlaybackService.EXTRA_TRACK_ID, sanitizeText(call.getString("trackId", ""), "", 200));
             intent.putExtra(MusicPlaybackService.EXTRA_TITLE, sanitizeText(call.getString("title", "Soundway"), "Soundway", 200));
             intent.putExtra(MusicPlaybackService.EXTRA_ARTIST, sanitizeText(call.getString("artist", "Pemutar Musik"), "Pemutar Musik", 200));
             intent.putExtra(MusicPlaybackService.EXTRA_ALBUM, sanitizeText(call.getString("album", "Soundway"), "Soundway", 200));
             intent.putExtra(MusicPlaybackService.EXTRA_ARTWORK_URL, sanitizeArtworkUrl(call.getString("artworkUrl", "")));
             intent.putExtra(MusicPlaybackService.EXTRA_IS_PLAYING, Boolean.TRUE.equals(call.getBoolean("isPlaying", false)));
-            intent.putExtra(MusicPlaybackService.EXTRA_DURATION_MS, getLongArg(call, "durationMs", 0L));
-            intent.putExtra(MusicPlaybackService.EXTRA_SESSION_ID, getLongArg(call, "playSessionId", 0L));
+            long durationMs = getLongArg(call, "durationMs", 0L);
+            if (durationMs <= 0L) {
+                Double durSec = call.getDouble("durationSec");
+                if (durSec != null && durSec > 0 && !Double.isNaN(durSec) && !Double.isInfinite(durSec)) {
+                    durationMs = Math.round(durSec * 1000.0d);
+                }
+            }
+            intent.putExtra(MusicPlaybackService.EXTRA_DURATION_MS, durationMs);
+            long sessionId = getLongArg(call, "sessionId", getLongArg(call, "playSessionId", 0L));
+            intent.putExtra(MusicPlaybackService.EXTRA_SESSION_ID, sessionId);
+            startServiceSafely(context, intent);
+            call.resolve();
+        } catch (Throwable e) {
+            try {
+                call.reject(e.getMessage() != null ? e.getMessage() : "Plugin error");
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    @PluginMethod
+    public void setNextTrack(PluginCall call) {
+        try {
+            Context context = getContext();
+            if (context == null) {
+                call.resolve();
+                return;
+            }
+            String streamUrl = call.getString("streamUrl", "");
+            if (streamUrl == null || (!streamUrl.startsWith("https://") && !streamUrl.startsWith("http://"))) {
+                call.resolve();
+                return;
+            }
+            Intent intent = new Intent(context, MusicPlaybackService.class);
+            intent.setAction(MusicPlaybackService.ACTION_SET_NEXT_TRACK);
+            intent.putExtra(MusicPlaybackService.EXTRA_NEXT_TRACK_ID, sanitizeText(call.getString("trackId", ""), "", 200));
+            intent.putExtra(MusicPlaybackService.EXTRA_NEXT_TITLE, sanitizeText(call.getString("title", "Soundway"), "Soundway", 200));
+            intent.putExtra(MusicPlaybackService.EXTRA_NEXT_ARTIST, sanitizeText(call.getString("artist", "Pemutar Musik"), "Pemutar Musik", 200));
+            intent.putExtra(MusicPlaybackService.EXTRA_NEXT_ALBUM, sanitizeText(call.getString("album", "Soundway"), "Soundway", 200));
+            intent.putExtra(MusicPlaybackService.EXTRA_NEXT_ARTWORK_URL, sanitizeArtworkUrl(call.getString("artworkUrl", "")));
+            intent.putExtra(MusicPlaybackService.EXTRA_NEXT_STREAM_URL, streamUrl);
+            long durMs = getLongArg(call, "durationMs", 0L);
+            if (durMs <= 0L) {
+                Double durSec = call.getDouble("durationSec");
+                if (durSec != null && durSec > 0 && !Double.isNaN(durSec) && !Double.isInfinite(durSec)) {
+                    durMs = Math.round(durSec * 1000.0d);
+                }
+            }
+            intent.putExtra(MusicPlaybackService.EXTRA_NEXT_DURATION_MS, durMs);
+            JSObject headersObj = call.getObject("headers");
+            if (headersObj != null) {
+                String headersStr = headersObj.toString();
+                if (headersStr.length() <= 4096) {
+                    intent.putExtra(MusicPlaybackService.EXTRA_NEXT_HEADERS, headersStr);
+                }
+            }
+            startServiceSafely(context, intent);
+            call.resolve();
+        } catch (Throwable e) {
+            try {
+                call.reject(e.getMessage() != null ? e.getMessage() : "Plugin error");
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    @PluginMethod
+    public void setUpNextQueue(PluginCall call) {
+        try {
+            Context context = getContext();
+            if (context == null) {
+                call.resolve();
+                return;
+            }
+            JSArray tracksArr = call.getArray("tracks");
+            Intent intent = new Intent(context, MusicPlaybackService.class);
+            intent.setAction(MusicPlaybackService.ACTION_SET_UP_NEXT_QUEUE);
+            intent.putExtra(MusicPlaybackService.EXTRA_UP_NEXT_QUEUE, tracksArr != null ? tracksArr.toString() : "[]");
             startServiceSafely(context, intent);
             call.resolve();
         } catch (Throwable e) {
@@ -205,22 +318,33 @@ public class MusicPlaybackPlugin extends Plugin {
 
             Intent intent = new Intent(context, MusicPlaybackService.class);
             intent.setAction(MusicPlaybackService.ACTION_PLAY_NATIVE);
+            intent.putExtra(MusicPlaybackService.EXTRA_TRACK_ID, sanitizeText(call.getString("trackId", ""), "", 200));
             intent.putExtra(MusicPlaybackService.EXTRA_STREAM_URL, url);
             intent.putStringArrayListExtra(MusicPlaybackService.EXTRA_BACKUP_URLS, backupUrls);
             intent.putExtra(MusicPlaybackService.EXTRA_TITLE, sanitizeText(call.getString("title", "Soundway"), "Soundway", 200));
             intent.putExtra(MusicPlaybackService.EXTRA_ARTIST, sanitizeText(call.getString("artist", "Pemutar Musik"), "Pemutar Musik", 200));
             intent.putExtra(MusicPlaybackService.EXTRA_ALBUM, sanitizeText(call.getString("album", "Soundway"), "Soundway", 200));
             intent.putExtra(MusicPlaybackService.EXTRA_ARTWORK_URL, sanitizeArtworkUrl(call.getString("artworkUrl", "")));
-            intent.putExtra(MusicPlaybackService.EXTRA_DURATION_MS, getLongArg(call, "durationMs", 0L));
+            long durationMs = getLongArg(call, "durationMs", 0L);
+            if (durationMs <= 0L) {
+                Double durSec = call.getDouble("durationSec");
+                if (durSec != null && durSec > 0 && !Double.isNaN(durSec) && !Double.isInfinite(durSec)) {
+                    durationMs = Math.round(durSec * 1000.0d);
+                }
+            }
+            intent.putExtra(MusicPlaybackService.EXTRA_DURATION_MS, durationMs);
             intent.putExtra(MusicPlaybackService.EXTRA_POSITION_MS, getLongArg(call, "positionMs", 0L));
             Float speedObj = call.getFloat("playbackSpeed", 1.0f);
             intent.putExtra(MusicPlaybackService.EXTRA_SPEED, speedObj != null ? speedObj : 1.0f);
             Float volObj = call.getFloat("volume", 1.0f);
             intent.putExtra(MusicPlaybackService.EXTRA_VOLUME, volObj != null ? volObj : 1.0f);
-            intent.putExtra(MusicPlaybackService.EXTRA_SESSION_ID, getLongArg(call, "playSessionId", 0L));
+            long playSessionId = getLongArg(call, "sessionId", getLongArg(call, "playSessionId", 0L));
+            intent.putExtra(MusicPlaybackService.EXTRA_SESSION_ID, playSessionId);
             intent.putExtra(MusicPlaybackService.EXTRA_ENGINE_MODE, "native");
+            intent.putExtra(MusicPlaybackService.EXTRA_NEXT_TRACK_ID, sanitizeText(call.getString("nextTrackId", ""), "", 200));
             intent.putExtra(MusicPlaybackService.EXTRA_NEXT_TITLE, sanitizeText(call.getString("nextTitle", ""), "", 200));
             intent.putExtra(MusicPlaybackService.EXTRA_NEXT_ARTIST, sanitizeText(call.getString("nextArtist", ""), "", 200));
+            intent.putExtra(MusicPlaybackService.EXTRA_NEXT_ALBUM, sanitizeText(call.getString("nextAlbum", "Soundway"), "Soundway", 200));
             intent.putExtra(MusicPlaybackService.EXTRA_NEXT_ARTWORK_URL, sanitizeArtworkUrl(call.getString("nextArtworkUrl", "")));
             intent.putExtra(MusicPlaybackService.EXTRA_NEXT_STREAM_URL, call.getString("nextStreamUrl", ""));
             intent.putExtra(MusicPlaybackService.EXTRA_NEXT_DURATION_MS, getLongArg(call, "nextDurationMs", 0L));
@@ -230,6 +354,13 @@ public class MusicPlaybackPlugin extends Plugin {
                 String headersStr = headersObj.toString();
                 if (headersStr.length() <= 4096) {
                     intent.putExtra(MusicPlaybackService.EXTRA_HEADERS, headersStr);
+                }
+            }
+            JSObject nextHeadersObj = call.getObject("nextHeaders");
+            if (nextHeadersObj != null) {
+                String nextHeadersStr = nextHeadersObj.toString();
+                if (nextHeadersStr.length() <= 4096) {
+                    intent.putExtra(MusicPlaybackService.EXTRA_NEXT_HEADERS, nextHeadersStr);
                 }
             }
             String userAgent = call.getString("userAgent", "");
@@ -486,21 +617,48 @@ public class MusicPlaybackPlugin extends Plugin {
     public void getState(PluginCall call) {
         try {
             MusicPlaybackService.Snapshot snap = MusicPlaybackService.getSnapshot();
-            JSObject res = new JSObject();
-            res.put("state", snap.stateName);
-            res.put("takeoverActive", snap.takeoverActive);
-            res.put("isPlaying", snap.isPlaying);
-            res.put("positionMs", snap.positionMs);
-            res.put("durationMs", snap.durationMs);
-            res.put("title", snap.title);
-            res.put("artist", snap.artist);
-            res.put("lyricLine", snap.lyricLine);
+            JSObject res = buildSnapshotObject(snap);
             call.resolve(res);
         } catch (Throwable e) {
             try {
                 call.reject(e.getMessage() != null ? e.getMessage() : "Plugin error");
             } catch (Throwable ignored) {}
         }
+    }
+
+    @PluginMethod
+    public void getActiveTrackState(PluginCall call) {
+        try {
+            MusicPlaybackService.Snapshot snap = MusicPlaybackService.getSnapshot();
+            JSObject res = buildSnapshotObject(snap);
+            call.resolve(res);
+        } catch (Throwable e) {
+            try {
+                call.reject(e.getMessage() != null ? e.getMessage() : "Plugin error");
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private static JSObject buildSnapshotObject(MusicPlaybackService.Snapshot snap) {
+        JSObject res = new JSObject();
+        res.put("sessionId", snap.sessionId);
+        res.put("playSessionId", snap.sessionId);
+        res.put("trackId", snap.trackId);
+        res.put("state", snap.stateName);
+        res.put("takeoverActive", snap.takeoverActive);
+        res.put("isPlaying", snap.isPlaying);
+        res.put("positionMs", snap.positionMs);
+        res.put("durationMs", snap.durationMs);
+        res.put("durationSec", snap.durationMs / 1000.0d);
+        res.put("title", snap.title);
+        res.put("artist", snap.artist);
+        res.put("album", snap.album);
+        res.put("artworkUrl", snap.artworkUrl);
+        res.put("streamUrl", snap.streamUrl);
+        res.put("lyricLine", snap.lyricLine);
+        res.put("nextLyricLine", snap.nextLyricLine);
+        res.put("lyricWord", snap.lyricWord);
+        return res;
     }
 
     @PluginMethod

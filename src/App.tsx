@@ -33,6 +33,7 @@ import {
   classifyTrackMusicalProfile,
   extractCoreTitle,
   fetchCohesiveSmartNextCandidates,
+  getUpcomingLookaheadTracks,
   pickSmartNextTrack,
 } from './services/smartQueueService';
 import {
@@ -61,17 +62,19 @@ import {
 } from './services/mediaSessionService';
 import {
   canDrawOverlayPermission,
+  getActiveTrackState,
   getNativeIslandCapability,
-  getNativeTakeoverSnapshot,
   isNativeAndroidPlatform,
   markUserToggleAction,
   moveNativeAppToBackground,
   pauseNativeStream,
   registerAuthoritativePositionProvider,
+  registerNativeAppActiveListener,
   registerNativeMediaActionHandlers,
   requestOverlayPermission,
   setNativePlaybackSpeed,
   setNextTrack,
+  setUpNextQueue,
   stopNativePlaybackImmediateForSwitch,
   stopNativePlaybackService,
   syncNativeCapsuleMode,
@@ -81,6 +84,7 @@ import {
   updateNativeMetadata,
   type NativeIslandCapability,
   type NativeTakeoverSnapshot,
+  type NativeTrackAdvancedEvent,
 } from './services/nativePlaybackBridge';
 import {
   extractIntroSkipSec,
@@ -1021,7 +1025,7 @@ export default function App() {
     return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
   }, [sleepTimerState]);
 
-  const playSessionIdRef = useRef(0);
+  const playSessionIdRef = useRef<number>(Date.now());
   const userIntentPlayRef = useRef(false);
   const shouldAutoPlayRef = useRef(false);
   const playAbortControllerRef = useRef<AbortController | null>(null);
@@ -1256,6 +1260,7 @@ export default function App() {
             playSessionId: playSessionIdRef.current,
             nextTrack,
             nextStreamUrl: nextCached?.streamUrl || '',
+            nextHeaders: nextCached?.streamHeaders,
           });
         }
       }
@@ -1385,7 +1390,9 @@ export default function App() {
       }
 
       if (prevTrack && prevTrack.id !== track.id) {
-        historyStackRef.current = [...historyStackRef.current.slice(-19), prevTrack];
+        if ((options?.direction ?? 1) === 1) {
+          historyStackRef.current = [...historyStackRef.current.slice(-19), prevTrack];
+        }
         playedTrackIdsRef.current.add(prevTrack.id);
         const prevTitleKey = normalizeTitleDedupeKey(prevTrack.title, prevTrack.artist);
         if (prevTitleKey) playedNormalizedTitlesRef.current.add(prevTitleKey);
@@ -1474,6 +1481,8 @@ export default function App() {
           lyricWord: '',
           deviceLabel: engineDeviceLabelRef.current,
           playSessionId: sessionId,
+          nextTrack: null,
+          nextStreamUrl: '',
           force: true,
         });
       }
@@ -1603,6 +1612,7 @@ export default function App() {
               );
             }
             soundclubEngine.lockMasterVolume(masterVolumeRef.current);
+            if (controller.signal.aborted || sessionId !== playSessionIdRef.current) return;
             await soundclubEngine.playTrack(cappedReady, resolvedEffect, sessionId);
             return;
           }
@@ -1643,6 +1653,7 @@ export default function App() {
             soundclubEngine.setTrackOfficialDuration(finalTrack.id, finalOfficialDur, sessionId);
           }
           soundclubEngine.lockMasterVolume(masterVolumeRef.current);
+          if (controller.signal.aborted || sessionId !== playSessionIdRef.current) return;
           await soundclubEngine.playTrack(finalTrack, resolvedEffect, sessionId);
         } catch (err) {
           if (
@@ -1661,6 +1672,7 @@ export default function App() {
           if (isUsableTrackUrl) {
             try {
               soundclubEngine.lockMasterVolume(masterVolumeRef.current);
+              if (controller.signal.aborted || sessionId !== playSessionIdRef.current) return;
               await soundclubEngine.playTrack(track, resolvedEffect, sessionId);
               return;
             } catch (playErr) {
@@ -1693,11 +1705,13 @@ export default function App() {
         }
       };
 
-      if (debounceMs > 0) {
+      const hasImmediateCache = Boolean(getCachedPlayableTrack(track));
+      const effectiveDebounceMs = hasImmediateCache ? 0 : debounceMs;
+      if (effectiveDebounceMs > 0) {
         skipDebounceTimerRef.current = window.setTimeout(() => {
           skipDebounceTimerRef.current = null;
           void executeResolveAndPlay();
-        }, debounceMs);
+        }, effectiveDebounceMs);
       } else {
         void executeResolveAndPlay();
       }
@@ -1822,25 +1836,13 @@ export default function App() {
     ]
   );
 
-  // Pre-resolve next track at 1200ms and push stream URL + headers natively so screen-off transitions never stop
+  // Pre-resolve up to 3 upcoming tracks sequentially (metadata-only, 0 audio bytes downloaded)
+  // so rapid skips and background auto-advance transitions stay instant and in-sync
   useEffect(() => {
     if (!currentTrack || !engineState.isPlaying) return;
 
-    const idx = queue.findIndex((t) => t.id === currentTrack.id);
-    let nextTrack: Track | null = null;
-    if (idx >= 0) {
-      for (let offset = 1; offset <= queue.length; offset += 1) {
-        const cand = queue[(idx + offset) % queue.length];
-        if (cand && cand.id !== currentTrack.id) {
-          nextTrack = cand;
-          break;
-        }
-      }
-    } else if (queue.length > 0) {
-      nextTrack = queue.find((t) => t.id !== currentTrack.id) || null;
-    }
-
-    if (!nextTrack) return;
+    const upcomingTracks = getUpcomingLookaheadTracks(currentTrack, queue, 3);
+    if (upcomingTracks.length === 0) return;
 
     const controller = new AbortController();
     let idleHandle: number | null = null;
@@ -1850,42 +1852,62 @@ export default function App() {
       if (controller.signal.aborted) return;
       const runPrewarm = () => {
         if (controller.signal.aborted) return;
-        const cachedNext = getCachedPlayableTrack(nextTrack);
-        if (cachedNext?.streamUrl) {
-          void setNextTrack({
-            url: cachedNext.streamUrl,
-            title: cachedNext.title,
-            artist: cachedNext.artist,
-            artworkUrl: cachedNext.artworkUrl,
-            headers: cachedNext.streamHeaders,
-            durationSec: cachedNext.officialDuration || cachedNext.duration,
-            trackId: cachedNext.id,
-          });
-        } else {
-          void prewarmNextTrackMetadataOnly(nextTrack, controller.signal)
-            .then((resolvedNext) => {
-              if (controller.signal.aborted || !resolvedNext?.streamUrl) return;
-              void setNextTrack({
-                url: resolvedNext.streamUrl,
-                title: resolvedNext.title,
-                artist: resolvedNext.artist,
-                artworkUrl: resolvedNext.artworkUrl,
-                headers: resolvedNext.streamHeaders,
-                durationSec: resolvedNext.officialDuration || resolvedNext.duration,
-                trackId: resolvedNext.id,
-              });
-            })
-            .catch(() => {});
-        }
-        if (!getCachedLyrics(nextTrack.title, nextTrack.artist)) {
+        const firstNext = upcomingTracks[0];
+        if (firstNext && !getCachedLyrics(firstNext.title, firstNext.artist)) {
           void fetchTrackLyrics(
-            nextTrack.title,
-            nextTrack.artist,
+            firstNext.title,
+            firstNext.artist,
             controller.signal,
-            nextTrack.officialDuration || nextTrack.duration,
-            extractIntroSkipSec(nextTrack.skipSegments)
+            firstNext.officialDuration || firstNext.duration,
+            extractIntroSkipSec(firstNext.skipSegments)
           ).catch(() => {});
         }
+
+        void (async () => {
+          const resolvedUpNext: Array<{
+            track: Track;
+            streamUrl: string;
+            headers?: Record<string, string>;
+          }> = [];
+          let pushedImmediateNext = false;
+
+          for (const cand of upcomingTracks) {
+            if (controller.signal.aborted) return;
+            try {
+              const cached = getCachedPlayableTrack(cand);
+              const resolved = cached?.streamUrl
+                ? cached
+                : await prewarmNextTrackMetadataOnly(cand, controller.signal);
+              if (controller.signal.aborted || !resolved?.streamUrl) continue;
+
+              resolvedUpNext.push({
+                track: resolved,
+                streamUrl: resolved.streamUrl,
+                headers: resolved.streamHeaders,
+              });
+
+              if (!pushedImmediateNext) {
+                pushedImmediateNext = true;
+                void setNextTrack({
+                  url: resolved.streamUrl,
+                  title: resolved.title,
+                  artist: resolved.artist,
+                  album: resolved.album,
+                  artworkUrl: resolved.artworkUrl,
+                  headers: resolved.streamHeaders,
+                  durationSec: resolved.officialDuration || resolved.duration,
+                  trackId: resolved.id,
+                });
+              }
+            } catch {
+              // continue sequential lookahead safely
+            }
+          }
+
+          if (!controller.signal.aborted && resolvedUpNext.length > 0) {
+            void setUpNextQueue(resolvedUpNext);
+          }
+        })();
       };
 
       const win = window as Window & {
@@ -2151,6 +2173,9 @@ export default function App() {
     }
 
     playAbortControllerRef.current?.abort();
+    userIntentPlayRef.current = true;
+    shouldAutoPlayRef.current = true;
+    markUserToggleAction(true);
     if (isNativeAndroidPlatform()) {
       stopNativePlaybackImmediateForSwitch();
     }
@@ -2209,56 +2234,154 @@ export default function App() {
   }, [handleNextTrack]);
 
   const reconcileNativeAdvancedTrack = useCallback(
-    async (explicitSnapshot?: NativeTakeoverSnapshot | null) => {
+    async (explicitEvent?: NativeTrackAdvancedEvent | NativeTakeoverSnapshot | null) => {
       if (!isNativeAndroidPlatform()) return;
-      const snapshot = explicitSnapshot ?? (await getNativeTakeoverSnapshot());
-      if (!snapshot || !snapshot.takeoverActive) return;
+      const snapshot = explicitEvent ?? (await getActiveTrackState());
+      if (!snapshot) return;
+      if ('takeoverActive' in snapshot && !snapshot.takeoverActive && !explicitEvent) {
+        return;
+      }
 
       const cur = currentTrackRef.current;
-      const snapTitle = (snapshot.title || '').trim().toLowerCase();
-      if (!snapTitle || (cur && snapTitle === cur.title.trim().toLowerCase())) {
+      const snapTrackId = (snapshot.trackId || '').trim();
+      const snapTitle = (snapshot.title || '').trim();
+      const snapArtist = (snapshot.artist || '').trim();
+      const snapTitleLower = snapTitle.toLowerCase();
+      const snapSessionId = Number(snapshot.sessionId || snapshot.playSessionId || 0);
+
+      const isSameAsCurrent =
+        Boolean(cur) &&
+        ((snapTrackId && cur?.id === snapTrackId) ||
+          (!snapTrackId &&
+            Boolean(snapTitleLower) &&
+            snapTitleLower === cur!.title.trim().toLowerCase()));
+
+      if (!snapTrackId && (!snapTitleLower || snapTitleLower === 'soundway')) {
+        return;
+      }
+      if (isSameAsCurrent) {
+        if (snapSessionId > playSessionIdRef.current) {
+          playSessionIdRef.current = snapSessionId;
+        }
+        return;
+      }
+      if (snapSessionId > 0 && snapSessionId < playSessionIdRef.current && Date.now() - lastTrackDispatchAtRef.current < 1500) {
         return;
       }
 
       const activeQueue = queueRef.current;
-      let matchedIndex = activeQueue.findIndex(
-        (t) => t.title.trim().toLowerCase() === snapTitle
-      );
-      if (matchedIndex < 0 && activeQueue.length > 0) {
-        matchedIndex = Math.min(activeQueue.length - 1, currentQueueIndexRef.current + 1);
+      let matchedIndex = -1;
+      if (snapTrackId) {
+        matchedIndex = activeQueue.findIndex((t) => t.id === snapTrackId);
       }
-      const nextTrack = matchedIndex >= 0 ? activeQueue[matchedIndex] : null;
-      if (!nextTrack || (cur && nextTrack.id === cur.id)) return;
+      if (matchedIndex < 0 && snapTitleLower) {
+        const snapArtistLower = snapArtist.toLowerCase();
+        matchedIndex = activeQueue.findIndex(
+          (t) =>
+            t.title.trim().toLowerCase() === snapTitleLower &&
+            (!snapArtistLower || t.artist.trim().toLowerCase() === snapArtistLower)
+        );
+      }
+      if (matchedIndex < 0 && snapTitleLower) {
+        matchedIndex = activeQueue.findIndex(
+          (t) => t.title.trim().toLowerCase() === snapTitleLower
+        );
+      }
 
-      if (cur) {
+      const durFromMs =
+        typeof snapshot.durationMs === 'number' && snapshot.durationMs > 1000
+          ? Math.round(snapshot.durationMs / 1000)
+          : 0;
+      const durFromSec =
+        typeof snapshot.durationSec === 'number' && snapshot.durationSec > 1
+          ? Math.round(snapshot.durationSec)
+          : 0;
+
+      const baseTrack: Track =
+        matchedIndex >= 0
+          ? activeQueue[matchedIndex]
+          : {
+              id: snapTrackId || `native_adv_${Date.now()}`,
+              title: snapTitle || 'Soundway',
+              artist: snapArtist || 'Pemutar Musik',
+              album: (snapshot.album || 'Soundway').trim() || 'Soundway',
+              artworkUrl: snapshot.artworkUrl || '',
+              streamUrl: snapshot.streamUrl || '',
+              duration: durFromSec || durFromMs || 180,
+              officialDuration: durFromSec || durFromMs || undefined,
+              source: cur?.source || 'itunes',
+            };
+
+      const durSec =
+        durFromSec ||
+        durFromMs ||
+        baseTrack.officialDuration ||
+        baseTrack.duration ||
+        0;
+      const hydratedTrack: Track = {
+        ...baseTrack,
+        ...(snapshot.artworkUrl && !baseTrack.artworkUrl ? { artworkUrl: snapshot.artworkUrl } : {}),
+        ...(snapshot.streamUrl ? { streamUrl: snapshot.streamUrl } : {}),
+        ...(durSec > 45 ? { duration: durSec, officialDuration: durSec } : {}),
+      };
+
+      if (cur && cur.id !== hydratedTrack.id) {
         historyStackRef.current = [...historyStackRef.current.slice(-19), cur];
         playedTrackIdsRef.current.add(cur.id);
+        const prevKey = normalizeTitleDedupeKey(cur.title, cur.artist);
+        if (prevKey) playedNormalizedTitlesRef.current.add(prevKey);
       }
-      playedTrackIdsRef.current.add(nextTrack.id);
-      pushRecentTrackId(nextTrack.id, nextTrack.title);
-      currentQueueIndexRef.current = matchedIndex;
-      const newSessionId = ++playSessionIdRef.current;
-      const durSec =
-        snapshot.durationMs > 1000
-          ? Math.round(snapshot.durationMs / 1000)
-          : nextTrack.officialDuration || nextTrack.duration || 0;
-      const hydratedTrack: Track = durSec > 45
-        ? { ...nextTrack, duration: durSec, officialDuration: durSec }
-        : nextTrack;
+      playedTrackIdsRef.current.add(hydratedTrack.id);
+      pushRecentTrackId(hydratedTrack.id, hydratedTrack.title);
+      const curKey = normalizeTitleDedupeKey(hydratedTrack.title, hydratedTrack.artist);
+      if (curKey) playedNormalizedTitlesRef.current.add(curKey);
+
+      if (matchedIndex >= 0) {
+        currentQueueIndexRef.current = matchedIndex;
+      } else {
+        const nextQueue = [hydratedTrack, ...activeQueue.filter((t) => t.id !== hydratedTrack.id)];
+        currentQueueIndexRef.current = 0;
+        syncQueue(nextQueue);
+      }
+
+      const newSessionId =
+        snapSessionId > 0
+          ? Math.max(playSessionIdRef.current + 1, snapSessionId)
+          : ++playSessionIdRef.current;
+      playSessionIdRef.current = newSessionId;
+      playAbortControllerRef.current?.abort();
+      lastTrackDispatchAtRef.current = Date.now();
+
+      const resolvedPlaying =
+        typeof snapshot.isPlaying === 'boolean' ? snapshot.isPlaying : true;
+      const resolvedPosSec = explicitEvent && 'positionMs' in explicitEvent && !('takeoverActive' in explicitEvent)
+        ? 0
+        : Math.max(0, (snapshot.positionMs || 0) / 1000);
+
+      playSessionRef.current = {
+        trackId: hydratedTrack.id,
+        maxSec: resolvedPosSec,
+        duration: durSec || 210,
+        credited: false,
+        penalized: false,
+        ready: true,
+      };
 
       currentTrackRef.current = hydratedTrack;
       setCurrentTrack(hydratedTrack);
       engineDurationRef.current = durSec;
       engineIsLoadingRef.current = false;
-      engineIsPlayingRef.current = Boolean(snapshot.isPlaying);
+      engineIsPlayingRef.current = resolvedPlaying;
       setEngineState((prev) => ({
         ...prev,
         isLoading: false,
-        isPlaying: Boolean(snapshot.isPlaying),
-        currentTime: Math.max(0, (snapshot.positionMs || 0) / 1000),
+        isPlaying: resolvedPlaying,
+        currentTime: resolvedPosSec,
         duration: durSec || prev.duration,
       }));
-      syncMediaSessionMetadata(hydratedTrack, Boolean(snapshot.isPlaying));
+      soundclubEngine.applyExternalNativeState(resolvedPlaying);
+      syncMediaSessionMetadata(hydratedTrack, resolvedPlaying);
+      syncMediaSessionPosition(durSec, resolvedPosSec, 1);
 
       const cachedLyric = getCachedLyrics(hydratedTrack.title, hydratedTrack.artist);
       if (cachedLyric) {
@@ -2279,6 +2402,7 @@ export default function App() {
         );
       } else {
         activeTrackLyricsRef.current = [];
+        activeMatchedLyricDurationRef.current = undefined;
         setActiveTrackLyrics([]);
         void fetchTrackLyrics(
           hydratedTrack.title,
@@ -2304,11 +2428,47 @@ export default function App() {
           .catch(() => {});
       }
 
-      if (activeQueue.length - 1 - matchedIndex <= 4 && !queueIsCustomPlaylistRef.current) {
+      const nextUpcoming = getUpcomingLookaheadTracks(hydratedTrack, queueRef.current, 1)[0];
+      if (nextUpcoming) {
+        const cachedUpNext = getCachedPlayableTrack(nextUpcoming);
+        if (cachedUpNext?.streamUrl) {
+          void setNextTrack({
+            url: cachedUpNext.streamUrl,
+            title: cachedUpNext.title,
+            artist: cachedUpNext.artist,
+            album: cachedUpNext.album,
+            artworkUrl: cachedUpNext.artworkUrl,
+            headers: cachedUpNext.streamHeaders,
+            durationSec: cachedUpNext.officialDuration || cachedUpNext.duration,
+            trackId: cachedUpNext.id,
+          });
+        } else {
+          void prewarmNextTrackMetadataOnly(nextUpcoming)
+            .then((resolvedUpNext) => {
+              if (currentTrackRef.current?.id !== hydratedTrack.id || !resolvedUpNext?.streamUrl) return;
+              void setNextTrack({
+                url: resolvedUpNext.streamUrl,
+                title: resolvedUpNext.title,
+                artist: resolvedUpNext.artist,
+                album: resolvedUpNext.album,
+                artworkUrl: resolvedUpNext.artworkUrl,
+                headers: resolvedUpNext.streamHeaders,
+                durationSec: resolvedUpNext.officialDuration || resolvedUpNext.duration,
+                trackId: resolvedUpNext.id,
+              });
+            })
+            .catch(() => {});
+        }
+      }
+
+      if (
+        (matchedIndex < 0 || activeQueue.length - 1 - matchedIndex <= 4) &&
+        !queueIsCustomPlaylistRef.current
+      ) {
         topUpQueueTailInBackground(hydratedTrack, queueContextIdRef.current);
       }
     },
-    [pushRecentTrackId, topUpQueueTailInBackground]
+    [pushRecentTrackId, syncQueue, topUpQueueTailInBackground]
   );
 
   // Native MediaSession + Android Foreground MusicPlaybackService integration for Lock Screen, Notification & Background Survival
@@ -2354,8 +2514,8 @@ export default function App() {
         soundclubEngine.pausePlayback();
         stopNativePlaybackService();
       },
-      onNativeTrackAdvanced: () => {
-        void reconcileNativeAdvancedTrack().then(() => soundclubEngine.syncFromNativeSnapshot());
+      onNativeTrackAdvanced: (event?: NativeTrackAdvancedEvent) => {
+        void reconcileNativeAdvancedTrack(event);
       },
     };
     const unsubWebMedia = registerMediaSessionHandlers(handlers);
@@ -2474,19 +2634,22 @@ export default function App() {
         });
       }
       if (document.visibilityState === 'visible') {
-        void reconcileNativeAdvancedTrack().then(() => soundclubEngine.syncFromNativeSnapshot());
+        void reconcileNativeAdvancedTrack();
       }
     };
     const handleNativeResume = () => {
-      void reconcileNativeAdvancedTrack().then(() => soundclubEngine.syncFromNativeSnapshot());
+      void reconcileNativeAdvancedTrack();
     };
+    void reconcileNativeAdvancedTrack();
     document.addEventListener('visibilitychange', syncBackgroundMediaSession);
     window.addEventListener('blur', syncBackgroundMediaSession);
     window.addEventListener('soundway:resume', handleNativeResume);
+    const unsubAppActive = registerNativeAppActiveListener(handleNativeResume);
     return () => {
       document.removeEventListener('visibilitychange', syncBackgroundMediaSession);
       window.removeEventListener('blur', syncBackgroundMediaSession);
       window.removeEventListener('soundway:resume', handleNativeResume);
+      unsubAppActive();
     };
   }, [engineState.duration, reconcileNativeAdvancedTrack]);
 

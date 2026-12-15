@@ -88,6 +88,7 @@ public class SoundwayBackgroundPlugin extends Plugin {
 
             Intent intent = new Intent(context, MusicPlaybackService.class);
             intent.setAction(MusicPlaybackService.ACTION_SYNC);
+            intent.putExtra(MusicPlaybackService.EXTRA_TRACK_ID, sanitizeText(call.getString("trackId", ""), "", 200));
             intent.putExtra(MusicPlaybackService.EXTRA_TITLE, sanitizeText(call.getString("title", "Soundway"), "Soundway", 200));
             intent.putExtra(MusicPlaybackService.EXTRA_ARTIST, sanitizeText(call.getString("artist", "Pemutar Musik"), "Pemutar Musik", 200));
             intent.putExtra(MusicPlaybackService.EXTRA_ALBUM, sanitizeText(call.getString("album", "Soundway"), "Soundway", 200));
@@ -104,9 +105,12 @@ public class SoundwayBackgroundPlugin extends Plugin {
             intent.putExtra(MusicPlaybackService.EXTRA_LYRIC_WORD, sanitizeText(call.getString("lyricWord", ""), "", 200));
             intent.putExtra(MusicPlaybackService.EXTRA_DEVICE_LABEL, sanitizeText(call.getString("deviceLabel", "Speaker Perangkat"), "Speaker Perangkat", 200));
             intent.putExtra(MusicPlaybackService.EXTRA_ENGINE_MODE, call.getString("engineMode", "native"));
-            intent.putExtra(MusicPlaybackService.EXTRA_SESSION_ID, getLongArg(call, "playSessionId", 0L));
+            long syncSessionId = getLongArg(call, "sessionId", getLongArg(call, "playSessionId", 0L));
+            intent.putExtra(MusicPlaybackService.EXTRA_SESSION_ID, syncSessionId);
+            intent.putExtra(MusicPlaybackService.EXTRA_NEXT_TRACK_ID, sanitizeText(call.getString("nextTrackId", ""), "", 200));
             intent.putExtra(MusicPlaybackService.EXTRA_NEXT_TITLE, sanitizeText(call.getString("nextTitle", ""), "", 200));
             intent.putExtra(MusicPlaybackService.EXTRA_NEXT_ARTIST, sanitizeText(call.getString("nextArtist", ""), "", 200));
+            intent.putExtra(MusicPlaybackService.EXTRA_NEXT_ALBUM, sanitizeText(call.getString("nextAlbum", "Soundway"), "Soundway", 200));
             intent.putExtra(MusicPlaybackService.EXTRA_NEXT_ARTWORK_URL, sanitizeArtworkUrl(call.getString("nextArtworkUrl", "")));
             intent.putExtra(MusicPlaybackService.EXTRA_NEXT_STREAM_URL, call.getString("nextStreamUrl", ""));
             intent.putExtra(MusicPlaybackService.EXTRA_NEXT_DURATION_MS, getLongArg(call, "nextDurationMs", 0L));
@@ -115,6 +119,13 @@ public class SoundwayBackgroundPlugin extends Plugin {
                 String headersStr = headersObj.toString();
                 if (headersStr.length() <= 4096) {
                     intent.putExtra(MusicPlaybackService.EXTRA_HEADERS, headersStr);
+                }
+            }
+            JSObject nextHeadersObj = call.getObject("nextHeaders");
+            if (nextHeadersObj != null) {
+                String nextHeadersStr = nextHeadersObj.toString();
+                if (nextHeadersStr.length() <= 4096) {
+                    intent.putExtra(MusicPlaybackService.EXTRA_NEXT_HEADERS, nextHeadersStr);
                 }
             }
 
@@ -155,14 +166,23 @@ public class SoundwayBackgroundPlugin extends Plugin {
         try {
             MusicPlaybackService.Snapshot snap = MusicPlaybackService.getSnapshot();
             JSObject res = new JSObject();
+            res.put("sessionId", snap.sessionId);
+            res.put("playSessionId", snap.sessionId);
+            res.put("trackId", snap.trackId);
             res.put("state", snap.stateName);
             res.put("takeoverActive", snap.takeoverActive);
             res.put("isPlaying", snap.isPlaying);
             res.put("positionMs", snap.positionMs);
             res.put("durationMs", snap.durationMs);
+            res.put("durationSec", snap.durationMs / 1000.0d);
             res.put("title", snap.title);
             res.put("artist", snap.artist);
+            res.put("album", snap.album);
+            res.put("artworkUrl", snap.artworkUrl);
+            res.put("streamUrl", snap.streamUrl);
             res.put("lyricLine", snap.lyricLine);
+            res.put("nextLyricLine", snap.nextLyricLine);
+            res.put("lyricWord", snap.lyricWord);
             call.resolve(res);
         } catch (Throwable e) {
             try {

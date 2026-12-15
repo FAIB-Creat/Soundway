@@ -16,13 +16,43 @@ export interface NativePlaybackStateEvent {
   isPlaying?: boolean;
   positionMs: number;
   durationMs: number;
+  durationSec?: number;
   streamUrl?: string;
+  trackId?: string;
   playSessionId?: number;
   sessionId?: number;
   error?: string;
 }
 
+export interface NativeTrackAdvancedEvent {
+  sessionId?: number;
+  playSessionId?: number;
+  trackId?: string;
+  title?: string;
+  artist?: string;
+  album?: string;
+  artworkUrl?: string;
+  durationMs?: number;
+  durationSec?: number;
+  streamUrl?: string;
+  positionMs?: number;
+  isPlaying?: boolean;
+}
+
+export interface NativeUpNextQueueItem {
+  trackId: string;
+  title: string;
+  artist: string;
+  album?: string;
+  artworkUrl?: string;
+  durationSec?: number;
+  durationMs?: number;
+  streamUrl: string;
+  headers?: Record<string, string>;
+}
+
 export interface NativePlaybackSyncPayload {
+  trackId?: string;
   title: string;
   artist: string;
   album: string;
@@ -40,8 +70,11 @@ export interface NativePlaybackSyncPayload {
   deviceLabel?: string;
   engineMode?: 'native' | 'html5';
   playSessionId?: number;
+  sessionId?: number;
+  nextTrackId?: string;
   nextTitle?: string;
   nextArtist?: string;
+  nextAlbum?: string;
   nextArtworkUrl?: string;
   nextStreamUrl?: string;
   nextDurationMs?: number;
@@ -49,14 +82,23 @@ export interface NativePlaybackSyncPayload {
 }
 
 export interface NativeTakeoverSnapshot {
+  sessionId?: number;
+  playSessionId?: number;
+  trackId?: string;
   state?: 'IDLE' | 'LOADING' | 'PLAYING' | 'PAUSED' | 'ENDED' | 'ERROR';
   takeoverActive: boolean;
   isPlaying: boolean;
   positionMs: number;
   durationMs: number;
+  durationSec?: number;
   title?: string;
   artist?: string;
+  album?: string;
+  artworkUrl?: string;
+  streamUrl?: string;
   lyricLine?: string;
+  nextLyricLine?: string;
+  lyricWord?: string;
 }
 
 export interface NativeIslandCapability {
@@ -68,15 +110,32 @@ export interface NativeIslandCapability {
 interface MusicPlaybackPluginInterface {
   syncPlaybackState(options: NativePlaybackSyncPayload): Promise<void>;
   updateMetadata(options: {
+    trackId?: string;
     title: string;
     artist: string;
     album: string;
     artworkUrl: string;
     isPlaying: boolean;
     durationMs: number;
+    durationSec?: number;
     playSessionId?: number;
+    sessionId?: number;
   }): Promise<void>;
+  setNextTrack(options: {
+    trackId?: string;
+    title: string;
+    artist: string;
+    album?: string;
+    artworkUrl?: string;
+    streamUrl: string;
+    url?: string;
+    durationSec?: number;
+    durationMs?: number;
+    headers?: Record<string, string>;
+  }): Promise<void>;
+  setUpNextQueue(options: { tracks: NativeUpNextQueueItem[] }): Promise<void>;
   play(options: {
+    trackId?: string;
     url: string;
     backupUrls?: string[];
     headers?: Record<string, string>;
@@ -87,15 +146,19 @@ interface MusicPlaybackPluginInterface {
     artworkUrl: string;
     positionMs?: number;
     durationMs?: number;
+    durationSec?: number;
     playbackSpeed?: number;
     volume?: number;
     playSessionId?: number;
     sessionId?: number;
+    nextTrackId?: string;
     nextTitle?: string;
     nextArtist?: string;
+    nextAlbum?: string;
     nextArtworkUrl?: string;
     nextStreamUrl?: string;
     nextDurationMs?: number;
+    nextHeaders?: Record<string, string>;
   }): Promise<void>;
   pause(): Promise<void>;
   resume(): Promise<void>;
@@ -115,6 +178,7 @@ interface MusicPlaybackPluginInterface {
     heightPx?: number;
   }): Promise<void>;
   getState(): Promise<NativeTakeoverSnapshot>;
+  getActiveTrackState(): Promise<NativeTakeoverSnapshot>;
   getIslandCapability(): Promise<NativeIslandCapability>;
   checkOverlayPermission(): Promise<{ granted: boolean }>;
   canDrawOverlays(): Promise<{ granted: boolean }>;
@@ -122,8 +186,12 @@ interface MusicPlaybackPluginInterface {
   setCapsuleMode(options: { mode: string }): Promise<void>;
   moveToBackground(): Promise<void>;
   addListener(
-    eventName: 'playbackState' | 'playbackStateChanged',
+    eventName: 'playbackState' | 'playbackStateChanged' | 'timeupdate',
     listenerFunc: (event: NativePlaybackStateEvent) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'nativeTrackAdvanced',
+    listenerFunc: (event: NativeTrackAdvancedEvent) => void
   ): Promise<PluginListenerHandle>;
   addListener(
     eventName: 'remoteControlAction',
@@ -145,8 +213,18 @@ interface SoundwayBackgroundPluginInterface {
   ): Promise<PluginListenerHandle>;
 }
 
+interface CapacitorAppPluginInterface {
+  addListener(
+    eventName: 'appStateChange',
+    listenerFunc: (state: { isActive: boolean }) => void
+  ): Promise<PluginListenerHandle>;
+}
+
 const MusicPlayback = registerPlugin<MusicPlaybackPluginInterface>('MusicPlayback');
 const SoundwayBackground = registerPlugin<SoundwayBackgroundPluginInterface>('SoundwayBackground');
+const CapacitorAppPlugin = Capacitor.isPluginAvailable('App')
+  ? registerPlugin<CapacitorAppPluginInterface>('App')
+  : null;
 
 const NATIVE_FAILOVER_WATCHDOG_MS = 4500;
 const HTML5_LOAD_TIMEOUT_MS = 6500;
@@ -488,10 +566,17 @@ export function getPlaybackProgressSnapshot(): BridgeProgressSnapshot {
 }
 
 function emitPlaybackStateEvent(event: NativePlaybackStateEvent): void {
-  const withSession: NativePlaybackStateEvent =
-    typeof event.playSessionId === 'number'
-      ? event
-      : { ...event, playSessionId: sessionPlaySessionId };
+  const activeTrackId = sanitizeBridgeText(sessionTrack?.id, '', 200);
+  const withSession: NativePlaybackStateEvent = {
+    ...event,
+    ...(typeof event.playSessionId === 'number' && event.playSessionId > 0
+      ? {}
+      : { playSessionId: sessionPlaySessionId }),
+    ...(typeof event.sessionId === 'number' && event.sessionId > 0
+      ? {}
+      : { sessionId: sessionPlaySessionId }),
+    ...(event.trackId ? {} : activeTrackId ? { trackId: activeTrackId } : {}),
+  };
   playbackStateSubscribers.forEach((cb) => {
     try {
       cb(withSession);
@@ -721,6 +806,18 @@ export function stopNativePlaybackImmediateForSwitch(): void {
   lockedEngine = null;
   nativeConfirmedPlaying = false;
   sessionPositionSec = 0;
+  sessionNextMeta = {
+    trackId: '',
+    title: '',
+    artist: '',
+    album: 'Soundway',
+    artworkUrl: '',
+    streamUrl: '',
+    durationMs: 0,
+    headers: undefined,
+  };
+  stampLocalMonotonicClock(0, false, sessionPlaybackSpeed, true);
+  publishPlaybackProgress(0, 0);
   unlockNativeFailoverHtmlAudio();
   if (isNativeAndroidPlatform()) {
     void MusicPlayback.pause().catch(() => {});
@@ -745,6 +842,11 @@ function ensureNativeListenerAttached(): void {
       sessionPlaySessionId > 0 &&
       evtSessionId !== sessionPlaySessionId
     ) {
+      return;
+    }
+    const evtTrackId = sanitizeBridgeText(event.trackId, '', 200);
+    const activeTrackId = sanitizeBridgeText(sessionTrack?.id, '', 200);
+    if (evtTrackId && activeTrackId && evtTrackId !== activeTrackId) {
       return;
     }
 
@@ -1328,6 +1430,8 @@ async function startNativeCandidateAt(seq: number, idx: number): Promise<void> {
     }, NATIVE_FAILOVER_WATCHDOG_MS);
   }
 
+  const expectedSessionId = sessionPlaySessionId;
+  const expectedTrackId = sanitizeBridgeText(track.id, '', 200);
   const cleanHeaders = sanitizeBridgeHeaders(targetHeaders);
   const targetUserAgent = sanitizeBridgeText(
     cleanHeaders?.['User-Agent'] || cleanHeaders?.['user-agent'],
@@ -1341,8 +1445,17 @@ async function startNativeCandidateAt(seq: number, idx: number): Promise<void> {
     return;
   }
 
+  if (
+    seq !== bridgeSessionSeq ||
+    sessionPlaySessionId !== expectedSessionId ||
+    sanitizeBridgeText(sessionTrack?.id, '', 200) !== expectedTrackId
+  ) {
+    return;
+  }
+
   try {
     await MusicPlayback.play({
+      trackId: expectedTrackId,
       url: safeTargetUrl,
       backupUrls: [],
       ...(cleanHeaders ? { headers: cleanHeaders } : {}),
@@ -1353,19 +1466,24 @@ async function startNativeCandidateAt(seq: number, idx: number): Promise<void> {
       artworkUrl: sanitizeBridgeArtworkUrl(track.artworkUrl),
       positionMs: sanitizeBridgeInt(nativeBaselinePosMs, 0),
       durationMs: sanitizeBridgeInt(sessionDurationSec * 1000, 0),
+      durationSec: sessionDurationSec,
       playbackSpeed: sanitizeBridgeSpeed(sessionPlaybackSpeed),
       volume: sanitizeBridgeVolume(sessionVolume),
-      playSessionId: sanitizeBridgeInt(sessionPlaySessionId, 0),
-      sessionId: sanitizeBridgeInt(sessionPlaySessionId, 0),
+      playSessionId: sanitizeBridgeInt(expectedSessionId, 0),
+      sessionId: sanitizeBridgeInt(expectedSessionId, 0),
+      nextTrackId: sanitizeBridgeText(sessionNextMeta.trackId, '', 200),
       nextTitle: sanitizeBridgeText(sessionNextMeta.title, '', 200),
       nextArtist: sanitizeBridgeText(sessionNextMeta.artist, '', 200),
+      nextAlbum: sanitizeBridgeText(sessionNextMeta.album, 'Soundway', 200),
       nextArtworkUrl: sanitizeBridgeArtworkUrl(sessionNextMeta.artworkUrl),
       nextStreamUrl: sanitizeBridgeUrl(sessionNextMeta.streamUrl),
       nextDurationMs: sanitizeBridgeInt(sessionNextMeta.durationMs, 0),
+      ...(sessionNextMeta.headers ? { nextHeaders: sessionNextMeta.headers } : {}),
     });
   } catch (err) {
     if (
       seq === bridgeSessionSeq &&
+      sessionPlaySessionId === expectedSessionId &&
       lockedEngine !== 'native' &&
       activeEngine === 'native' &&
       candidateIndex === idx
@@ -1384,15 +1502,19 @@ async function startNativeCandidateAt(seq: number, idx: number): Promise<void> {
 }
 
 let sessionNextMeta: {
+  trackId: string;
   title: string;
   artist: string;
+  album: string;
   artworkUrl: string;
   streamUrl: string;
   durationMs: number;
   headers?: Record<string, string>;
 } = {
+  trackId: '',
   title: '',
   artist: '',
+  album: 'Soundway',
   artworkUrl: '',
   streamUrl: '',
   durationMs: 0,
@@ -1403,6 +1525,7 @@ export async function setNextTrack(options: {
   url: string;
   title: string;
   artist: string;
+  album?: string;
   artworkUrl?: string;
   headers?: Record<string, string>;
   durationSec?: number;
@@ -1416,11 +1539,13 @@ export async function setNextTrack(options: {
     0
   );
   const cleanHeaders = sanitizeBridgeHeaders(options.headers);
-  const cleanTrackId = sanitizeBridgeText(options.trackId, '');
+  const cleanTrackId = sanitizeBridgeText(options.trackId, '', 200);
 
   sessionNextMeta = {
+    trackId: cleanTrackId,
     title: sanitizeBridgeText(options.title, '', 200),
     artist: sanitizeBridgeText(options.artist, '', 200),
+    album: sanitizeBridgeText(options.album, 'Soundway', 200),
     artworkUrl: sanitizeBridgeArtworkUrl(options.artworkUrl),
     streamUrl: cleanUrl,
     durationMs,
@@ -1430,22 +1555,23 @@ export async function setNextTrack(options: {
   if (!isNativeAndroidPlatform()) return;
 
   try {
-    const pluginWithNext = MusicPlayback as unknown as {
-      setNextTrack?: (opts: Record<string, unknown>) => Promise<void>;
-    };
-    if (typeof pluginWithNext.setNextTrack === 'function') {
-      await pluginWithNext.setNextTrack({
-        url: cleanUrl,
-        title: sessionNextMeta.title,
-        artist: sessionNextMeta.artist,
-        artworkUrl: sessionNextMeta.artworkUrl,
-        ...(cleanHeaders ? { headers: cleanHeaders } : {}),
-        durationMs,
-        ...(cleanTrackId ? { trackId: cleanTrackId } : {}),
-      });
-    }
+    await MusicPlayback.setNextTrack({
+      ...(cleanTrackId ? { trackId: cleanTrackId } : {}),
+      title: sessionNextMeta.title,
+      artist: sessionNextMeta.artist,
+      album: sessionNextMeta.album,
+      artworkUrl: sessionNextMeta.artworkUrl,
+      streamUrl: cleanUrl,
+      url: cleanUrl,
+      durationMs,
+      ...(typeof options.durationSec === 'number' && options.durationSec > 0
+        ? { durationSec: options.durationSec }
+        : {}),
+      ...(cleanHeaders ? { headers: cleanHeaders } : {}),
+    });
+    return;
   } catch {
-    // Fallback to syncPlaybackState below
+    // Fallback to syncPlaybackState below if plugin method unavailable
   }
 
   if (sessionTrack && candidateUrls[candidateIndex]) {
@@ -1460,10 +1586,10 @@ export async function setNextTrack(options: {
       playbackSpeed: sessionPlaybackSpeed,
       playSessionId: sessionPlaySessionId,
       nextTrack: {
-        id: options.trackId || `next_${Date.now()}`,
+        id: cleanTrackId || `next_${Date.now()}`,
         title: sessionNextMeta.title,
         artist: sessionNextMeta.artist,
-        album: 'Soundway',
+        album: sessionNextMeta.album,
         artworkUrl: sessionNextMeta.artworkUrl,
         streamUrl: cleanUrl,
         source: sessionTrack?.source || 'itunes',
@@ -1473,6 +1599,41 @@ export async function setNextTrack(options: {
       nextHeaders: options.headers,
       force: true,
     });
+  }
+}
+
+export async function setUpNextQueue(
+  entries: Array<{
+    track: Track;
+    streamUrl: string;
+    headers?: Record<string, string>;
+  }>
+): Promise<void> {
+  if (!isNativeAndroidPlatform() || !Array.isArray(entries)) return;
+  const items: NativeUpNextQueueItem[] = [];
+  for (const entry of entries) {
+    if (!entry?.track) continue;
+    const cleanUrl = sanitizeBridgeUrl(entry.streamUrl);
+    if (!cleanUrl || isPreviewStreamUrl(cleanUrl)) continue;
+    const durSec = entry.track.officialDuration || entry.track.duration || 0;
+    const cleanHeaders = sanitizeBridgeHeaders(entry.headers);
+    items.push({
+      trackId: sanitizeBridgeText(entry.track.id, '', 200),
+      title: sanitizeBridgeText(entry.track.title, 'Soundway', 200),
+      artist: sanitizeBridgeText(entry.track.artist, 'Pemutar Musik', 200),
+      album: sanitizeBridgeText(entry.track.album, 'Soundway', 200),
+      artworkUrl: sanitizeBridgeArtworkUrl(entry.track.artworkUrl),
+      durationSec: durSec,
+      durationMs: sanitizeBridgeInt(durSec * 1000, 0),
+      streamUrl: cleanUrl,
+      ...(cleanHeaders ? { headers: cleanHeaders } : {}),
+    });
+    if (items.length >= 5) break;
+  }
+  try {
+    await MusicPlayback.setUpNextQueue({ tracks: items });
+  } catch {
+    // ignore plugin queue sync errors
   }
 }
 
@@ -1489,6 +1650,7 @@ export async function playNativeStream(options: {
   playSessionId?: number;
   nextTrack?: Track | null;
   nextStreamUrl?: string;
+  nextHeaders?: Record<string, string>;
 }): Promise<void> {
   if (!isNativeAndroidPlatform()) return;
   ensureNativeListenerAttached();
@@ -1520,12 +1682,14 @@ export async function playNativeStream(options: {
   sessionDefaultHeaders = sanitizeBridgeHeaders(options.headers);
   sessionHeadersByUrl = options.headersByUrl || {};
   sessionNextMeta = {
+    trackId: sanitizeBridgeText(options.nextTrack?.id, '', 200),
     title: sanitizeBridgeText(options.nextTrack?.title, '', 200),
     artist: sanitizeBridgeText(options.nextTrack?.artist, '', 200),
+    album: sanitizeBridgeText(options.nextTrack?.album, 'Soundway', 200),
     artworkUrl: sanitizeBridgeArtworkUrl(options.nextTrack?.artworkUrl),
     streamUrl: sanitizeBridgeUrl(options.nextStreamUrl),
     durationMs: sanitizeBridgeInt((options.nextTrack?.duration || 0) * 1000, 0),
-    headers: undefined,
+    headers: sanitizeBridgeHeaders(options.nextHeaders),
   };
   stampLocalMonotonicClock(nativeBaselinePosMs, true, sessionPlaybackSpeed, true);
 
@@ -1801,23 +1965,38 @@ export function updateNativeMetadata(options: {
   lastLyricSent = '';
   lastSyncSig = '';
   sessionTrack = options.track;
+  sessionNextMeta = {
+    trackId: '',
+    title: '',
+    artist: '',
+    album: 'Soundway',
+    artworkUrl: '',
+    streamUrl: '',
+    durationMs: 0,
+    headers: undefined,
+  };
   const rawDurSec = options.durationSec || options.track.officialDuration || options.track.duration || 0;
   sessionDurationSec = sanitizeBridgeInt(rawDurSec * 1000, 0) / 1000;
   sessionPositionSec = 0;
   if (typeof options.playSessionId === 'number' && Number.isFinite(options.playSessionId) && options.playSessionId > 0) {
     sessionPlaySessionId = Math.round(options.playSessionId);
   }
+  stampLocalMonotonicClock(0, Boolean(options.isPlaying), sessionPlaybackSpeed, !options.isPlaying);
+  publishPlaybackProgress(0, sessionDurationSec);
   syncMediaSessionMetadata(options.track, Boolean(options.isPlaying));
   if (!isNativeAndroidPlatform()) return;
   hasSyncedTrackInSession = true;
   void MusicPlayback.updateMetadata({
+    trackId: sanitizeBridgeText(options.track.id, '', 200),
     title: sanitizeBridgeText(options.track.title, 'Soundway', 200),
     artist: sanitizeBridgeText(options.track.artist, 'Pemutar Musik', 200),
     album: sanitizeBridgeText(options.track.album, 'Soundway', 200),
     artworkUrl: sanitizeBridgeArtworkUrl(options.track.artworkUrl),
     isPlaying: Boolean(options.isPlaying),
     durationMs: sanitizeBridgeInt(sessionDurationSec * 1000, 0),
+    durationSec: sessionDurationSec,
     playSessionId: sanitizeBridgeInt(sessionPlaySessionId, 0),
+    sessionId: sanitizeBridgeInt(sessionPlaySessionId, 0),
   }).catch(() => {});
 }
 
@@ -1855,15 +2034,34 @@ export function syncNativePlaybackState(
   }
 
   hasSyncedTrackInSession = true;
-  const resolvedNextTitle = sanitizeBridgeText(options.nextTrack?.title ?? sessionNextMeta.title, '', 200);
-  const resolvedNextArtist = sanitizeBridgeText(options.nextTrack?.artist ?? sessionNextMeta.artist, '', 200);
-  const resolvedNextArtwork = sanitizeBridgeArtworkUrl(options.nextTrack?.artworkUrl ?? sessionNextMeta.artworkUrl);
-  const resolvedNextStreamUrl = sanitizeBridgeUrl(options.nextStreamUrl ?? sessionNextMeta.streamUrl);
-  const resolvedNextDurMs = sanitizeBridgeInt(
-    options.nextTrack?.duration ? options.nextTrack.duration * 1000 : sessionNextMeta.durationMs,
-    0
-  );
-  const resolvedNextHeaders = sanitizeBridgeHeaders(options.nextHeaders || sessionNextMeta.headers);
+  const suppressNext = options.nextTrack === null;
+  const resolvedNextTrackId = suppressNext
+    ? ''
+    : sanitizeBridgeText(options.nextTrack?.id ?? sessionNextMeta.trackId, '', 200);
+  const resolvedNextTitle = suppressNext
+    ? ''
+    : sanitizeBridgeText(options.nextTrack?.title ?? sessionNextMeta.title, '', 200);
+  const resolvedNextArtist = suppressNext
+    ? ''
+    : sanitizeBridgeText(options.nextTrack?.artist ?? sessionNextMeta.artist, '', 200);
+  const resolvedNextAlbum = suppressNext
+    ? 'Soundway'
+    : sanitizeBridgeText(options.nextTrack?.album ?? sessionNextMeta.album, 'Soundway', 200);
+  const resolvedNextArtwork = suppressNext
+    ? ''
+    : sanitizeBridgeArtworkUrl(options.nextTrack?.artworkUrl ?? sessionNextMeta.artworkUrl);
+  const resolvedNextStreamUrl = suppressNext
+    ? ''
+    : sanitizeBridgeUrl(options.nextStreamUrl ?? sessionNextMeta.streamUrl);
+  const resolvedNextDurMs = suppressNext
+    ? 0
+    : sanitizeBridgeInt(
+        options.nextTrack?.duration ? options.nextTrack.duration * 1000 : sessionNextMeta.durationMs,
+        0
+      );
+  const resolvedNextHeaders = suppressNext
+    ? undefined
+    : sanitizeBridgeHeaders(options.nextHeaders || sessionNextMeta.headers);
 
   const now = Date.now();
   const posMs = sanitizeBridgeInt((options.positionSec || 0) * 1000, 0);
@@ -1877,6 +2075,7 @@ export function syncNativePlaybackState(
       : sessionPlaySessionId,
     0
   );
+  const cleanTrackId = sanitizeBridgeText(track.id, '', 200);
   const cleanStreamUrl = sanitizeBridgeUrl(options.streamUrl);
   const cleanBackups = sanitizeBridgeBackupUrls(options.backupUrls);
   const cleanHeaders = sanitizeBridgeHeaders(options.headers);
@@ -1885,10 +2084,7 @@ export function syncNativePlaybackState(
   const cleanLyricWord = sanitizeBridgeText(options.lyricWord, '', 200);
   const cleanDeviceLabel = sanitizeBridgeText(options.deviceLabel, '', 200);
 
-  const coreSig = `${sanitizeBridgeText(track.id, 'track')}|${options.isPlaying ? 1 : 0}|${engineMode}|${cleanStreamUrl}|${durMs}|${speed}|${cleanLyric}|${cleanNextLyric}|${cleanLyricWord}|${cleanDeviceLabel}|${sanitizeBridgeText(
-    options.nextTrack?.id,
-    ''
-  )}|${resolvedNextStreamUrl}`;
+  const coreSig = `${sanitizeBridgeText(track.id, 'track')}|${options.isPlaying ? 1 : 0}|${engineMode}|${cleanStreamUrl}|${durMs}|${speed}|${cleanLyric}|${cleanNextLyric}|${cleanLyricWord}|${cleanDeviceLabel}|${resolvedNextTrackId}|${resolvedNextStreamUrl}`;
 
   if (!options.force && coreSig === lastSyncSig && now - lastPosSyncAt < 900) {
     return;
@@ -1897,6 +2093,7 @@ export function syncNativePlaybackState(
   lastPosSyncAt = now;
 
   const payload: NativePlaybackSyncPayload = {
+    trackId: cleanTrackId,
     title: sanitizeBridgeText(track.title, 'Soundway', 200),
     artist: sanitizeBridgeText(track.artist, 'Pemutar Musik', 200),
     album: sanitizeBridgeText(track.album, 'Soundway', 200),
@@ -1914,8 +2111,11 @@ export function syncNativePlaybackState(
     ...(cleanDeviceLabel ? { deviceLabel: cleanDeviceLabel } : {}),
     engineMode,
     playSessionId: resolvedSessionId,
+    sessionId: resolvedSessionId,
+    nextTrackId: resolvedNextTrackId,
     nextTitle: resolvedNextTitle,
     nextArtist: resolvedNextArtist,
+    nextAlbum: resolvedNextAlbum,
     nextArtworkUrl: resolvedNextArtwork,
     nextStreamUrl: resolvedNextStreamUrl,
     nextDurationMs: resolvedNextDurMs,
@@ -1946,6 +2146,9 @@ export async function getNativeTakeoverSnapshot(): Promise<NativeTakeoverSnapsho
   if (!isNativeAndroidPlatform()) return null;
   if (activeEngine === 'html5' && fallbackAudioEl) {
     return {
+      sessionId: sessionPlaySessionId,
+      playSessionId: sessionPlaySessionId,
+      trackId: sessionTrack?.id,
       state: fallbackAudioEl.paused ? 'PAUSED' : 'PLAYING',
       takeoverActive: true,
       isPlaying: !fallbackAudioEl.paused,
@@ -1955,8 +2158,14 @@ export async function getNativeTakeoverSnapshot(): Promise<NativeTakeoverSnapsho
           ? fallbackAudioEl.duration
           : sessionDurationSec) * 1000
       ),
+      durationSec:
+        Number.isFinite(fallbackAudioEl.duration) && fallbackAudioEl.duration > 1
+          ? fallbackAudioEl.duration
+          : sessionDurationSec,
       title: sessionTrack?.title,
       artist: sessionTrack?.artist,
+      album: sessionTrack?.album,
+      artworkUrl: sessionTrack?.artworkUrl,
     };
   }
   try {
@@ -1968,6 +2177,43 @@ export async function getNativeTakeoverSnapshot(): Promise<NativeTakeoverSnapsho
       return null;
     }
   }
+}
+
+export async function getActiveTrackState(): Promise<NativeTakeoverSnapshot | null> {
+  if (!isNativeAndroidPlatform()) return null;
+  try {
+    return await MusicPlayback.getActiveTrackState();
+  } catch {
+    return await getNativeTakeoverSnapshot();
+  }
+}
+
+export function registerNativeAppActiveListener(onActive: () => void): () => void {
+  if (!isNativeAndroidPlatform() || !CapacitorAppPlugin) {
+    return () => {};
+  }
+  let disposed = false;
+  let handle: PluginListenerHandle | null = null;
+  void CapacitorAppPlugin.addListener('appStateChange', (state) => {
+    if (!disposed && state?.isActive) {
+      onActive();
+    }
+  })
+    .then((listenerHandle) => {
+      if (disposed) {
+        void listenerHandle.remove().catch(() => {});
+      } else {
+        handle = listenerHandle;
+      }
+    })
+    .catch(() => {});
+  return () => {
+    disposed = true;
+    if (handle) {
+      void handle.remove().catch(() => {});
+      handle = null;
+    }
+  };
 }
 
 export function registerNativePlaybackStateListener(
@@ -1989,7 +2235,7 @@ export function registerNativeMediaActionHandlers(handlers: {
   onSeekTo: (timeSec: number) => void;
   onStop?: () => void;
   onEnded?: () => void;
-  onNativeTrackAdvanced?: () => void;
+  onNativeTrackAdvanced?: (event?: NativeTrackAdvancedEvent) => void;
 }): () => void {
   if (!isNativeAndroidPlatform()) {
     return () => {};
@@ -1998,8 +2244,61 @@ export function registerNativeMediaActionHandlers(handlers: {
   let disposed = false;
   let bgHandle: PluginListenerHandle | null = null;
   let remoteHandle: PluginListenerHandle | null = null;
+  let advancedHandle: PluginListenerHandle | null = null;
   let lastActionSig = '';
   let lastActionAt = 0;
+  let lastAdvancedSig = '';
+  let lastAdvancedAt = 0;
+
+  const dispatchNativeTrackAdvanced = (advEvent?: NativeTrackAdvancedEvent) => {
+    if (disposed) return;
+    const advSession = Number(advEvent?.sessionId || advEvent?.playSessionId || 0);
+    const advTrackId = sanitizeBridgeText(advEvent?.trackId, '', 200);
+    const advTitle = sanitizeBridgeText(advEvent?.title, '', 200);
+    const sig = advTrackId || advTitle ? `${advSession}|${advTrackId}|${advTitle}` : 'action';
+    const now = Date.now();
+    if (sig === lastAdvancedSig && now - lastAdvancedAt < 250) {
+      return;
+    }
+    if (sig === 'action' && now - lastAdvancedAt < 350) {
+      return;
+    }
+    lastAdvancedSig = sig;
+    lastAdvancedAt = now;
+
+    if (advEvent && (advTrackId || advTitle)) {
+      if (advSession > 0) {
+        sessionPlaySessionId = Math.round(advSession);
+      }
+      const durSec =
+        typeof advEvent.durationSec === 'number' && advEvent.durationSec > 0
+          ? advEvent.durationSec
+          : typeof advEvent.durationMs === 'number' && advEvent.durationMs > 0
+          ? advEvent.durationMs / 1000
+          : 0;
+      const prevMeta = sessionTrack;
+      sessionTrack = {
+        id: advTrackId || prevMeta?.id || `native_${Date.now()}`,
+        title: advTitle || 'Soundway',
+        artist: sanitizeBridgeText(advEvent.artist, 'Pemutar Musik', 200),
+        album: sanitizeBridgeText(advEvent.album, 'Soundway', 200),
+        artworkUrl: sanitizeBridgeArtworkUrl(advEvent.artworkUrl) || '',
+        streamUrl: sanitizeBridgeUrl(advEvent.streamUrl) || '',
+        duration: durSec > 0 ? Math.round(durSec) : 180,
+        officialDuration: durSec > 0 ? durSec : undefined,
+        source: prevMeta?.source || 'itunes',
+      };
+      sessionDurationSec = durSec;
+      sessionPositionSec = 0;
+      activeEngine = 'native';
+      lockedEngine = 'native';
+      nativeConfirmedPlaying = true;
+      stampLocalMonotonicClock(0, Boolean(advEvent.isPlaying ?? true), sessionPlaybackSpeed, false);
+      publishPlaybackProgress(0, durSec);
+    }
+
+    handlers.onNativeTrackAdvanced?.(advEvent);
+  };
 
   const dispatchAction = (event?: NativeMediaActionEvent | null) => {
     if (disposed || !event || !event.action) return;
@@ -2046,10 +2345,22 @@ export function registerNativeMediaActionHandlers(handlers: {
         handlers.onEnded?.();
         break;
       case 'nativeTrackAdvanced':
-        handlers.onNativeTrackAdvanced?.();
+        dispatchNativeTrackAdvanced();
         break;
     }
   };
+
+  void MusicPlayback.addListener('nativeTrackAdvanced', (advEvent) => {
+    dispatchNativeTrackAdvanced(advEvent);
+  })
+    .then((listenerHandle) => {
+      if (disposed) {
+        void listenerHandle.remove().catch(() => {});
+      } else {
+        advancedHandle = listenerHandle;
+      }
+    })
+    .catch(() => {});
 
   void MusicPlayback.addListener('remoteControlAction', dispatchAction)
     .then((listenerHandle) => {
@@ -2073,6 +2384,10 @@ export function registerNativeMediaActionHandlers(handlers: {
 
   return () => {
     disposed = true;
+    if (advancedHandle) {
+      void advancedHandle.remove().catch(() => {});
+      advancedHandle = null;
+    }
     if (remoteHandle) {
       void remoteHandle.remove().catch(() => {});
       remoteHandle = null;
