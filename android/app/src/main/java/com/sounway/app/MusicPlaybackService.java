@@ -414,6 +414,7 @@ public class MusicPlaybackService extends Service {
     private volatile boolean playbackWanted = false;
     private volatile boolean appInForeground = true;
     private volatile boolean isScreenOff = false;
+    private volatile boolean isPowerSaveMode = false;
     private volatile int lastBufferedPercent = 0;
     private static final Interpolator ISLAND_EASE_INTERPOLATOR = new PathInterpolator(0.22f, 1f, 0.36f, 1f);
     @Nullable
@@ -492,7 +493,7 @@ public class MusicPlaybackService extends Service {
         }
     };
 
-    private static final long GAME_WATCHDOG_INTERVAL_MS = 1000L;
+    private static final long GAME_WATCHDOG_INTERVAL_MS = 6000L;
     private boolean gameWatchdogRunning = false;
     private boolean overlayHiddenForGame = false;
     private long lastForegroundPkgPollMs = 0L;
@@ -616,9 +617,8 @@ public class MusicPlaybackService extends Service {
                 try {
                     isDucked = false;
                     cancelVolumeRamp();
-                    float vol = currentVolume > 0.01f ? Math.min(1.0f, currentVolume) : 1.0f;
-                    currentVolume = vol;
-                    nativePlayer.setVolume(vol, vol);
+                    currentVolume = 1.0f;
+                    nativePlayer.setVolume(1.0f, 1.0f);
                     if (playbackWanted && nativePlayerPrepared && !nativePlayer.isPlaying()) {
                         nativePlayer.start();
                         playbackStartedAtElapsed = SystemClock.elapsedRealtime();
@@ -710,6 +710,7 @@ public class MusicPlaybackService extends Service {
             PowerManager pm = (PowerManager) getApplicationContext().getSystemService(Context.POWER_SERVICE);
             if (pm != null) {
                 isScreenOff = !pm.isInteractive();
+                isPowerSaveMode = pm.isPowerSaveMode();
             }
         } catch (Throwable ignored) {}
         screenStateReceiver = new BroadcastReceiver() {
@@ -723,7 +724,7 @@ public class MusicPlaybackService extends Service {
                         cancelAutoCollapseTimer();
                         stopGameWatchdog();
                         removeOutsideAppOverlay();
-                        if (lastBufferedPercent >= 85) {
+                        if (lastBufferedPercent >= 80) {
                             releaseWifiLockOnly();
                         }
                         if (playbackWanted && isPlaying) {
@@ -739,6 +740,17 @@ public class MusicPlaybackService extends Service {
                             emitStateToBridge("PAUSED", null);
                         }
                         updateOutsideAppOverlay();
+                    } else if (PowerManager.ACTION_POWER_SAVE_MODE_CHANGED.equals(act)) {
+                        PowerManager pm = (PowerManager) getApplicationContext().getSystemService(Context.POWER_SERVICE);
+                        if (pm != null) {
+                            isPowerSaveMode = pm.isPowerSaveMode();
+                        }
+                        if (isPowerSaveMode && islandAnim != null) {
+                            try {
+                                islandAnim.cancel();
+                            } catch (Throwable ignored2) {}
+                            islandAnim = null;
+                        }
                     }
                 } catch (Throwable ignored) {}
             }
@@ -747,6 +759,7 @@ public class MusicPlaybackService extends Service {
             IntentFilter filter = new IntentFilter();
             filter.addAction(Intent.ACTION_SCREEN_OFF);
             filter.addAction(Intent.ACTION_SCREEN_ON);
+            filter.addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED);
             ContextCompat.registerReceiver(
                 this,
                 screenStateReceiver,
@@ -2400,6 +2413,31 @@ public class MusicPlaybackService extends Service {
                         }
                         return;
                     }
+                    try {
+                        MediaPlayer.TrackInfo[] trackInfos = player.getTrackInfo();
+                        if (trackInfos != null && trackInfos.length > 0) {
+                            boolean hasAudioTrack = false;
+                            for (MediaPlayer.TrackInfo info : trackInfos) {
+                                if (info != null && info.getTrackType() == MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_AUDIO) {
+                                    hasAudioTrack = true;
+                                    break;
+                                }
+                            }
+                            if (!hasAudioTrack) {
+                                nativePlayerPrepared = false;
+                                releaseNativePlayerOnly();
+                                if (!tryNextBackupStream(startPositionMs, sessionGuard, trackGuard)) {
+                                    releaseLocks();
+                                    isPlaying = false;
+                                    isLoading = false;
+                                    updateMediaSessionAndNotification();
+                                    updateOutsideAppOverlay();
+                                    emitStateToBridge("ERROR", "Rejected silent stream (no audio track)");
+                                }
+                                return;
+                            }
+                        }
+                    } catch (Throwable ignored) {}
                     nativePlayerPrepared = true;
                     if (dur > 0) {
                         currentDurationMs = dur;
@@ -2417,10 +2455,9 @@ public class MusicPlaybackService extends Service {
                             );
                         } catch (Throwable ignored) {}
                     }
-                    float preparedVol = currentVolume > 0.01f ? Math.min(1.0f, currentVolume) : 1.0f;
-                    currentVolume = preparedVol;
+                    currentVolume = 1.0f;
                     try {
-                        player.setVolume(preparedVol, preparedVol);
+                        player.setVolume(1.0f, 1.0f);
                     } catch (Throwable ignored) {}
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
                             && nativePlayerPrepared
@@ -2448,11 +2485,11 @@ public class MusicPlaybackService extends Service {
                     if (playbackWanted) {
                         try {
                             cancelVolumeRamp();
-                            player.setVolume(preparedVol, preparedVol);
+                            player.setVolume(1.0f, 1.0f);
                             player.start();
                             playbackStartedAtElapsed = SystemClock.elapsedRealtime();
                             cancelVolumeRamp();
-                            player.setVolume(preparedVol, preparedVol);
+                            player.setVolume(1.0f, 1.0f);
                             nativeAdvanceConfirmed = false;
                             isLoading = false;
                             isPlaying = true;
@@ -2523,7 +2560,7 @@ public class MusicPlaybackService extends Service {
                         return;
                     }
                     lastBufferedPercent = Math.max(0, Math.min(100, percent));
-                    if (isScreenOff && lastBufferedPercent >= 85) {
+                    if (lastBufferedPercent >= 80) {
                         releaseWifiLockOnly();
                     }
                 } catch (Throwable ignored) {}
@@ -4899,11 +4936,11 @@ public class MusicPlaybackService extends Service {
     private void acquireLocks() {
         try {
             if (wakeLock != null && !wakeLock.isHeld()) {
-                wakeLock.acquire(4 * 60 * 60 * 1000L);
+                wakeLock.acquire(15 * 60 * 1000L);
             }
         } catch (Throwable ignored) {}
         try {
-            if (wifiLock != null && !wifiLock.isHeld()) {
+            if (wifiLock != null && !wifiLock.isHeld() && lastBufferedPercent < 80) {
                 wifiLock.acquire();
             }
         } catch (Throwable ignored) {}

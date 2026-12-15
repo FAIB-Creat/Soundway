@@ -1050,7 +1050,7 @@ export function classifyTrackMusicalProfile(track: Track): TrackMusicalProfile {
 
 function toIdSet(recentTrackIds: ReadonlySet<string> | string[]): ReadonlySet<string> {
   if (Array.isArray(recentTrackIds)) {
-    return new Set(recentTrackIds.slice(-30));
+    return new Set(recentTrackIds.slice(-40));
   }
   return recentTrackIds;
 }
@@ -1058,14 +1058,133 @@ function toIdSet(recentTrackIds: ReadonlySet<string> | string[]): ReadonlySet<st
 function toCoreTitleSet(recentCoreTitles?: ReadonlySet<string> | string[]): ReadonlySet<string> {
   if (!recentCoreTitles) return new Set<string>();
   const items = Array.isArray(recentCoreTitles)
-    ? recentCoreTitles.slice(-30)
-    : Array.from(recentCoreTitles).slice(-30);
+    ? recentCoreTitles.slice(-40)
+    : Array.from(recentCoreTitles).slice(-40);
   const out = new Set<string>();
   for (const raw of items) {
     const core = extractCoreTitle(raw);
     if (core) out.add(core);
   }
   return out;
+}
+
+function buildDynamicSubGenreQuery(seed: Track, profile: TrackMusicalProfile): string {
+  const sig = `${seed.title || ''} ${seed.artist || ''} ${seed.genre || ''} ${seed.mood || ''}`.toLowerCase();
+  if (/\b(phonk|drift|brazilian\s+phonk|funk\s+ot|jedag|jedug|breakbeat|edm|house|techno|trance|dubstep|club)\b/i.test(sig)) {
+    return 'phonk edm bass boosted hits';
+  }
+  if (/\b(r&b|rnb|soul|neo[\s-]?soul|quiet\s+storm|slow\s+jam)\b/i.test(sig)) {
+    return profile.languageRegion === 'western' ? 'english r&b soul hits' : 'r&b indonesia hits';
+  }
+  if (/\b(hip[\s-]?hop|rap|trap|drill|boom\s*bap)\b/i.test(sig)) {
+    return profile.languageRegion === 'western' ? 'top hip hop rap hits' : 'hip hop indonesia hits';
+  }
+  if (/\b(rock|metal|punk|grunge|alternative|alt[\s-]?rock|pop[\s-]?punk|emo)\b/i.test(sig)) {
+    return profile.languageRegion === 'western' ? 'alternative rock hits' : 'band rock indonesia populer';
+  }
+  if (/\b(acoustic|akustik|indie|folk|bedroom\s+pop|lo[\s-]?fi)\b/i.test(sig)) {
+    return profile.languageRegion === 'western' ? 'indie acoustic chill hits' : 'indie akustik indonesia';
+  }
+  return SUBGENRE_QUERIES[profile.subGenre];
+}
+
+export type SmartEraBucket = 'classic_90s_2000s' | '2010s' | 'modern_2020s';
+
+const CLASSIC_90S_2000S_ARTIST_RE =
+  /\b(sheila on 7|dewa 19|peterpan|noah|padi|ungu|slank|st12|d'?masiv|nidji|samson|kerispatih|let?to|kangen band|radja|jamrud|ari lasso|rossa|krisdayanti|glenn fredly|chrisye|westlife|backstreet boys|simple plan|linkin park|green day|blink[\s-]?182|my chemical romance|avril lavigne|coldplay|usher|alicia keys|ne-?yo|akon|eminem|50 cent|maroon 5|britney spears|beyonce|rihanna|maria(h)? carey|whitney houston|boyz ii men|aaliyah|destiny'?s child|lauryn hill|craig david)\b/i;
+
+const sessionSkipArtistPenalties = new Map<string, number>();
+const sessionSkipSubGenrePenalties = new Map<SmartQueueSubGenre, number>();
+
+export function recordSessionSkipPenalty(track: Track): void {
+  if (!track || !track.title) return;
+  const prof = classifyTrackMusicalProfile(track);
+  if (prof.artistKey) {
+    sessionSkipArtistPenalties.set(
+      prof.artistKey,
+      (sessionSkipArtistPenalties.get(prof.artistKey) || 0) + 1
+    );
+  }
+  if (prof.subGenre) {
+    sessionSkipSubGenrePenalties.set(
+      prof.subGenre,
+      (sessionSkipSubGenrePenalties.get(prof.subGenre) || 0) + 1
+    );
+  }
+}
+
+export function clearSessionSkipPenalties(): void {
+  sessionSkipArtistPenalties.clear();
+  sessionSkipSubGenrePenalties.clear();
+}
+
+export function classifyTrackEnergyLevel(
+  track: Track,
+  profile?: TrackMusicalProfile
+): 1 | 2 | 3 | 4 {
+  const prof = profile || classifyTrackMusicalProfile(track);
+  const sig = `${track.title || ''} ${track.artist || ''} ${track.genre || ''} ${track.mood || ''}`.toLowerCase();
+
+  if (
+    isHighEnergyEdmOrJedag(prof, track) ||
+    prof.subGenre === 'jawa_daerah' ||
+    /\b(rock|metal|punk|hip[\s-]?hop|rap|trap|drill|edm|phonk|koplo|dangdut|jedag|jedug|breakbeat|funkot|club|party|dubstep|electro)\b/i.test(sig)
+  ) {
+    return 4;
+  }
+  if (
+    prof.moodTempo === 'slow' ||
+    /\b(acoustic|akustik|sad|galau|ballad|melow|mellow|heartbreak|piano|sleep|lullaby)\b/i.test(sig)
+  ) {
+    return 1;
+  }
+  if (
+    prof.moodTempo === 'mid' ||
+    /\b(r&b|rnb|soul|neo[\s-]?soul|chill|santai|lo[\s-]?fi|indie|jazz|slow jam)\b/i.test(sig)
+  ) {
+    return 2;
+  }
+  return 3;
+}
+
+export function classifyTrackEraBucket(track: Track): SmartEraBucket | null {
+  const rawDate = (track.releaseDate || '').trim();
+  const yearMatch = rawDate.match(/\b(19\d{2}|20\d{2})\b/);
+  if (yearMatch) {
+    const year = Number(yearMatch[1]);
+    if (year >= 1980 && year <= 2009) return 'classic_90s_2000s';
+    if (year >= 2010 && year <= 2019) return '2010s';
+    if (year >= 2020 && year <= 2030) return 'modern_2020s';
+  }
+  const combined = `${track.title || ''} ${track.artist || ''} ${track.album || ''}`.toLowerCase();
+  if (/\b(199\d|200\d|90s|2000s|nostalgia|classic|jadul|lawas)\b/i.test(combined)) {
+    return 'classic_90s_2000s';
+  }
+  if (CLASSIC_90S_2000S_ARTIST_RE.test(combined)) {
+    return 'classic_90s_2000s';
+  }
+  return null;
+}
+
+function pickWeightedFromTopCandidates<T extends { score: number }>(
+  candidates: T[],
+  topK = 6
+): T | null {
+  if (candidates.length === 0) return null;
+  const sorted = [...candidates].sort((a, b) => b.score - a.score).slice(0, topK);
+  if (sorted.length === 1) return sorted[0];
+
+  const minScore = sorted[sorted.length - 1].score;
+  const weights = sorted.map((item) => Math.max(1, item.score - minScore + 25));
+  const totalWeight = weights.reduce((sum, w) => sum + w, 0);
+  if (!Number.isFinite(totalWeight) || totalWeight <= 0) return sorted[0];
+
+  let r = Math.random() * totalWeight;
+  for (let i = 0; i < sorted.length; i++) {
+    r -= weights[i];
+    if (r <= 0) return sorted[i];
+  }
+  return sorted[0];
 }
 
 function isSlowBalladProfile(prof: TrackMusicalProfile): boolean {
@@ -1104,7 +1223,7 @@ export function isHitQualityRadioTrack(candidate: Track, seed: Track): boolean {
     return false;
   }
   const durSec = Math.round(candidate.officialDuration || candidate.duration || 0);
-  if (durSec > 0 && (durSec < 125 || durSec > 360)) {
+  if (durSec > 0 && (durSec < 95 || durSec > 420)) {
     return false;
   }
   const seedProf = classifyTrackMusicalProfile(seed);
@@ -1167,33 +1286,35 @@ export function scoreSmartNextCandidate(
 
   let score = 0;
 
-  const isExtremeEnergyJump =
-    (isSlowBalladProfile(seedProf) && isHighEnergyEdmOrJedag(candProf, candidate)) ||
-    (isSlowBalladProfile(candProf) && isHighEnergyEdmOrJedag(seedProf, seed)) ||
-    (seedProf.moodTempo === 'slow' && candProf.moodTempo === 'upbeat' && candProf.energy === 'high') ||
-    (seedProf.moodTempo === 'upbeat' && seedProf.energy === 'high' && candProf.moodTempo === 'slow');
+  const seedEnergy = classifyTrackEnergyLevel(seed, seedProf);
+  const candEnergy = classifyTrackEnergyLevel(candidate, candProf);
+  const energyDiff = Math.abs(seedEnergy - candEnergy);
 
-  if (isExtremeEnergyJump) {
-    score -= 400;
-  } else if (seedProf.subGenre === candProf.subGenre && seedProf.moodTempo === candProf.moodTempo) {
+  if (energyDiff === 0) {
     score += 220;
-  } else if (seedProf.subGenre === candProf.subGenre) {
-    score += 185;
-  } else if (seedProf.genre === candProf.genre && seedProf.energy === candProf.energy) {
-    score += 145;
+  } else if (energyDiff === 1) {
+    score += 110;
   } else {
-    score += 55;
+    score -= 500;
   }
 
-  if (seedProf.moodTempo === candProf.moodTempo) {
-    score += 45;
-  } else if (
-    (seedProf.moodTempo === 'slow' && candProf.moodTempo === 'upbeat') ||
-    (seedProf.moodTempo === 'upbeat' && candProf.moodTempo === 'slow')
-  ) {
-    score -= 140;
-  } else {
-    score += 15;
+  if (seedProf.subGenre === candProf.subGenre) {
+    score += 140;
+  } else if (seedProf.genre === candProf.genre) {
+    score += 70;
+  }
+
+  const seedEra = classifyTrackEraBucket(seed);
+  const candEra = classifyTrackEraBucket(candidate);
+  if (seedEra && candEra) {
+    if (seedEra === candEra) {
+      score += 95;
+    } else if (
+      (seedEra === 'classic_90s_2000s' && candEra === 'modern_2020s') ||
+      (seedEra === 'modern_2020s' && candEra === 'classic_90s_2000s')
+    ) {
+      score -= 45;
+    }
   }
 
   const relatedGraph = RELATED_HITMAKERS_BY_ARTIST[seedProf.artistKey] || [];
@@ -1203,16 +1324,25 @@ export function scoreSmartNextCandidate(
 
   if (seedProf.artistKey && candProf.artistKey) {
     if (seedProf.artistKey === candProf.artistKey) {
-      score -= 180;
+      score -= 80;
     } else if (isRelatedHitmaker) {
       score += 85;
-    } else if (seedProf.subGenre === candProf.subGenre && !isExtremeEnergyJump) {
+    } else if (seedProf.subGenre === candProf.subGenre && energyDiff <= 1) {
       score += 45;
     }
   }
 
   if (sameArtistCountInQueue > 0) {
     score -= sameArtistCountInQueue * 45;
+  }
+
+  if (candProf.artistKey) {
+    const artistSkips = sessionSkipArtistPenalties.get(candProf.artistKey) || 0;
+    if (artistSkips > 0) score -= Math.min(360, artistSkips * 120);
+  }
+  if (candProf.subGenre) {
+    const subGenreSkips = sessionSkipSubGenrePenalties.get(candProf.subGenre) || 0;
+    if (subGenreSkips > 0) score -= Math.min(200, subGenreSkips * 65);
   }
 
   const popBoost = lookupPopularityBoost(candidate, popularityBoostMap);
@@ -1241,10 +1371,8 @@ export function pickSmartNextTrack(
   const seedProf = classifyTrackMusicalProfile(seed);
   const activeProfile = tasteProfile || readTasteProfile();
 
-  let bestDiffArtist: Track | null = null;
-  let bestDiffArtistScore = -Infinity;
-  let bestAny: Track | null = null;
-  let bestAnyScore = -Infinity;
+  const diffArtistCandidates: Array<{ track: Track; score: number }> = [];
+  const allCandidates: Array<{ track: Track; score: number }> = [];
 
   for (const cand of pool) {
     if (!cand || !cand.id || cand.id === seed.id) continue;
@@ -1262,16 +1390,16 @@ export function pickSmartNextTrack(
 
     const isDifferentArtist =
       !seedProf.artistKey || !candProf.artistKey || candProf.artistKey !== seedProf.artistKey;
-    if (isDifferentArtist && score > bestDiffArtistScore) {
-      bestDiffArtistScore = score;
-      bestDiffArtist = cand;
+    if (isDifferentArtist) {
+      diffArtistCandidates.push({ track: cand, score });
     }
-    if (score > bestAnyScore) {
-      bestAnyScore = score;
-      bestAny = cand;
-    }
+    allCandidates.push({ track: cand, score });
   }
-  return bestDiffArtist || bestAny;
+
+  const chosen =
+    pickWeightedFromTopCandidates(diffArtistCandidates, 6) ||
+    pickWeightedFromTopCandidates(allCandidates, 6);
+  return chosen ? chosen.track : null;
 }
 
 export function buildCohesiveSmartQueue(
@@ -1318,10 +1446,8 @@ export function buildCohesiveSmartQueue(
         ? normalizeArtistKey(ordered[ordered.length - 1].artist)
         : normalizeArtistKey(seed.artist);
 
-    let bestDiffIdx = -1;
-    let bestDiffScore = -Infinity;
-    let bestAnyIdx = -1;
-    let bestAnyScore = -Infinity;
+    const diffCandidates: Array<{ idx: number; score: number }> = [];
+    const anyCandidates: Array<{ idx: number; score: number }> = [];
 
     for (let i = 0; i < remaining.length; i++) {
       const cand = remaining[i];
@@ -1339,24 +1465,21 @@ export function buildCohesiveSmartQueue(
       if (isSameAsPrev) {
         s -= 260;
       }
-      if (!isSameAsPrev && s > bestDiffScore) {
-        bestDiffScore = s;
-        bestDiffIdx = i;
+      if (s <= -150) continue;
+      if (!isSameAsPrev) {
+        diffCandidates.push({ idx: i, score: s });
       }
-      if (s > bestAnyScore) {
-        bestAnyScore = s;
-        bestAnyIdx = i;
-      }
+      anyCandidates.push({ idx: i, score: s });
     }
 
-    const useDiff = bestDiffIdx >= 0 && bestDiffScore > -150;
-    const chosenIdx = useDiff ? bestDiffIdx : bestAnyIdx;
-    const chosenScore = useDiff ? bestDiffScore : bestAnyScore;
-    if (chosenIdx < 0 || chosenScore <= -150) {
+    const chosen =
+      pickWeightedFromTopCandidates(diffCandidates, 6) ||
+      pickWeightedFromTopCandidates(anyCandidates, 6);
+    if (!chosen) {
       break;
     }
 
-    const picked = remaining.splice(chosenIdx, 1)[0];
+    const picked = remaining.splice(chosen.idx, 1)[0];
     ordered.push(picked);
     const pKey = normalizeArtistKey(picked.artist);
     if (pKey) {
@@ -1573,10 +1696,10 @@ async function queryYtMusicDynamicTracks(query: string): Promise<Track[]> {
           .map((s) => s.trim())
           .filter(Boolean)
           .filter((p) => !/^(song|lagu|video|single|ep|album|artist|artis)$/i.test(p));
-        const artist = subParts[0] || '';
+        const artist = (subParts[0] || '').replace(/\s*-\s*topic$/i, '').trim();
         const durStr = subParts.find((p) => /^\d{1,2}:\d{2}$/.test(p));
         const durSec = durStr ? parseDurationLabelSec(durStr) : 200;
-        if (title && artist && !compilationRe.test(title) && durSec >= 125 && durSec <= 360) {
+        if (title && artist && !compilationRe.test(title) && durSec >= 95 && durSec <= 420) {
           seenVid.add(vid);
           const track: Track = {
             id: `smart_yt_${vid}`,
@@ -1669,7 +1792,7 @@ export async function fetchYoutubeMusicUpNextRadio(
           .map((p) => p.trim())
           .filter(Boolean)
           .filter((p) => !/^(song|lagu|video|views|tayangan)$/i.test(p));
-        const artist = bylineParts[0] || '';
+        const artist = (bylineParts[0] || '').replace(/\s*-\s*topic$/i, '').trim();
         const durLabel = extractRunsText(panel.lengthText);
         const durSec = durLabel ? parseDurationLabelSec(durLabel) : 200;
         const thumbs = (panel.thumbnail as { thumbnails?: Array<{ url?: string }> } | undefined)
@@ -1679,7 +1802,7 @@ export async function fetchYoutubeMusicUpNextRadio(
             ? thumbs[thumbs.length - 1]?.url
             : '') || `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`;
 
-        if (title && artist && durSec >= 125 && durSec <= 360) {
+        if (title && artist && durSec >= 95 && durSec <= 420) {
           seenVid.add(vid);
           const track: Track = {
             id: `smart_ytm_${vid}`,
@@ -1730,16 +1853,129 @@ function getRelatedHitmakerQueries(seed: Track, profile: TrackMusicalProfile): s
   return merged;
 }
 
+interface DeezerApiTrackItem {
+  id?: number;
+  title?: string;
+  duration?: number;
+  artist?: { id?: number; name?: string };
+  album?: { title?: string; cover_xl?: string; cover_big?: string; cover_medium?: string };
+  release_date?: string;
+}
+
+function normalizeDeezerRadioTrack(item: DeezerApiTrackItem): Track | null {
+  const title = (item.title || '').trim();
+  const artist = (item.artist?.name || '').trim();
+  const dur = typeof item.duration === 'number' ? Math.round(item.duration) : 0;
+  const art = item.album?.cover_xl || item.album?.cover_big || item.album?.cover_medium || '';
+  if (!item.id || !title || !artist || dur < 95 || dur > 420) return null;
+  return {
+    id: `smart_dz_${item.id}`,
+    title,
+    artist,
+    album: item.album?.title || 'Deezer Radio',
+    artworkUrl: art.startsWith('https://') ? art : '',
+    streamUrl: '',
+    searchQuery: `${title} ${artist}`.trim(),
+    source: 'deezer',
+    duration: dur,
+    officialDuration: dur,
+    ...(item.release_date ? { releaseDate: item.release_date } : {}),
+  };
+}
+
+export async function fetchDeezerArtistRadio(
+  seed: Track,
+  popularityBoostMap?: Map<string, number>
+): Promise<Track[]> {
+  const seedArtist = (seed.artist || '')
+    .split(/\s*(?:,|&|\/|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b)\s*/i)[0]
+    .trim();
+  if (!seedArtist) return [];
+
+  const searchQuery = `artist:"${seedArtist}" track:"${seed.title || ''}"`;
+  const searchUrl = `https://api.deezer.com/search?q=${encodeURIComponent(searchQuery)}&limit=3`;
+  const searchRes = (await fetchJsonSmart(searchUrl, 3000)) as {
+    data?: DeezerApiTrackItem[];
+  } | null;
+
+  let artistId = searchRes?.data?.[0]?.artist?.id || 0;
+  if (!artistId) {
+    const fallbackUrl = `https://api.deezer.com/search/artist?q=${encodeURIComponent(seedArtist)}&limit=1`;
+    const fallbackRes = (await fetchJsonSmart(fallbackUrl, 2500)) as {
+      data?: Array<{ id?: number }>;
+    } | null;
+    artistId = fallbackRes?.data?.[0]?.id || 0;
+  }
+  if (!artistId) return [];
+
+  const [radioRes, relatedRes] = await Promise.all([
+    fetchJsonSmart(`https://api.deezer.com/artist/${artistId}/radio?limit=25`, 3200) as Promise<{
+      data?: DeezerApiTrackItem[];
+    } | null>,
+    fetchJsonSmart(`https://api.deezer.com/artist/${artistId}/related?limit=10`, 3000) as Promise<{
+      data?: Array<{ id?: number; name?: string }>;
+    } | null>,
+  ]);
+
+  const out: Track[] = [];
+  const seenIds = new Set<string>();
+
+  const pushItems = (items: DeezerApiTrackItem[] | undefined, baseBoost: number) => {
+    if (!Array.isArray(items)) return;
+    items.forEach((raw, idx) => {
+      const track = normalizeDeezerRadioTrack(raw);
+      if (!track || seenIds.has(track.id)) return;
+      seenIds.add(track.id);
+      const boost = Math.max(40, baseBoost - idx * 2);
+      recordPopularityBoost(track, boost);
+      if (popularityBoostMap) {
+        popularityBoostMap.set(track.id, boost);
+        const idKey = normalizeTrackIdentityKey(track.title, track.artist);
+        if (idKey && idKey !== '::') popularityBoostMap.set(idKey, boost);
+      }
+      out.push(track);
+    });
+  };
+
+  pushItems(radioRes?.data, 115);
+
+  const relatedIds = (relatedRes?.data || [])
+    .map((r) => r.id)
+    .filter((id): id is number => typeof id === 'number' && id > 0)
+    .slice(0, 4);
+
+  if (relatedIds.length > 0) {
+    const topSettled = await Promise.allSettled(
+      relatedIds.map(
+        (relId) =>
+          fetchJsonSmart(`https://api.deezer.com/artist/${relId}/top?limit=5`, 2600) as Promise<{
+            data?: DeezerApiTrackItem[];
+          } | null>
+      )
+    );
+    for (const s of topSettled) {
+      if (s.status === 'fulfilled') {
+        pushItems(s.value?.data, 95);
+      }
+    }
+  }
+
+  return out;
+}
+
 export async function fetchCohesiveSmartNextCandidates(
   seed: Track,
   recentTrackIds: ReadonlySet<string> | string[],
   recentCoreTitles?: ReadonlySet<string> | string[],
   tasteProfile?: TasteProfileState
 ): Promise<Track[]> {
+  if (typeof document !== 'undefined' && document.hidden) {
+    return [];
+  }
   const activeProfile = tasteProfile || readTasteProfile();
   const profile = classifyTrackMusicalProfile(seed);
   const dominantSummary = getDominantTasteSummary(activeProfile);
-  const subGenreQuery = SUBGENRE_QUERIES[profile.subGenre];
+  const subGenreQuery = buildDynamicSubGenreQuery(seed, profile);
   const dominantGenreQuery =
     dominantSummary.languageRegion === profile.languageRegion
       ? SUBGENRE_QUERIES[dominantSummary.subGenre] || subGenreQuery
@@ -1750,21 +1986,28 @@ export async function fetchCohesiveSmartNextCandidates(
 
   const popularityMap = new Map<string, number>();
   const relatedHitmakers = getRelatedHitmakerQueries(seed, profile);
-  const itunesCountry = profile.languageRegion === 'western' ? 'US' : 'ID';
+  const isWestern = profile.languageRegion === 'western';
 
   const requests: Array<Promise<Track[]>> = [
     fetchYoutubeMusicUpNextRadio(seed, popularityMap),
+    fetchDeezerArtistRadio(seed, popularityMap),
   ];
 
   if (seedArtist) {
     requests.push(queryItunesDynamicTracks(seedArtist, 'ID', 25, popularityMap));
+    if (isWestern) {
+      requests.push(queryItunesDynamicTracks(seedArtist, 'US', 25, popularityMap));
+    }
   }
   for (const hitmaker of relatedHitmakers) {
-    requests.push(queryItunesDynamicTracks(hitmaker, 'ID', 25, popularityMap));
+    requests.push(queryItunesDynamicTracks(hitmaker, isWestern ? 'US' : 'ID', 25, popularityMap));
   }
-  requests.push(queryItunesDynamicTracks(subGenreQuery, itunesCountry, 25, popularityMap));
+  requests.push(queryItunesDynamicTracks(subGenreQuery, 'ID', 25, popularityMap));
+  if (isWestern) {
+    requests.push(queryItunesDynamicTracks(subGenreQuery, 'US', 25, popularityMap));
+  }
   if (dominantGenreQuery && dominantGenreQuery !== subGenreQuery) {
-    requests.push(queryItunesDynamicTracks(dominantGenreQuery, 'ID', 25, popularityMap));
+    requests.push(queryItunesDynamicTracks(dominantGenreQuery, isWestern ? 'US' : 'ID', 25, popularityMap));
   }
 
   const settled = await Promise.allSettled(requests);

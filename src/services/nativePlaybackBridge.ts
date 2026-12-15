@@ -231,7 +231,7 @@ const CapacitorAppPlugin = Capacitor.isPluginAvailable('App')
   ? registerPlugin<CapacitorAppPluginInterface>('App')
   : null;
 
-const NATIVE_FAILOVER_WATCHDOG_MS = 3500;
+const NATIVE_FAILOVER_WATCHDOG_MS = 2500;
 const HTML5_LOAD_TIMEOUT_MS = 6500;
 const HTML5_STALL_WATCHDOG_MS = 2500;
 const USER_TOGGLE_GUARD_MS = 800;
@@ -757,9 +757,12 @@ function stopFallbackHtmlAudio(_fadeOutMs = 0): void {
     }
     audio.pause();
     audio.muted = true;
+    audio.volume = 0;
     audio.removeAttribute('src');
     audio.load();
-    audio.volume = sessionVolume > 0.01 ? Math.min(1, sessionVolume) : 1.0;
+    if (lockedEngine !== 'native') {
+      audio.volume = sessionVolume > 0.01 ? Math.min(1, sessionVolume) : 1.0;
+    }
   } catch {
     // ignore cleanup errors
   }

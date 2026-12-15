@@ -47,8 +47,8 @@ const STREAM_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const STREAM_CACHE_MAX_ENTRIES = 80;
 const INVIDIOUS_HEALTH_CACHE_KEY = 'soundway_invidious_health_pool_v1';
 const INVIDIOUS_HEALTH_TTL_MS = 6 * 60 * 60 * 1000;
-const MIN_FULL_TRACK_DURATION_MS = 70_000;
-const MIN_FULL_TRACK_DURATION_SEC = 70;
+const MIN_FULL_TRACK_DURATION_MS = 90_000;
+const MIN_FULL_TRACK_DURATION_SEC = 90;
 const MAX_FULL_TRACK_DURATION_SEC = 480;
 const MAX_FULL_TRACK_DURATION_MS = 480_000;
 const MAX_DURATION_DELTA_SEC = 35;
@@ -84,6 +84,19 @@ const STRICT_FORBIDDEN_VARIANT_KEYWORDS = [
   'pitched',
   'chipmunk',
   '8d',
+  '8d audio',
+  'piano version',
+  'piano cover',
+  'guitar cover',
+  'violin cover',
+  'music box',
+  'lullaby',
+  'ringtone',
+  'bgm',
+  'type beat',
+  'concert fancam',
+  'fancam',
+  'reaction',
 ] as const;
 
 const CONDITIONAL_VARIANT_KEYWORDS = [
@@ -970,13 +983,16 @@ export function evaluateOfficialArtistAndCover(
 
   let score = 20;
   if (artistMatchesChannel || isTopicChannel || isVevoChannel || isOfficialLabel) {
-    score += 100;
+    score += 220;
   }
-  if (artistMatchesTitle) score += 15;
+  if (artistMatchesTitle) score += 150;
   if (isTopicChannel && artistMatchesChannel) score += 45;
   if (chanLower.includes('official') && artistMatchesChannel) score += 25;
   if (candLower.includes('official audio')) score += 30;
   if (reqTitleNorm && candTitleNorm === reqTitleNorm) score += 20;
+  if (/\b(lyric|lyrics|lirik|re-?upload|fan\s*made)\b/i.test(candLower) && !isTopicChannel && !isVevoChannel) {
+    score -= 35;
+  }
 
   return score;
 }
@@ -1007,7 +1023,9 @@ export function isValidStudioMatch(
     expectedDurationSec >= MIN_FULL_TRACK_DURATION_SEC &&
     expectedDurationSec <= MAX_FULL_TRACK_DURATION_SEC
   ) {
-    if (Math.abs(dur - Math.round(expectedDurationSec)) > MAX_DURATION_DELTA_SEC) {
+    const expectedRounded = Math.round(expectedDurationSec);
+    const maxAllowedDelta = Math.min(MAX_DURATION_DELTA_SEC, Math.round(expectedRounded * 0.25));
+    if (Math.abs(dur - expectedRounded) > maxAllowedDelta) {
       return false;
     }
   }
@@ -2247,6 +2265,7 @@ async function resolveFromSoundCloud(
       collection?: Array<{
         title?: string;
         duration?: number;
+        policy?: string;
         playback_count?: number;
         user?: { username?: string };
         media?: {
@@ -2310,6 +2329,8 @@ async function resolveFromSoundCloud(
       })
       .filter(
         (c) =>
+          c.item.policy !== 'SNIP' &&
+          c.durMs >= MIN_FULL_TRACK_DURATION_MS &&
           c.officialScore >= 0 &&
           c.durSec >= MIN_FULL_TRACK_DURATION_SEC &&
           isValidStudioMatch(

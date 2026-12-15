@@ -46,6 +46,7 @@ import {
   getUpcomingLookaheadTracks,
   isHitQualityRadioTrack,
   pickSmartNextTrack,
+  recordSessionSkipPenalty,
 } from './services/smartQueueService';
 import {
   readTasteProfile,
@@ -403,7 +404,7 @@ export default function App() {
       recentTrackIdsRef.current = [
         ...recentTrackIdsRef.current.filter((id) => id !== trackId),
         trackId,
-      ].slice(-30);
+      ].slice(-40);
     }
     if (title) {
       const core = extractCoreTitle(title);
@@ -411,7 +412,7 @@ export default function App() {
         recentCoreTitlesRef.current = [
           ...recentCoreTitlesRef.current.filter((t) => t !== core),
           core,
-        ].slice(-30);
+        ].slice(-40);
       }
     }
   }, []);
@@ -1498,6 +1499,7 @@ export default function App() {
   const topUpQueueTailInBackground = useCallback(
     (seedTrack: Track, contextId: number) => {
       if (queueIsCustomPlaylistRef.current || queueTopUpInFlightRef.current) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
       queueTopUpInFlightRef.current = true;
 
       void Promise.allSettled([
@@ -1614,7 +1616,22 @@ export default function App() {
         }
         if (!prevSession.credited && !prevSession.penalized && prevSession.maxSec < 15) {
           prevSession.penalized = true;
+          recordSessionSkipPenalty(prevTrack);
           setUserTaste(recordTrackQuickSkip(prevTrack, null));
+          if (!queueIsCustomPlaylistRef.current && queueRef.current.length > 1) {
+            const remainingPool = queueRef.current.filter((t) => t.id !== track.id);
+            const reranked = buildCohesiveSmartQueue(
+              track,
+              remainingPool,
+              recentTrackIdsRef.current,
+              15,
+              recentCoreTitlesRef.current,
+              tasteProfileRef.current
+            );
+            currentQueueIndexRef.current = 0;
+            syncQueue(reranked);
+            void setUpNextQueue([]);
+          }
         }
       }
 
@@ -2019,6 +2036,7 @@ export default function App() {
       queueContextIdRef.current += 1;
       queueTopUpInFlightRef.current = false;
       queueIsCustomPlaylistRef.current = Boolean(isCustomPlaylist);
+      void setUpNextQueue([]);
 
       if (isCustomPlaylist) {
         const playlistQueue = deduplicateTracks(
@@ -2130,43 +2148,61 @@ export default function App() {
             streamUrl: string;
             headers?: Record<string, string>;
           }> = [];
-          let pushedImmediateNext = false;
+          const results: Array<{
+            track: Track;
+            streamUrl: string;
+            headers?: Record<string, string>;
+          } | null> = new Array(upcomingTracks.length).fill(null);
+          let cursor = 0;
+          const workerCount = Math.min(2, upcomingTracks.length);
 
-          for (const cand of upcomingTracks) {
-            if (controller.signal.aborted) return;
-            try {
-              const cached = getCachedPlayableTrack(cand);
-              const resolved = cached?.streamUrl
-                ? cached
-                : await prewarmNextTrackMetadataOnly(cand, controller.signal);
-              if (controller.signal.aborted || !resolved?.streamUrl) continue;
-
-              resolvedUpNext.push({
-                track: resolved,
-                streamUrl: resolved.streamUrl,
-                headers: resolved.streamHeaders,
-              });
-
-              if (!pushedImmediateNext) {
-                pushedImmediateNext = true;
-                void setNextTrack({
-                  url: resolved.streamUrl,
-                  title: resolved.title,
-                  artist: resolved.artist,
-                  album: resolved.album,
-                  artworkUrl: resolved.artworkUrl,
+          const worker = async () => {
+            while (cursor < upcomingTracks.length) {
+              if (controller.signal.aborted) return;
+              const idx = cursor++;
+              const cand = upcomingTracks[idx];
+              if (!cand) continue;
+              try {
+                const cached = getCachedPlayableTrack(cand);
+                const resolved = cached?.streamUrl
+                  ? cached
+                  : await prewarmNextTrackMetadataOnly(cand, controller.signal);
+                if (controller.signal.aborted || !resolved?.streamUrl || !/^https?:\/\//i.test(resolved.streamUrl)) {
+                  continue;
+                }
+                results[idx] = {
+                  track: resolved,
+                  streamUrl: resolved.streamUrl,
                   headers: resolved.streamHeaders,
-                  durationSec: resolved.officialDuration || resolved.duration,
-                  trackId: resolved.id,
-                });
+                };
+              } catch {
+                // silently discard unresolvable track
               }
-            } catch {
-              // continue sequential lookahead safely
             }
+          };
+
+          await Promise.all(Array.from({ length: workerCount }, () => worker()));
+          if (controller.signal.aborted) return;
+
+          for (const entry of results) {
+            if (entry) resolvedUpNext.push(entry);
           }
 
-          if (!controller.signal.aborted && resolvedUpNext.length > 0) {
+          if (resolvedUpNext.length > 0) {
+            const first = resolvedUpNext[0];
+            void setNextTrack({
+              url: first.streamUrl,
+              title: first.track.title,
+              artist: first.track.artist,
+              album: first.track.album,
+              artworkUrl: first.track.artworkUrl,
+              headers: first.headers,
+              durationSec: first.track.officialDuration || first.track.duration,
+              trackId: first.track.id,
+            });
             void setUpNextQueue(resolvedUpNext);
+          } else {
+            void setUpNextQueue([]);
           }
         })();
       };
@@ -3265,7 +3301,7 @@ export default function App() {
 
   return (
     <ErrorBoundary>
-      <div className="relative h-[100dvh] w-full bg-[#0A0A0C] text-[#F4F4F5] flex flex-col overflow-hidden">
+      <div className="relative h-[100dvh] w-full bg-[#000000] text-[#F4F4F5] flex flex-col overflow-hidden">
         {/* Dynamic Album Mesh Gradient breathing softly with 40-140Hz low bass */}
         <AmbientMeshGlow
           glowColor={currentTrack ? activeGlowColor : '#64748B'}

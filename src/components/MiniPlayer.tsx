@@ -396,7 +396,10 @@ export const MiniPlayer = memo(function MiniPlayer({
               <div
                 className="relative w-full h-full rounded-full overflow-hidden bg-[#0A0A0C] animate-vinyl-spin"
                 style={{
-                  animationPlayState: isPlaying && !showLoadingSpinner ? 'running' : 'paused',
+                  animationPlayState:
+                    isPlaying && !showLoadingSpinner && (typeof document === 'undefined' || !document.hidden)
+                      ? 'running'
+                      : 'paused',
                 }}
               >
                 <AnimatePresence mode="popLayout" initial={false}>

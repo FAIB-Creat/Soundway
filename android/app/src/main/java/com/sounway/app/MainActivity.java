@@ -50,6 +50,11 @@ public class MainActivity extends BridgeActivity {
     public void onStart() {
         super.onStart();
         try {
+            if (getBridge() != null && getBridge().getWebView() != null) {
+                getBridge().getWebView().onResume();
+            }
+        } catch (Throwable ignored) {}
+        try {
             configureWebViewAudioPlayback();
             notifyServiceForegroundState(true);
         } catch (Throwable t) {
@@ -104,6 +109,11 @@ public class MainActivity extends BridgeActivity {
         } catch (Throwable t) {
             Log.e(TAG_BOOT, "Startup guard", t);
         }
+        try {
+            if (!isFinishing() && getBridge() != null && getBridge().getWebView() != null) {
+                getBridge().getWebView().onPause();
+            }
+        } catch (Throwable ignored) {}
         super.onStop();
     }
 

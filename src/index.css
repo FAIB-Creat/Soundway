@@ -28,7 +28,7 @@ body::-webkit-scrollbar {
   body {
     height: 100%;
     overflow: hidden;
-    background-color: #0A0A0C;
+    background-color: #000000;
     color: #F4F4F5;
     font-family: var(--font-sans);
     overscroll-behavior-y: contain;
