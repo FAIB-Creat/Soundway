@@ -92,12 +92,14 @@ public class MusicPlaybackPlugin extends Plugin {
 
     @Override
     public void load() {
-        super.load();
         try {
+            super.load();
             MusicPlaybackService.setStateListener(serviceStateListener);
             MusicPlaybackService.setTrackAdvancedListener(trackAdvancedListener);
             MusicPlaybackService.addActionListener(remoteActionListener);
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            android.util.Log.e("SoundwayPlugin", "Load guard", t);
+        }
     }
 
     @Override
@@ -179,7 +181,11 @@ public class MusicPlaybackPlugin extends Plugin {
                 }
             }
 
-            startServiceSafely(context, intent);
+            if (isPlaying) {
+                startServiceSafely(context, intent);
+            } else {
+                sendIfServiceActive(context, intent);
+            }
             call.resolve();
         } catch (Throwable e) {
             try {
@@ -203,7 +209,8 @@ public class MusicPlaybackPlugin extends Plugin {
             intent.putExtra(MusicPlaybackService.EXTRA_ARTIST, sanitizeText(call.getString("artist", "Pemutar Musik"), "Pemutar Musik", 200));
             intent.putExtra(MusicPlaybackService.EXTRA_ALBUM, sanitizeText(call.getString("album", "Soundway"), "Soundway", 200));
             intent.putExtra(MusicPlaybackService.EXTRA_ARTWORK_URL, sanitizeArtworkUrl(call.getString("artworkUrl", "")));
-            intent.putExtra(MusicPlaybackService.EXTRA_IS_PLAYING, Boolean.TRUE.equals(call.getBoolean("isPlaying", false)));
+            boolean playing = Boolean.TRUE.equals(call.getBoolean("isPlaying", false));
+            intent.putExtra(MusicPlaybackService.EXTRA_IS_PLAYING, playing);
             long durationMs = getLongArg(call, "durationMs", 0L);
             if (durationMs <= 0L) {
                 Double durSec = call.getDouble("durationSec");
@@ -214,7 +221,11 @@ public class MusicPlaybackPlugin extends Plugin {
             intent.putExtra(MusicPlaybackService.EXTRA_DURATION_MS, durationMs);
             long sessionId = getLongArg(call, "sessionId", getLongArg(call, "playSessionId", 0L));
             intent.putExtra(MusicPlaybackService.EXTRA_SESSION_ID, sessionId);
-            startServiceSafely(context, intent);
+            if (playing) {
+                startServiceSafely(context, intent);
+            } else {
+                sendIfServiceActive(context, intent);
+            }
             call.resolve();
         } catch (Throwable e) {
             try {
@@ -259,7 +270,7 @@ public class MusicPlaybackPlugin extends Plugin {
                     intent.putExtra(MusicPlaybackService.EXTRA_NEXT_HEADERS, headersStr);
                 }
             }
-            startServiceSafely(context, intent);
+            sendIfServiceActive(context, intent);
             call.resolve();
         } catch (Throwable e) {
             try {
@@ -280,7 +291,7 @@ public class MusicPlaybackPlugin extends Plugin {
             Intent intent = new Intent(context, MusicPlaybackService.class);
             intent.setAction(MusicPlaybackService.ACTION_SET_UP_NEXT_QUEUE);
             intent.putExtra(MusicPlaybackService.EXTRA_UP_NEXT_QUEUE, tracksArr != null ? tracksArr.toString() : "[]");
-            startServiceSafely(context, intent);
+            sendIfServiceActive(context, intent);
             call.resolve();
         } catch (Throwable e) {
             try {
@@ -386,7 +397,7 @@ public class MusicPlaybackPlugin extends Plugin {
                 Intent intent = new Intent(context, MusicPlaybackService.class);
                 intent.setAction(MusicPlaybackService.ACTION_PAUSE);
                 intent.putExtra(MusicPlaybackService.EXTRA_FROM_BRIDGE, true);
-                startServiceSafely(context, intent);
+                sendIfServiceActive(context, intent);
             }
             call.resolve();
         } catch (Throwable e) {
@@ -422,7 +433,7 @@ public class MusicPlaybackPlugin extends Plugin {
                 Intent intent = new Intent(context, MusicPlaybackService.class);
                 intent.setAction(MusicPlaybackService.ACTION_SEEK);
                 intent.putExtra(MusicPlaybackService.EXTRA_POSITION_MS, getLongArg(call, "positionMs", 0L));
-                startServiceSafely(context, intent);
+                sendIfServiceActive(context, intent);
             }
             call.resolve();
         } catch (Throwable e) {
@@ -458,7 +469,7 @@ public class MusicPlaybackPlugin extends Plugin {
                 Intent intent = new Intent(context, MusicPlaybackService.class);
                 intent.setAction(MusicPlaybackService.ACTION_SET_VOLUME);
                 intent.putExtra(MusicPlaybackService.EXTRA_VOLUME, vol != null ? vol : 1.0f);
-                startServiceSafely(context, intent);
+                sendIfServiceActive(context, intent);
             }
             call.resolve();
         } catch (Throwable e) {
@@ -477,7 +488,7 @@ public class MusicPlaybackPlugin extends Plugin {
                 Intent intent = new Intent(context, MusicPlaybackService.class);
                 intent.setAction(MusicPlaybackService.ACTION_SET_SPEED);
                 intent.putExtra(MusicPlaybackService.EXTRA_SPEED, speed != null ? speed : 1.0f);
-                startServiceSafely(context, intent);
+                sendIfServiceActive(context, intent);
             }
             call.resolve();
         } catch (Throwable e) {
@@ -500,9 +511,7 @@ public class MusicPlaybackPlugin extends Plugin {
                 intent.putExtra(MusicPlaybackService.EXTRA_LYRIC_LINE, lyric);
                 intent.putExtra(MusicPlaybackService.EXTRA_NEXT_LYRIC_LINE, nextLyric);
                 intent.putExtra(MusicPlaybackService.EXTRA_LYRIC_WORD, lyricWord);
-                try {
-                    context.startService(intent);
-                } catch (Throwable ignored) {}
+                sendIfServiceActive(context, intent);
             }
             call.resolve();
         } catch (Throwable e) {
@@ -530,9 +539,7 @@ public class MusicPlaybackPlugin extends Plugin {
                 Intent intent = new Intent(ctx, MusicPlaybackService.class);
                 intent.setAction(MusicPlaybackService.ACTION_SET_ISLAND_OFFSET);
                 intent.putExtra(MusicPlaybackService.EXTRA_ISLAND_OFFSET_DP, clampedDp);
-                try {
-                    ctx.startService(intent);
-                } catch (Throwable ignored) {}
+                sendIfServiceActive(ctx, intent);
             }
             call.resolve();
         } catch (Throwable e) {
@@ -592,9 +599,7 @@ public class MusicPlaybackPlugin extends Plugin {
                     intent.putExtra(MusicPlaybackService.EXTRA_ISLAND_TOP_PX, screenTopPx);
                     intent.putExtra(MusicPlaybackService.EXTRA_ISLAND_WIDTH_PX, widthPx);
                     intent.putExtra(MusicPlaybackService.EXTRA_ISLAND_HEIGHT_PX, heightPx);
-                    try {
-                        ctx.startService(intent);
-                    } catch (Throwable ignored) {}
+                    sendIfServiceActive(ctx, intent);
                     call.resolve();
                 } catch (Throwable e) {
                     try {
@@ -757,9 +762,7 @@ public class MusicPlaybackPlugin extends Plugin {
                     .apply();
                 Intent intent = new Intent(ctx, MusicPlaybackService.class);
                 intent.setAction(MusicPlaybackService.ACTION_REFRESH_OVERLAY);
-                try {
-                    ctx.startService(intent);
-                } catch (Throwable ignored) {}
+                sendIfServiceActive(ctx, intent);
             }
             call.resolve();
         } catch (Throwable e) {
@@ -797,6 +800,15 @@ public class MusicPlaybackPlugin extends Plugin {
                 context.startService(intent);
             } catch (Throwable ignored2) {}
         }
+    }
+
+    private static void sendIfServiceActive(Context context, Intent intent) {
+        if (!MusicPlaybackService.isServiceRunningOrActive()) {
+            return;
+        }
+        try {
+            context.startService(intent);
+        } catch (Throwable ignored) {}
     }
 
     private void maybeRequestPostNotificationPermission(Context context) {

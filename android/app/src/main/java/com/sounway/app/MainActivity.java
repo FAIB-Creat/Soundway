@@ -1,13 +1,8 @@
 package com.sounway.app;
 
-import android.content.Context;
 import android.content.Intent;
-import android.content.SharedPreferences;
-import android.net.Uri;
-import android.os.Build;
 import android.os.Bundle;
-import android.os.PowerManager;
-import android.provider.Settings;
+import android.util.Log;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import androidx.activity.OnBackPressedCallback;
@@ -15,7 +10,7 @@ import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
 
-    private static final String KEY_BATTERY_OPT_PROMPTED = "battery_opt_prompted_v1";
+    private static final String TAG_BOOT = "SoundwayBoot";
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -25,12 +20,6 @@ public class MainActivity extends BridgeActivity {
         super.onCreate(savedInstanceState);
         try {
             configureWebViewAudioPlayback();
-        } catch (Throwable ignored) {}
-        try {
-            maybeRequestBatteryOptimizationExemption();
-        } catch (Throwable ignored) {}
-
-        try {
             getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
                 @Override
                 public void handleOnBackPressed() {
@@ -44,49 +33,36 @@ public class MainActivity extends BridgeActivity {
                         } else {
                             moveTaskToBack(true);
                         }
-                    } catch (Throwable ignored) {
+                    } catch (Throwable t) {
+                        Log.e(TAG_BOOT, "Startup guard", t);
                         try {
                             moveTaskToBack(true);
                         } catch (Throwable ignored2) {}
                     }
                 }
             });
-        } catch (Throwable ignored) {}
-    }
-
-    private void maybeRequestBatteryOptimizationExemption() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
-        try {
-            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
-            if (pm == null || pm.isIgnoringBatteryOptimizations(getPackageName())) {
-                return;
-            }
-            SharedPreferences prefs = getSharedPreferences(
-                SoundwayBootReceiver.PREFS_NAME,
-                Context.MODE_PRIVATE
-            );
-            if (prefs.getBoolean(KEY_BATTERY_OPT_PROMPTED, false)) {
-                return;
-            }
-            prefs.edit().putBoolean(KEY_BATTERY_OPT_PROMPTED, true).apply();
-            Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
-            intent.setData(Uri.parse("package:" + getPackageName()));
-            startActivity(intent);
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            Log.e(TAG_BOOT, "Startup guard", t);
+        }
     }
 
     @Override
     public void onStart() {
         super.onStart();
-        configureWebViewAudioPlayback();
-        notifyServiceForegroundState(true);
+        try {
+            configureWebViewAudioPlayback();
+            notifyServiceForegroundState(true);
+        } catch (Throwable t) {
+            Log.e(TAG_BOOT, "Startup guard", t);
+        }
     }
 
     @Override
     public void onResume() {
         super.onResume();
-        notifyServiceForegroundState(true);
         try {
+            configureWebViewAudioPlayback();
+            notifyServiceForegroundState(true);
             WebView webView = getBridge() != null ? getBridge().getWebView() : null;
             if (webView != null) {
                 webView.evaluateJavascript(
@@ -94,13 +70,29 @@ public class MainActivity extends BridgeActivity {
                     null
                 );
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            Log.e(TAG_BOOT, "Startup guard", t);
+        }
+    }
+
+    @Override
+    public void onPause() {
+        super.onPause();
+        try {
+            // Keep lifecycle hook guarded against bridge teardown races.
+        } catch (Throwable t) {
+            Log.e(TAG_BOOT, "Startup guard", t);
+        }
     }
 
     @Override
     protected void onUserLeaveHint() {
         super.onUserLeaveHint();
-        notifyServiceForegroundState(false);
+        try {
+            notifyServiceForegroundState(false);
+        } catch (Throwable t) {
+            Log.e(TAG_BOOT, "Startup guard", t);
+        }
     }
 
     @Override
@@ -109,7 +101,9 @@ public class MainActivity extends BridgeActivity {
             if (!isChangingConfigurations()) {
                 notifyServiceForegroundState(false);
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            Log.e(TAG_BOOT, "Startup guard", t);
+        }
         super.onStop();
     }
 
@@ -119,7 +113,9 @@ public class MainActivity extends BridgeActivity {
             if (isFinishing() && MusicPlaybackService.isServiceRunningOrActive()) {
                 stopService(new Intent(this, MusicPlaybackService.class));
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            Log.e(TAG_BOOT, "Startup guard", t);
+        }
         super.onDestroy();
     }
 
@@ -136,7 +132,9 @@ public class MainActivity extends BridgeActivity {
             );
             intent.putExtra(MusicPlaybackService.EXTRA_APP_FOREGROUND, inForeground);
             startService(intent);
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            Log.e(TAG_BOOT, "Startup guard", t);
+        }
     }
 
     private void configureWebViewAudioPlayback() {

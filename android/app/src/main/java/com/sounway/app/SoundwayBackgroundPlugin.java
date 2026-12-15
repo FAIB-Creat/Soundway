@@ -46,10 +46,12 @@ public class SoundwayBackgroundPlugin extends Plugin {
 
     @Override
     public void load() {
-        super.load();
         try {
+            super.load();
             MusicPlaybackService.addActionListener(serviceActionListener);
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            android.util.Log.e("SoundwayPlugin", "Load guard", t);
+        }
     }
 
     @Override
@@ -129,12 +131,18 @@ public class SoundwayBackgroundPlugin extends Plugin {
                 }
             }
 
-            try {
-                ContextCompat.startForegroundService(context, intent);
-            } catch (Throwable ignored) {
+            if (isPlaying) {
+                try {
+                    ContextCompat.startForegroundService(context, intent);
+                } catch (Throwable ignored) {
+                    try {
+                        context.startService(intent);
+                    } catch (Throwable ignored2) {}
+                }
+            } else if (MusicPlaybackService.isServiceRunningOrActive()) {
                 try {
                     context.startService(intent);
-                } catch (Throwable ignored2) {}
+                } catch (Throwable ignored) {}
             }
             call.resolve();
         } catch (Throwable e) {
