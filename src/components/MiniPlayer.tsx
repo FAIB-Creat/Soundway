@@ -370,10 +370,10 @@ export const MiniPlayer = memo(function MiniPlayer({
         style={{
           x: dragX,
           border: '1px solid rgba(255,255,255,0.12)',
-          backgroundImage: `radial-gradient(circle at 12% 50%, ${glowColor}26 0%, transparent 56%)`,
-          boxShadow: '0 10px 24px rgba(0, 0, 0, 0.72)',
+          backgroundColor: 'rgba(18, 18, 22, 0.94)',
+          backgroundImage: `radial-gradient(circle at 12% 50%, ${glowColor}22 0%, transparent 56%)`,
         }}
-        className={`relative rounded-full bg-[#121215]/95 overflow-hidden touch-pan-y select-none cursor-grab active:cursor-grabbing transition-[background-image,box-shadow] duration-500 ${
+        className={`relative rounded-full overflow-hidden touch-pan-y select-none cursor-grab active:cursor-grabbing transition-[opacity,transform] duration-240 ease-[cubic-bezier(0.22,1,0.36,1)] ${
           isDraggingCapsule ? 'will-change-transform' : ''
         }`}
       >

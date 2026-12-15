@@ -730,10 +730,17 @@ export default function App() {
   const [overlayPromptOpen, setOverlayPromptOpen] = useState(false);
   const overlayPromptShownRef = useRef(false);
 
-  // Tiered Back Navigation: close modal -> close Lyrics -> collapse Full Player to Home -> switch tab to Home -> moveTaskToBack(true)
+  const lastBackHandledAtRef = useRef(0);
+
   useEffect(() => {
     const handleBack = (ev: Event) => {
       if (ev.defaultPrevented) return;
+      const now = Date.now();
+      if (now - lastBackHandledAtRef.current < 280) {
+        return;
+      }
+      lastBackHandledAtRef.current = now;
+
       if (overlayPromptOpen) {
         try {
           localStorage.setItem('soundway_overlay_prompt_dismissed_v1', '1');
@@ -766,7 +773,6 @@ export default function App() {
           return;
         }
         setFullPlayerOpen(false);
-        setActiveTab('beranda');
         return;
       }
       if (activeTab !== 'beranda') {
@@ -1068,9 +1074,33 @@ export default function App() {
       );
     };
 
+    let timerId: number | null = null;
+    const startInterval = () => {
+      if (timerId !== null || document.hidden) return;
+      timerId = window.setInterval(tickSleep, 250);
+    };
+    const stopInterval = () => {
+      if (timerId !== null) {
+        window.clearInterval(timerId);
+        timerId = null;
+      }
+    };
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        stopInterval();
+      } else {
+        tickSleep();
+        startInterval();
+      }
+    };
+
     tickSleep();
-    const timerId = window.setInterval(tickSleep, 250);
-    return () => window.clearInterval(timerId);
+    startInterval();
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      stopInterval();
+    };
   }, [Boolean(sleepTimerState), showAudioToast]);
 
   const sleepTimerLabel = useMemo(() => {

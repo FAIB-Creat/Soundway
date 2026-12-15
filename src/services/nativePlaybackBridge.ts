@@ -752,13 +752,13 @@ function stopFallbackHtmlAudio(_fadeOutMs = 0): void {
     audio.onended = null;
     audio.onerror = null;
     const currentSrc = audio.getAttribute('src') || '';
-    if (currentSrc.startsWith('data:')) {
+    if (currentSrc.startsWith('data:') && lockedEngine !== 'native') {
       return;
     }
     audio.pause();
+    audio.muted = true;
     audio.removeAttribute('src');
     audio.load();
-    audio.muted = false;
     audio.volume = sessionVolume > 0.01 ? Math.min(1, sessionVolume) : 1.0;
   } catch {
     // ignore cleanup errors
@@ -1278,6 +1278,9 @@ function tryHtml5CandidateOnCurrentUrl(seq: number, idx: number): void {
         lockedEngine === 'native'
       ) {
         clearHtmlProgressTicker();
+        return;
+      }
+      if (typeof document !== 'undefined' && document.hidden) {
         return;
       }
       if (!audio.paused && !audio.ended && (html5ConfirmedPlaying || playingFired)) {

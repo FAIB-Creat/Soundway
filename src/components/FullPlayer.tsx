@@ -183,7 +183,17 @@ function SmoothLiquidAuroraWave({
   effect: SoundEffectMode;
   glowColor: string;
 }) {
-  const activeAnimating = isPlaying && !isLoading && !paused;
+  const [isDocHidden, setIsDocHidden] = useState(
+    () => typeof document !== 'undefined' && document.hidden
+  );
+
+  useEffect(() => {
+    const onVis = () => setIsDocHidden(document.hidden);
+    document.addEventListener('visibilitychange', onVis);
+    return () => document.removeEventListener('visibilitychange', onVis);
+  }, []);
+
+  const activeAnimating = isPlaying && !isLoading && !paused && !isDocHidden;
   const speedMultiplier =
     effect === 'sped_up'
       ? 0.72
@@ -1092,13 +1102,14 @@ export const FullPlayer = memo(function FullPlayer({
       initial={{ transform: 'translate3d(0, 100%, 0)' }}
       animate={{ transform: 'translate3d(0, 0, 0)' }}
       exit={{ transform: 'translate3d(0, 100%, 0)' }}
-      transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1] }}
+      transition={{ duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
       style={{
         willChange: 'transform',
         backfaceVisibility: 'hidden',
         WebkitBackfaceVisibility: 'hidden',
+        backgroundColor: 'rgba(18, 18, 22, 0.94)',
       }}
-      className="fixed inset-0 z-50 bg-[#121215]/95 flex flex-col overflow-y-auto no-scrollbar touch-pan-y overscroll-y-contain"
+      className="fixed inset-0 z-50 flex flex-col overflow-y-auto no-scrollbar touch-pan-y overscroll-y-contain"
       role="dialog"
       aria-label="Pemutar Lagu Penuh"
     >
