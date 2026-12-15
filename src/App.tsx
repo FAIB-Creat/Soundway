@@ -3488,7 +3488,7 @@ export default function App() {
 
           <nav
             aria-label="Navigasi utama"
-            className="pointer-events-auto bg-[#121215]/95 border-t border-white/[0.06] pb-[env(safe-area-inset-bottom)]"
+            className="pointer-events-auto bg-[#000000]/95 border-t border-white/[0.06] pb-[env(safe-area-inset-bottom)]"
           >
             <div className="max-w-lg mx-auto grid grid-cols-3 h-14">
               {(

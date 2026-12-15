@@ -2588,6 +2588,9 @@ public class MusicPlaybackService extends Service {
                     }
                     isPlaying = false;
                     isLoading = false;
+                    currentLyricLine = "";
+                    nextLyricLine = "";
+                    currentLyricWord = "";
                     releaseLocks();
                     stopGameWatchdog();
                     emitStateToBridge("ENDED", null);
