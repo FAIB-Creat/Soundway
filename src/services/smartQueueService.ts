@@ -1,5 +1,11 @@
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import type { Track } from '../types/music';
+import {
+  getDominantTasteSummary,
+  readTasteProfile,
+  scoreCandidateTaste,
+  type TasteProfileState,
+} from './tasteProfileService';
 
 export type SmartQueueGenre =
   | 'indo_ballad'
@@ -540,12 +546,57 @@ function toCoreTitleSet(recentCoreTitles?: ReadonlySet<string> | string[]): Read
   return out;
 }
 
+function isSlowBalladProfile(prof: TrackMusicalProfile): boolean {
+  return (
+    prof.moodTempo === 'slow' ||
+    prof.genre === 'indo_ballad' ||
+    prof.subGenre === 'indo_pop_ballad' ||
+    prof.subGenre === 'western_ballad'
+  );
+}
+
+function isHighEnergyEdmOrJedag(prof: TrackMusicalProfile, track: Track): boolean {
+  if (prof.genre === 'jedag_jedug') return true;
+  if (prof.energy === 'high' && prof.moodTempo === 'upbeat') {
+    const combined = `${track.title} ${track.artist} ${track.mood || ''}`.toLowerCase();
+    return (
+      JEDAG_JEDUG_RE.test(combined) ||
+      /\b(edm|club|party|phonk|hyper|dance|breakbeat|funkot|bass|electro)\b/i.test(combined)
+    );
+  }
+  return false;
+}
+
+const UNAUTHORIZED_COVER_OR_REMIX_RE =
+  /\b(cover(?:\s+by)?|karaoke|tribute(?:\s+to)?|in\s+the\s+style\s+of|parody|parodi|nightcore|sped\s*up|slowed|reverb|mashup|medley|megamix|1\s*jam|nonstop|full\s*album|reaction|siaran)\b/i;
+
+const REMIX_VARIANT_RE =
+  /\b(remix|jedag|jedug|funkot|breakbeat|slow\s*bass|full\s*bass|dj)\b/i;
+
+export function isAuthorizedCohesiveTrack(candidate: Track, seed: Track): boolean {
+  if (!candidate || !candidate.title || !candidate.artist) return false;
+  const text = `${candidate.title} ${candidate.artist}`.trim();
+  if (UNAUTHORIZED_COVER_OR_REMIX_RE.test(text)) {
+    return false;
+  }
+  const seedProf = classifyTrackMusicalProfile(seed);
+  const seedIsRemixOrJedag =
+    seedProf.genre === 'jedag_jedug' ||
+    seedProf.subGenre === 'jawa_daerah' ||
+    REMIX_VARIANT_RE.test(`${seed.title} ${seed.artist} ${seed.mood || ''}`);
+  if (!seedIsRemixOrJedag && REMIX_VARIANT_RE.test(candidate.title)) {
+    return false;
+  }
+  return true;
+}
+
 export function scoreSmartNextCandidate(
   seed: Track,
   candidate: Track,
   recentTrackIds: ReadonlySet<string> | string[],
   sameArtistCountInQueue = 0,
-  recentCoreTitles?: ReadonlySet<string> | string[]
+  recentCoreTitles?: ReadonlySet<string> | string[],
+  tasteProfile?: TasteProfileState
 ): number {
   if (!candidate || !candidate.id) return -9999;
   if (candidate.id === seed.id) return -9999;
@@ -582,46 +633,50 @@ export function scoreSmartNextCandidate(
 
   let score = 0;
 
-  if (seedProf.subGenre === candProf.subGenre && seedProf.moodTempo === candProf.moodTempo) {
-    score += 260;
+  const isExtremeEnergyJump =
+    (isSlowBalladProfile(seedProf) && isHighEnergyEdmOrJedag(candProf, candidate)) ||
+    (isSlowBalladProfile(candProf) && isHighEnergyEdmOrJedag(seedProf, seed)) ||
+    (seedProf.moodTempo === 'slow' && candProf.moodTempo === 'upbeat' && candProf.energy === 'high') ||
+    (seedProf.moodTempo === 'upbeat' && seedProf.energy === 'high' && candProf.moodTempo === 'slow');
+
+  if (isExtremeEnergyJump) {
+    score -= 400;
+  } else if (seedProf.subGenre === candProf.subGenre && seedProf.moodTempo === candProf.moodTempo) {
+    score += 220;
   } else if (seedProf.subGenre === candProf.subGenre) {
-    score += 190;
+    score += 185;
   } else if (seedProf.genre === candProf.genre && seedProf.energy === candProf.energy) {
-    score += 150;
+    score += 145;
   } else {
-    score += 45;
+    score += 55;
   }
 
   if (seedProf.moodTempo === candProf.moodTempo) {
-    score += 65;
+    score += 45;
   } else if (
     (seedProf.moodTempo === 'slow' && candProf.moodTempo === 'upbeat') ||
     (seedProf.moodTempo === 'upbeat' && candProf.moodTempo === 'slow')
   ) {
-    score -= 260;
+    score -= 140;
   } else {
     score += 15;
   }
 
-  if (
-    (seedProf.genre === 'jedag_jedug' && candProf.moodTempo === 'slow') ||
-    (candProf.genre === 'jedag_jedug' && seedProf.moodTempo === 'slow')
-  ) {
-    score -= 400;
-  }
-
-  if (
-    seedProf.subGenre === candProf.subGenre &&
-    seedProf.artistKey &&
-    candProf.artistKey &&
-    seedProf.artistKey !== candProf.artistKey
-  ) {
-    score += 40;
+  if (seedProf.artistKey && candProf.artistKey) {
+    if (seedProf.artistKey === candProf.artistKey) {
+      score -= 30;
+    } else if (seedProf.subGenre === candProf.subGenre && !isExtremeEnergyJump) {
+      score += 45;
+    }
   }
 
   if (sameArtistCountInQueue > 0) {
-    score -= sameArtistCountInQueue * 35;
+    score -= sameArtistCountInQueue * 30;
   }
+
+  const activeProfile = tasteProfile || readTasteProfile();
+  const tasteBreakdown = scoreCandidateTaste(candidate, activeProfile);
+  score += tasteBreakdown.total;
 
   return score;
 }
@@ -630,12 +685,14 @@ export function pickSmartNextTrack(
   seed: Track,
   pool: Track[],
   recentTrackIds: ReadonlySet<string> | string[],
-  recentCoreTitles?: ReadonlySet<string> | string[]
+  recentCoreTitles?: ReadonlySet<string> | string[],
+  tasteProfile?: TasteProfileState
 ): Track | null {
   const recentSet = toIdSet(recentTrackIds);
   const recentCoreSet = toCoreTitleSet(recentCoreTitles);
   const seedKey = normalizeTrackIdentityKey(seed.title, seed.artist);
   const seedCore = extractCoreTitle(seed.title);
+  const activeProfile = tasteProfile || readTasteProfile();
   let best: Track | null = null;
   let bestScore = -Infinity;
 
@@ -646,7 +703,7 @@ export function pickSmartNextTrack(
     if (candCore && recentCoreSet.has(candCore)) continue;
     if (normalizeTrackIdentityKey(cand.title, cand.artist) === seedKey) continue;
 
-    const score = scoreSmartNextCandidate(seed, cand, recentSet, 0, recentCoreSet);
+    const score = scoreSmartNextCandidate(seed, cand, recentSet, 0, recentCoreSet, activeProfile);
     if (score > bestScore && score > -150) {
       bestScore = score;
       best = cand;
@@ -660,10 +717,12 @@ export function buildCohesiveSmartQueue(
   pool: Track[],
   recentTrackIds: ReadonlySet<string> | string[],
   maxUpcoming = 15,
-  recentCoreTitles?: ReadonlySet<string> | string[]
+  recentCoreTitles?: ReadonlySet<string> | string[],
+  tasteProfile?: TasteProfileState
 ): Track[] {
   const recentSet = toIdSet(recentTrackIds);
   const recentCoreSet = toCoreTitleSet(recentCoreTitles);
+  const activeProfile = tasteProfile || readTasteProfile();
   const seedKey = normalizeTrackIdentityKey(seed.title, seed.artist);
   const seedCore = extractCoreTitle(seed.title);
   const seenKeys = new Set<string>([seedKey]);
@@ -703,10 +762,11 @@ export function buildCohesiveSmartQueue(
         cand,
         recentSet,
         artistCounts.get(artKey) || 0,
-        recentCoreSet
+        recentCoreSet,
+        activeProfile
       );
       if (artKey && artKey === prevArtist) {
-        s -= 55;
+        s -= 30;
       }
       if (s > bestScore) {
         bestScore = s;
@@ -726,6 +786,33 @@ export function buildCohesiveSmartQueue(
   }
 
   return [seed, ...ordered];
+}
+
+export function countCohesiveUnplayedTracks(
+  seed: Track,
+  candidates: Track[],
+  recentTrackIds: ReadonlySet<string> | string[],
+  recentCoreTitles?: ReadonlySet<string> | string[]
+): number {
+  const recentSet = toIdSet(recentTrackIds);
+  const recentCoreSet = toCoreTitleSet(recentCoreTitles);
+  const seedProf = classifyTrackMusicalProfile(seed);
+  const seedCore = extractCoreTitle(seed.title);
+  const seenCores = new Set<string>(seedCore ? [seedCore] : []);
+  let count = 0;
+
+  for (const cand of candidates) {
+    if (!cand || !cand.id || cand.id === seed.id || recentSet.has(cand.id)) continue;
+    const candCore = extractCoreTitle(cand.title);
+    if (candCore && (recentCoreSet.has(candCore) || seenCores.has(candCore))) continue;
+    const candProf = classifyTrackMusicalProfile(cand);
+    if (candProf.languageRegion !== seedProf.languageRegion) continue;
+    if (candProf.subGenre !== seedProf.subGenre) continue;
+    if (candCore) seenCores.add(candCore);
+    count += 1;
+  }
+
+  return count;
 }
 
 async function fetchJsonSmart(
@@ -788,6 +875,7 @@ async function queryItunesDynamicTracks(query: string, country = 'ID'): Promise<
       collectionName?: string;
       artworkUrl100?: string;
       trackTimeMillis?: number;
+      releaseDate?: string;
     }>;
   } | null;
   if (!Array.isArray(data?.results)) return [];
@@ -808,6 +896,7 @@ async function queryItunesDynamicTracks(query: string, country = 'ID'): Promise<
       streamUrl: '',
       duration: durSec,
       officialDuration: durSec,
+      ...(item.releaseDate ? { releaseDate: item.releaseDate } : {}),
       source: 'itunes',
     });
   }
@@ -907,30 +996,63 @@ async function queryYtMusicDynamicTracks(query: string): Promise<Track[]> {
 export async function fetchCohesiveSmartNextCandidates(
   seed: Track,
   recentTrackIds: ReadonlySet<string> | string[],
-  recentCoreTitles?: ReadonlySet<string> | string[]
+  recentCoreTitles?: ReadonlySet<string> | string[],
+  tasteProfile?: TasteProfileState
 ): Promise<Track[]> {
+  const activeProfile = tasteProfile || readTasteProfile();
   const profile = classifyTrackMusicalProfile(seed);
-  const subGenreLabel = SUBGENRE_QUERIES[profile.subGenre];
-  const cleanArtist = (seed.artist || '').trim();
-  const artistQuery = cleanArtist ? `${cleanArtist} ${subGenreLabel}`.trim() : subGenreLabel;
-  const discoveryQuery = subGenreLabel;
-  const country = profile.languageRegion === 'western' ? 'US' : 'ID';
+  const dominantSummary = getDominantTasteSummary(activeProfile);
+  const subGenreQuery = SUBGENRE_QUERIES[profile.subGenre];
+  const dominantGenreQuery =
+    dominantSummary.languageRegion === profile.languageRegion
+      ? SUBGENRE_QUERIES[dominantSummary.subGenre] || subGenreQuery
+      : subGenreQuery;
+  const seedArtist = (seed.artist || '')
+    .split(/\s*(?:,|&|\/|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b)\s*/i)[0]
+    .trim();
 
-  const settled = await Promise.allSettled([
-    queryItunesDynamicTracks(artistQuery, country),
-    queryYtMusicDynamicTracks(artistQuery),
-    queryItunesDynamicTracks(discoveryQuery, country),
-    queryYtMusicDynamicTracks(discoveryQuery),
-  ]);
+  const requests: Array<Promise<Track[]>> = [];
+  if (seedArtist) {
+    requests.push(queryItunesDynamicTracks(seedArtist, 'ID'));
+  }
+  requests.push(queryItunesDynamicTracks(subGenreQuery, 'ID'));
+  if (dominantGenreQuery && dominantGenreQuery !== subGenreQuery) {
+    requests.push(queryItunesDynamicTracks(dominantGenreQuery, 'ID'));
+  }
+  if (profile.languageRegion === 'western') {
+    requests.push(queryItunesDynamicTracks(`${seedArtist || ''} ${subGenreQuery}`.trim(), 'US'));
+  } else {
+    requests.push(queryYtMusicDynamicTracks(`${seedArtist || ''} ${subGenreQuery}`.trim()));
+  }
+
+  const settled = await Promise.allSettled(requests);
+
+  const recentSet = toIdSet(recentTrackIds);
+  const recentCoreSet = toCoreTitleSet(recentCoreTitles);
+  const seedCore = extractCoreTitle(seed.title);
 
   const raw: Track[] = [];
   for (const item of settled) {
-    if (item.status === 'fulfilled' && Array.isArray(item.value)) {
-      raw.push(...item.value);
+    if (item.status !== 'fulfilled' || !Array.isArray(item.value)) continue;
+    for (const cand of item.value) {
+      if (!cand || !cand.id || recentSet.has(cand.id)) continue;
+      const candCore = extractCoreTitle(cand.title);
+      if (candCore && (candCore === seedCore || recentCoreSet.has(candCore))) continue;
+      if (!isAuthorizedCohesiveTrack(cand, seed)) continue;
+      const candProf = classifyTrackMusicalProfile(cand);
+      if (candProf.languageRegion !== profile.languageRegion) continue;
+      raw.push(cand);
     }
   }
 
-  return buildCohesiveSmartQueue(seed, raw, recentTrackIds, 12, recentCoreTitles).slice(1);
+  return buildCohesiveSmartQueue(
+    seed,
+    raw,
+    recentTrackIds,
+    12,
+    recentCoreTitles,
+    activeProfile
+  ).slice(1);
 }
 
 export function getUpcomingLookaheadTracks(

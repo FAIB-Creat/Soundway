@@ -7,7 +7,9 @@ import { soundclubEngine, type EngineSnapshot } from './audio/soundclubEngine';
 import { useAudioOutputDevice } from './hooks/useAudioOutputDevice';
 import {
   appendRecommendationsToQueueTail,
+  buildPersonalizedHomeShelves,
   deduplicateTracksByTitle,
+  enrichPersonalizedHomeShelves,
   fetchExploreEraOrGenre,
   fetchPersonalizedRecommendations,
   fetchSmartAutoDjExpansion,
@@ -27,15 +29,26 @@ import {
   toNotificationThumbnailUrl,
   VIRAL_DATA_VERSION_STORAGE_KEY,
   type HomeEraId,
+  type PersonalizedHomeShelves,
 } from './services/musicCatalog';
 import {
   buildCohesiveSmartQueue,
   classifyTrackMusicalProfile,
+  countCohesiveUnplayedTracks,
   extractCoreTitle,
   fetchCohesiveSmartNextCandidates,
   getUpcomingLookaheadTracks,
   pickSmartNextTrack,
 } from './services/smartQueueService';
+import {
+  readTasteProfile,
+  recordTasteTrackCompletion,
+  recordTasteTrackEarlySkip,
+  recordTasteTrackLike,
+  recordTasteTrackStart,
+  TASTE_PROFILE_STORAGE_KEY,
+  type TasteProfileState,
+} from './services/tasteProfileService';
 import {
   detectChorusTimestampSec,
   evaluateLyricsTimeline,
@@ -306,6 +319,12 @@ export default function App() {
     userTasteRef.current = userTaste;
   }, [userTaste]);
 
+  const [tasteProfile, setTasteProfile] = useState<TasteProfileState>(() => readTasteProfile());
+  const tasteProfileRef = useRef<TasteProfileState>(tasteProfile);
+  useEffect(() => {
+    tasteProfileRef.current = tasteProfile;
+  }, [tasteProfile]);
+
   const [personalizedTracks, setPersonalizedTracks] = useState<Track[]>([]);
   const [isPersonalizedLoading, setIsPersonalizedLoading] = useState(false);
 
@@ -374,15 +393,21 @@ export default function App() {
     trackId: string;
     maxSec: number;
     duration: number;
+    started: boolean;
+    completed65: boolean;
     credited: boolean;
     penalized: boolean;
+    earlySkipPenalized: boolean;
     ready: boolean;
   }>({
     trackId: '',
     maxSec: 0,
     duration: 0,
+    started: false,
+    completed65: false,
     credited: false,
     penalized: false,
+    earlySkipPenalized: false,
     ready: false,
   });
 
@@ -407,6 +432,7 @@ export default function App() {
         STORAGE_HISTORY_KEY,
         STORAGE_LIKED_KEY,
         STORAGE_TASTE_KEY,
+        TASTE_PROFILE_STORAGE_KEY,
         STORAGE_REPEAT_KEY,
         STORAGE_LYRICS_SIZE_KEY,
         STORAGE_VOLUME_KEY,
@@ -437,6 +463,7 @@ export default function App() {
             (key.startsWith('soundway_') &&
               !preservedUserKeys.has(key) &&
               !key.startsWith('soundway_user_taste') &&
+              !key.startsWith('soundway_taste_profile') &&
               !key.startsWith('soundway_lyrics_')))
         ) {
           keysToRemove.push(key);
@@ -1201,6 +1228,18 @@ export default function App() {
         if (!engineIsLoadingRef.current && (engineIsPlayingRef.current || currentTime > 0.3)) {
           session.ready = true;
         }
+        if (!session.started && session.maxSec > 3) {
+          session.started = true;
+          const nextProfile = recordTasteTrackStart(track, tasteProfileRef.current);
+          tasteProfileRef.current = nextProfile;
+          setTasteProfile(nextProfile);
+        }
+        if (!session.completed65 && effectiveDur > 20 && session.maxSec / effectiveDur >= 0.65) {
+          session.completed65 = true;
+          const nextProfile = recordTasteTrackCompletion(track, tasteProfileRef.current);
+          tasteProfileRef.current = nextProfile;
+          setTasteProfile(nextProfile);
+        }
         if (!session.credited && effectiveDur > 20 && session.maxSec / effectiveDur > 0.7) {
           session.credited = true;
           setUserTaste(recordTrackCompletionOrLike(track, engineEffectRef.current, null));
@@ -1300,12 +1339,46 @@ export default function App() {
         }
         return [track, ...prev];
       });
+      const nextProfile = recordTasteTrackLike(track, !wasLiked, tasteProfileRef.current);
+      tasteProfileRef.current = nextProfile;
+      setTasteProfile(nextProfile);
       if (!wasLiked) {
         setUserTaste(recordTrackCompletionOrLike(track, engineState.effect, null));
       }
     },
     [likedTracks, engineState.effect]
   );
+
+  const [personalizedShelves, setPersonalizedShelves] = useState<PersonalizedHomeShelves>(() =>
+    buildPersonalizedHomeShelves(tasteProfileRef.current, likedTracksRef.current)
+  );
+
+  useEffect(() => {
+    setPersonalizedShelves((prev) => {
+      const immediate = buildPersonalizedHomeShelves(tasteProfile, likedTracks);
+      if (!immediate.enabled) return immediate;
+      return {
+        ...immediate,
+        artistShelves: immediate.artistShelves.map((shelf) => {
+          const prevMatch = prev.artistShelves.find((p) => p.artistKey === shelf.artistKey);
+          if (!prevMatch || prevMatch.tracks.length <= shelf.tracks.length) return shelf;
+          const seen = new Set(shelf.tracks.map((t) => t.id));
+          const merged = [...shelf.tracks, ...prevMatch.tracks.filter((t) => !seen.has(t.id))];
+          return { ...shelf, tracks: merged.slice(0, 10) };
+        }),
+      };
+    });
+
+    let active = true;
+    void enrichPersonalizedHomeShelves(tasteProfile, likedTracks)
+      .then((enriched) => {
+        if (active) setPersonalizedShelves(enriched);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [tasteProfile, likedTracks]);
 
   const topUpQueueTailInBackground = useCallback(
     (seedTrack: Track, contextId: number) => {
@@ -1316,7 +1389,8 @@ export default function App() {
         fetchCohesiveSmartNextCandidates(
           seedTrack,
           recentTrackIdsRef.current,
-          recentCoreTitlesRef.current
+          recentCoreTitlesRef.current,
+          tasteProfileRef.current
         ),
         fetchSmartAutoDjExpansion(seedTrack, userTasteRef.current, queueRef.current, {
           playedTrackIds: playedTrackIdsRef.current,
@@ -1331,30 +1405,35 @@ export default function App() {
           const mergedPool = deduplicateTracks([...smartCandidates, ...djExpanded]);
           if (mergedPool.length === 0) return;
 
-          const seedSubGenre = classifyTrackMusicalProfile(seedTrack).subGenre;
-          const curUpcoming = queueRef.current.slice(1);
-          const matchingSubGenreCount = curUpcoming.filter(
-            (t) => classifyTrackMusicalProfile(t).subGenre === seedSubGenre
-          ).length;
+          const curIdx = currentQueueIndexRef.current;
+          const curUpcoming = queueRef.current.slice(Math.max(1, curIdx + 1));
+          const cohesiveUnplayedCount = countCohesiveUnplayedTracks(
+            seedTrack,
+            curUpcoming,
+            recentTrackIdsRef.current,
+            recentCoreTitlesRef.current
+          );
 
           const cohesiveOrdered = buildCohesiveSmartQueue(
             seedTrack,
             [...curUpcoming, ...mergedPool],
             recentTrackIdsRef.current,
             15,
-            recentCoreTitlesRef.current
+            recentCoreTitlesRef.current,
+            tasteProfileRef.current
           ).slice(1);
 
           if (
             currentTrackRef.current?.id === seedTrack.id &&
-            currentQueueIndexRef.current === 0 &&
-            matchingSubGenreCount < 5 &&
+            cohesiveUnplayedCount < 6 &&
             cohesiveOrdered.length > 0
           ) {
             const upcomingList = engineState.autoDjMixActive
               ? sortTracksForAutoDjMix(seedTrack, cohesiveOrdered)
               : cohesiveOrdered;
-            syncQueue([seedTrack, ...upcomingList]);
+            const prefix = queueRef.current.slice(0, Math.max(0, curIdx) + 1);
+            const basePrefix = prefix.length > 0 ? prefix : [seedTrack];
+            syncQueue([...basePrefix, ...upcomingList]);
             return;
           }
 
@@ -1365,7 +1444,8 @@ export default function App() {
               mergedPool,
               recentTrackIdsRef.current,
               12,
-              recentCoreTitlesRef.current
+              recentCoreTitlesRef.current,
+              tasteProfileRef.current
             ).slice(1),
             {
               playedTrackIds: playedTrackIdsRef.current,
@@ -1396,20 +1476,26 @@ export default function App() {
         direction?: 1 | -1;
       }
     ) => {
-      // Evaluate quick-skip penalty (-3 points) only if previous track actually started playing
+      // Evaluate early-skip penalty (<20s elapsed) and legacy quick-skip (<15s) only if track started playing
       const prevTrack = currentTrackRef.current;
       const prevSession = playSessionRef.current;
       if (
         prevTrack &&
+        prevTrack.id !== track.id &&
         prevSession.trackId === prevTrack.id &&
-        !prevSession.credited &&
-        !prevSession.penalized &&
         prevSession.ready &&
-        prevSession.maxSec >= 0.4 &&
-        prevSession.maxSec < 15
+        prevSession.maxSec >= 0.4
       ) {
-        prevSession.penalized = true;
-        setUserTaste(recordTrackQuickSkip(prevTrack, null));
+        if (!prevSession.completed65 && !prevSession.earlySkipPenalized && prevSession.maxSec < 20) {
+          prevSession.earlySkipPenalized = true;
+          const nextProfile = recordTasteTrackEarlySkip(prevTrack, tasteProfileRef.current);
+          tasteProfileRef.current = nextProfile;
+          setTasteProfile(nextProfile);
+        }
+        if (!prevSession.credited && !prevSession.penalized && prevSession.maxSec < 15) {
+          prevSession.penalized = true;
+          setUserTaste(recordTrackQuickSkip(prevTrack, null));
+        }
       }
 
       if (prevTrack && prevTrack.id !== track.id) {
@@ -1442,8 +1528,11 @@ export default function App() {
         trackId: track.id,
         maxSec: 0,
         duration: track.duration || 210,
+        started: false,
+        completed65: false,
         credited: false,
         penalized: false,
+        earlySkipPenalized: false,
         ready: false,
       };
 
@@ -1831,7 +1920,8 @@ export default function App() {
           rawPool,
           recentTrackIdsRef.current,
           15,
-          recentCoreTitlesRef.current
+          recentCoreTitlesRef.current,
+          tasteProfileRef.current
         );
         const smartQueue = engineState.autoDjMixActive
           ? [track, ...sortTracksForAutoDjMix(track, smartQueueRaw.slice(1))]
@@ -1839,15 +1929,14 @@ export default function App() {
         currentQueueIndexRef.current = 0;
         syncQueue(smartQueue);
 
-        const seedSubGenre = classifyTrackMusicalProfile(track).subGenre;
-        const matchingSubGenreCount = smartQueue
-          .slice(1)
-          .filter((t) => classifyTrackMusicalProfile(t).subGenre === seedSubGenre).length;
-        const hasEnoughRadioQueries =
-          getRelatedGenreArtistsAndQueries(track, userTasteRef.current, likedTracksRef.current)
-            .length > 0;
+        const cohesiveLocalCount = countCohesiveUnplayedTracks(
+          track,
+          smartQueue.slice(1),
+          recentTrackIdsRef.current,
+          recentCoreTitlesRef.current
+        );
 
-        if (smartQueue.length - 1 < 5 || matchingSubGenreCount < 5 || hasEnoughRadioQueries) {
+        if (smartQueue.length - 1 < 6 || cohesiveLocalCount < 6) {
           topUpQueueTailInBackground(track, queueContextIdRef.current);
         }
       }
@@ -2035,7 +2124,8 @@ export default function App() {
         candidatePool,
         recentTrackIdsRef.current,
         16,
-        recentCoreTitlesRef.current
+        recentCoreTitlesRef.current,
+        tasteProfileRef.current
       ).slice(1);
       const sortedUpcoming = sortTracksForAutoDjMix(current, cohesiveMix).slice(0, 15);
       queueIsCustomPlaylistRef.current = false;
@@ -2134,7 +2224,8 @@ export default function App() {
           seedTrack,
           upcomingInQueue,
           recentTrackIdsRef.current,
-          recentCoreTitlesRef.current
+          recentCoreTitlesRef.current,
+          tasteProfileRef.current
         );
         if (pickedFromUpcoming) {
           const foundIdx = activeQueue.findIndex(
@@ -2142,13 +2233,21 @@ export default function App() {
           );
           chosenTrack = pickedFromUpcoming;
           nextIndex = foundIdx >= 0 ? foundIdx : curIdx + 1;
-          shouldTopUpTail = activeQueue.length - 1 - nextIndex <= 4;
+          const remainingAfterPick = activeQueue.slice(nextIndex + 1);
+          const cohesiveRemaining = countCohesiveUnplayedTracks(
+            chosenTrack,
+            remainingAfterPick,
+            recentTrackIdsRef.current,
+            recentCoreTitlesRef.current
+          );
+          shouldTopUpTail = cohesiveRemaining < 6;
         } else {
           const pickedFromPool = pickSmartNextTrack(
             seedTrack,
             fallbackPool,
             recentTrackIdsRef.current,
-            recentCoreTitlesRef.current
+            recentCoreTitlesRef.current,
+            tasteProfileRef.current
           );
           if (pickedFromPool) {
             const expandedQueue = buildCohesiveSmartQueue(
@@ -2156,12 +2255,19 @@ export default function App() {
               fallbackPool,
               recentTrackIdsRef.current,
               15,
-              recentCoreTitlesRef.current
+              recentCoreTitlesRef.current,
+              tasteProfileRef.current
             );
             syncQueue([...activeQueue, ...expandedQueue]);
             chosenTrack = pickedFromPool;
             nextIndex = activeQueue.length;
-            shouldTopUpTail = true;
+            shouldTopUpTail =
+              countCohesiveUnplayedTracks(
+                chosenTrack,
+                expandedQueue.slice(1),
+                recentTrackIdsRef.current,
+                recentCoreTitlesRef.current
+              ) < 6;
           } else if (activeQueue.length > 0) {
             const wrapIdx = (curIdx + 1) % activeQueue.length;
             chosenTrack = activeQueue[wrapIdx] || activeQueue[0];
@@ -2408,8 +2514,11 @@ export default function App() {
         trackId: hydratedTrack.id,
         maxSec: resolvedPosSec,
         duration: durSec || 210,
+        started: resolvedPosSec > 3,
+        completed65: false,
         credited: false,
         penalized: false,
+        earlySkipPenalized: false,
         ready: true,
       };
 
@@ -2508,7 +2617,13 @@ export default function App() {
       }
 
       if (
-        (matchedIndex < 0 || activeQueue.length - 1 - matchedIndex <= 4) &&
+        (matchedIndex < 0 ||
+          countCohesiveUnplayedTracks(
+            hydratedTrack,
+            activeQueue.slice(Math.max(0, matchedIndex + 1)),
+            recentTrackIdsRef.current,
+            recentCoreTitlesRef.current
+          ) < 6) &&
         !queueIsCustomPlaylistRef.current
       ) {
         topUpQueueTailInBackground(hydratedTrack, queueContextIdRef.current);
@@ -3033,6 +3148,7 @@ export default function App() {
                     crossPlatformHitTracks={crossPlatformHitTracks}
                     personalizedTracks={personalizedTracks}
                     personalizedSubtitle={personalizedSubtitle}
+                    personalizedShelves={personalizedShelves}
                     isPersonalizedLoading={isPersonalizedLoading}
                     selectedEra={selectedEra}
                     onSelectEra={setSelectedEra}

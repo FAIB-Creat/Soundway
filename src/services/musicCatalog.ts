@@ -28,6 +28,18 @@ import {
   splitCleanArtists,
   type UserTasteProfile,
 } from './preferences';
+import {
+  classifyTrackMusicalProfile,
+  extractCoreTitle,
+  normalizeArtistKey,
+} from './smartQueueService';
+import {
+  getDominantTasteSummary,
+  getTopTasteArtists,
+  isHomePersonalizationEligible,
+  scoreCandidateTaste,
+  type TasteProfileState,
+} from './tasteProfileService';
 import { isValidStudioMatch, resolveAudioStreamMultiSource } from './audioResolver';
 
 export type HomeEraId =
@@ -2400,6 +2412,7 @@ const PRESERVED_USER_STORAGE_KEYS = new Set([
   'soundway_search_history_v1',
   'soundway_liked_v1',
   'soundway_user_taste_profile_v1',
+  'soundway_taste_profile_v1',
   'soundway_repeat_mode_v1',
   'soundway_lyrics_size_v1',
   'soundway_lyrics_tr_enabled',
@@ -2431,6 +2444,7 @@ export function purgeStaleSearchCatalogCaches(): boolean {
         (key.startsWith('soundway_') &&
           !PRESERVED_USER_STORAGE_KEYS.has(key) &&
           !key.startsWith('soundway_user_taste') &&
+          !key.startsWith('soundway_taste_profile') &&
           !key.startsWith('soundway_lyrics_'))
       ) {
         keysToRemove.push(key);
@@ -2476,6 +2490,7 @@ export function syncBrowserViralCacheVersion(dataVersion?: string): boolean {
         (key.startsWith('soundclub_') ||
           (key.startsWith('soundway_') &&
             !PRESERVED_USER_STORAGE_KEYS.has(key) &&
+            !key.startsWith('soundway_taste_profile') &&
             !key.startsWith('soundway_lyrics_')))
       ) {
         keysToDelete.push(key);
@@ -2652,6 +2667,245 @@ export async function fetchPersonalizedRecommendations(
     (t) => !excludeIds.has(t.id)
   );
   return deduped.slice(0, 10);
+}
+
+export interface PersonalizedArtistShelf {
+  artistKey: string;
+  artistName: string;
+  title: string;
+  subtitle: string;
+  tracks: Track[];
+}
+
+export interface PersonalizedHomeShelves {
+  enabled: boolean;
+  topShelfTitle: string;
+  topShelfSubtitle: string;
+  topShelfTracks: Track[];
+  artistShelves: PersonalizedArtistShelf[];
+  vibeShelfTitle: string;
+  vibeShelfSubtitle: string;
+  vibeShelfTracks: Track[];
+}
+
+const HOME_SHELF_ITUNES_CACHE_TTL_MS = 10 * 60 * 1000;
+const homeShelfItunesCache = new Map<string, { tracks: Track[]; expiresAt: number }>();
+
+async function fetchHomeShelfItunesMetadata(query: string, limit = 10): Promise<Track[]> {
+  const key = `${query.trim().toLowerCase()}::${limit}`;
+  const cached = homeShelfItunesCache.get(key);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.tracks;
+  }
+  const raw = await searchItunesMetadata(query, limit, 'ID');
+  const cleaned = raw.filter(
+    (t) =>
+      isCleanQualityTrack(t) &&
+      !NON_STUDIO_VARIANT_RE.test(t.title) &&
+      !MASHUP_OR_MEDLEY_TITLE_RE.test(t.title)
+  );
+  if (cleaned.length > 0) {
+    homeShelfItunesCache.set(key, {
+      tracks: cleaned,
+      expiresAt: Date.now() + HOME_SHELF_ITUNES_CACHE_TTL_MS,
+    });
+  }
+  return cleaned;
+}
+
+function getAllCuratedCatalogPool(): Track[] {
+  return deduplicateTracks([
+    ...(STARTER_TRACKS_BY_MOOD['Viral TikTok'] || []),
+    ...(STARTER_TRACKS_BY_MOOD['Senang'] || []),
+    ...(STARTER_TRACKS_BY_MOOD['Bersantai'] || []),
+    ...(STARTER_TRACKS_BY_MOOD['Jedag-Jedug'] || []),
+  ]);
+}
+
+function mergeDistinctShelfTracks(primary: Track[], extra: Track[], limit = 10): Track[] {
+  const combined = deduplicateTracksByTitle([...primary, ...extra]);
+  const seenCores = new Set<string>();
+  const out: Track[] = [];
+  for (const t of combined) {
+    if (!t || !t.id || !t.title) continue;
+    const core = extractCoreTitle(t.title);
+    if (core && seenCores.has(core)) continue;
+    if (core) seenCores.add(core);
+    out.push(t);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+export function buildPersonalizedHomeShelves(
+  tasteProfile: TasteProfileState,
+  likedTracks: Track[] = [],
+  extraCatalogPool: Track[] = []
+): PersonalizedHomeShelves {
+  const enabled = isHomePersonalizationEligible(tasteProfile, likedTracks);
+  if (!enabled) {
+    return {
+      enabled: false,
+      topShelfTitle: 'Untuk Kamu • Sering Diputar',
+      topShelfSubtitle: '',
+      topShelfTracks: [],
+      artistShelves: [],
+      vibeShelfTitle: '',
+      vibeShelfSubtitle: '',
+      vibeShelfTracks: [],
+    };
+  }
+
+  const dominant = getDominantTasteSummary(tasteProfile, likedTracks);
+  const topArtists = getTopTasteArtists(tasteProfile, 2, likedTracks);
+  const curatedPool = getAllCuratedCatalogPool();
+  const historyTracks = Object.values(tasteProfile.songs).map((s) => s.track);
+  const combinedPool = deduplicateTracks([
+    ...likedTracks,
+    ...historyTracks,
+    ...extraCatalogPool,
+    ...curatedPool,
+  ]).filter((t) => t.source === 'local' || isCleanQualityTrack(t));
+
+  const likedIdSet = new Set(likedTracks.map((t) => t.id));
+  const songMetrics = Object.values(tasteProfile.songs);
+
+  const scoredFrequentAndLiked = new Map<string, { track: Track; score: number }>();
+  for (const metric of songMetrics) {
+    const t = metric.track;
+    if (!t || !t.id) continue;
+    if (metric.earlySkipCount > 0 && metric.completedCount === 0 && !metric.isLiked && !likedIdSet.has(t.id)) {
+      continue;
+    }
+    const baseScore =
+      metric.completedCount * 14 +
+      metric.playCount * 7 +
+      (metric.isLiked || likedIdSet.has(t.id) ? 18 : 0) -
+      metric.earlySkipCount * 6 +
+      scoreCandidateTaste(t, tasteProfile).total * 0.25;
+    scoredFrequentAndLiked.set(t.id, { track: t, score: baseScore });
+  }
+
+  for (const liked of likedTracks) {
+    const existing = scoredFrequentAndLiked.get(liked.id);
+    if (!existing) {
+      scoredFrequentAndLiked.set(liked.id, {
+        track: liked,
+        score: 18 + scoreCandidateTaste(liked, tasteProfile).total * 0.25,
+      });
+    } else {
+      existing.score += 10;
+    }
+  }
+
+  const rankedUserPicks = Array.from(scoredFrequentAndLiked.values())
+    .sort((a, b) => b.score - a.score)
+    .map((entry) => entry.track);
+
+  const cohesiveGenreRecs = combinedPool
+    .filter((cand) => {
+      const prof = classifyTrackMusicalProfile(cand);
+      return prof.subGenre === dominant.subGenre || prof.languageRegion === dominant.languageRegion;
+    })
+    .map((cand) => {
+      const prof = classifyTrackMusicalProfile(cand);
+      const genreBonus = prof.subGenre === dominant.subGenre ? 40 : 18;
+      return {
+        track: cand,
+        score: genreBonus + scoreCandidateTaste(cand, tasteProfile).total,
+      };
+    })
+    .sort((a, b) => b.score - a.score)
+    .map((entry) => entry.track);
+
+  const interleavedTop: Track[] = [];
+  const maxMix = Math.max(rankedUserPicks.length, cohesiveGenreRecs.length);
+  for (let i = 0; i < maxMix && interleavedTop.length < 18; i++) {
+    if (i < rankedUserPicks.length) interleavedTop.push(rankedUserPicks[i]);
+    if (i < rankedUserPicks.length && i + 1 < rankedUserPicks.length && i % 2 === 0) {
+      interleavedTop.push(rankedUserPicks[i + 1]);
+    }
+    if (i < cohesiveGenreRecs.length) interleavedTop.push(cohesiveGenreRecs[i]);
+  }
+  const topShelfTracks = mergeDistinctShelfTracks(rankedUserPicks.slice(0, 4), interleavedTop, 10);
+
+  const artistShelves: PersonalizedArtistShelf[] = topArtists
+    .map((artistEntry) => {
+      const artistLower = artistEntry.artistKey;
+      const matched = combinedPool
+        .filter((cand) => {
+          const candKey = normalizeArtistKey(cand.artist);
+          return (
+            candKey === artistLower ||
+            candKey.includes(artistLower) ||
+            artistLower.includes(candKey)
+          );
+        })
+        .sort(
+          (a, b) =>
+            scoreCandidateTaste(b, tasteProfile).total - scoreCandidateTaste(a, tasteProfile).total
+        );
+      return {
+        artistKey: artistEntry.artistKey,
+        artistName: artistEntry.artistName,
+        title: `Karena Kamu Suka ${artistEntry.artistName}`,
+        subtitle: `Lagu pilihan & karya populer dari ${artistEntry.artistName}`,
+        tracks: mergeDistinctShelfTracks(matched, [], 10),
+      };
+    })
+    .filter((shelf) => shelf.artistName.trim().length > 0);
+
+  const vibeCandidates = combinedPool
+    .filter((cand) => {
+      const prof = classifyTrackMusicalProfile(cand);
+      return prof.subGenre === dominant.subGenre || prof.languageRegion === dominant.languageRegion;
+    })
+    .sort((a, b) => {
+      const aExact = classifyTrackMusicalProfile(a).subGenre === dominant.subGenre ? 30 : 0;
+      const bExact = classifyTrackMusicalProfile(b).subGenre === dominant.subGenre ? 30 : 0;
+      return (
+        bExact +
+        scoreCandidateTaste(b, tasteProfile).total -
+        (aExact + scoreCandidateTaste(a, tasteProfile).total)
+      );
+    });
+
+  return {
+    enabled: true,
+    topShelfTitle: 'Untuk Kamu • Sering Diputar',
+    topShelfSubtitle: `Dipadukan dari lagu favoritmu & genre ${dominant.label}`,
+    topShelfTracks,
+    artistShelves,
+    vibeShelfTitle: `Vibe ${dominant.label}`,
+    vibeShelfSubtitle: 'Kurasi seirama yang paling cocok dengan kebiasaan dengar kamu',
+    vibeShelfTracks: mergeDistinctShelfTracks(vibeCandidates, [], 10),
+  };
+}
+
+export async function enrichPersonalizedHomeShelves(
+  tasteProfile: TasteProfileState,
+  likedTracks: Track[] = []
+): Promise<PersonalizedHomeShelves> {
+  const base = buildPersonalizedHomeShelves(tasteProfile, likedTracks);
+  if (!base.enabled) return base;
+
+  const dominant = getDominantTasteSummary(tasteProfile, likedTracks);
+  const topArtists = getTopTasteArtists(tasteProfile, 2, likedTracks);
+
+  const artistQueries = topArtists.map((a) => fetchHomeShelfItunesMetadata(a.artistName, 8));
+  const vibeQueries = dominant.keywords
+    .slice(0, 2)
+    .map((kw) => fetchHomeShelfItunesMetadata(kw, 8));
+
+  const settled = await Promise.allSettled([...artistQueries, ...vibeQueries]);
+  const extraPool: Track[] = [];
+  for (const res of settled) {
+    if (res.status === 'fulfilled' && Array.isArray(res.value)) {
+      extraPool.push(...res.value);
+    }
+  }
+
+  return buildPersonalizedHomeShelves(tasteProfile, likedTracks, extraPool);
 }
 
 /**

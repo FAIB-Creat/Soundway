@@ -1,7 +1,11 @@
 import { memo, type CSSProperties } from 'react';
 import { SlidersHorizontal, User, Play, Pause, Headphones, Loader2 } from 'lucide-react';
 import { MOOD_CATEGORIES, STARTER_TRACKS_BY_MOOD } from '../data/starterTracks';
-import { HOME_ERA_OPTIONS, type HomeEraId } from '../services/musicCatalog';
+import {
+  HOME_ERA_OPTIONS,
+  type HomeEraId,
+  type PersonalizedHomeShelves,
+} from '../services/musicCatalog';
 import type {
   AudioDeviceStatus,
   MoodCategory,
@@ -19,6 +23,7 @@ interface HomeViewProps {
   crossPlatformHitTracks: Track[];
   personalizedTracks: Track[];
   personalizedSubtitle: string;
+  personalizedShelves?: PersonalizedHomeShelves;
   isPersonalizedLoading?: boolean;
   selectedEra: HomeEraId;
   onSelectEra: (era: HomeEraId) => void;
@@ -44,6 +49,7 @@ export const HomeView = memo(function HomeView({
   crossPlatformHitTracks,
   personalizedTracks,
   personalizedSubtitle,
+  personalizedShelves,
   isPersonalizedLoading = false,
   selectedEra,
   onSelectEra,
@@ -129,6 +135,244 @@ export const HomeView = memo(function HomeView({
           );
         })}
       </div>
+
+      {/* Personalized Beranda Shelves (rendered at top once user has listening history or likes) */}
+      {personalizedShelves?.enabled && personalizedShelves.topShelfTracks.length > 0 && (
+        <section className="space-y-3" aria-label={personalizedShelves.topShelfTitle}>
+          <div className="min-w-0">
+            <h2 className="text-base sm:text-lg font-bold text-[#F4F4F5] tracking-tight truncate">
+              {personalizedShelves.topShelfTitle}
+            </h2>
+            <p className="text-xs text-[#71717A] truncate mt-0.5">
+              {personalizedShelves.topShelfSubtitle}
+            </p>
+          </div>
+
+          <div className="flex items-stretch gap-2.5 overflow-x-auto no-scrollbar pb-1 snap-x">
+            {personalizedShelves.topShelfTracks.slice(0, 10).map((track, idx) => {
+              const isCurrent = currentTrack?.id === track.id;
+              return (
+                <div
+                  key={`top_shelf_${track.id}`}
+                  style={{ '--stagger-delay': `${Math.min(idx, 10) * 30}ms` } as CSSProperties}
+                  className={`snap-start w-[244px] sm:w-[264px] shrink-0 rounded-xl p-2 flex items-center gap-2.5 animate-stagger-in perf-dial-card active:scale-[0.97] transition-all duration-150 ${
+                    isCurrent
+                      ? 'bg-white/[0.10]'
+                      : 'bg-white/[0.04] hover:bg-white/[0.07]'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleCardMainTap(track, personalizedShelves.topShelfTracks)}
+                    className="flex items-center gap-2.5 flex-1 min-w-0 text-left min-h-[44px]"
+                    aria-label={
+                      isCurrent
+                        ? `Buka pemutar penuh ${track.title}`
+                        : `Putar ${track.title}`
+                    }
+                  >
+                    <TrackArtwork
+                      src={track.artworkUrl}
+                      alt={track.title}
+                      className="w-12 h-12 rounded-lg shrink-0"
+                      iconSize={18}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[13px] font-medium text-[#E4E4E7] truncate leading-snug">
+                        {track.title}
+                      </p>
+                      <p className="text-xs text-[#71717A] truncate mt-0.5 tabular-nums">
+                        {track.artist} · {formatDuration(track.duration)}
+                      </p>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleRightPlayButtonTap(track, personalizedShelves.topShelfTracks)}
+                    aria-label={
+                      isCurrent && isPlaying ? `Jeda ${track.title}` : `Putar ${track.title}`
+                    }
+                    className="min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center shrink-0 text-[#E4E4E7] hover:text-white hover:bg-white/[0.08] active:scale-95 transition-all"
+                  >
+                    {isCurrent && isLoading ? (
+                      <span className="flex items-center justify-center gap-0.5" aria-hidden="true">
+                        <span className="w-1 h-1 rounded-full bg-[#F4F4F5] micro-wave-dot" style={{ animationDelay: '0ms' }} />
+                        <span className="w-1 h-1 rounded-full bg-[#F4F4F5] micro-wave-dot" style={{ animationDelay: '150ms' }} />
+                        <span className="w-1 h-1 rounded-full bg-[#F4F4F5] micro-wave-dot" style={{ animationDelay: '300ms' }} />
+                      </span>
+                    ) : isCurrent && isPlaying ? (
+                      <Pause size={15} />
+                    ) : (
+                      <Play size={15} className="ml-0.5" />
+                    )}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {personalizedShelves?.enabled &&
+        personalizedShelves.artistShelves.map(
+          (shelf) =>
+            shelf.tracks.length > 0 && (
+              <section
+                key={`artist_shelf_${shelf.artistKey}`}
+                className="space-y-3"
+                aria-label={shelf.title}
+              >
+                <div className="min-w-0">
+                  <h2 className="text-base sm:text-lg font-bold text-[#F4F4F5] tracking-tight truncate">
+                    {shelf.title}
+                  </h2>
+                  <p className="text-xs text-[#71717A] truncate mt-0.5">{shelf.subtitle}</p>
+                </div>
+
+                <div className="flex items-stretch gap-2.5 overflow-x-auto no-scrollbar pb-1 snap-x">
+                  {shelf.tracks.slice(0, 10).map((track, idx) => {
+                    const isCurrent = currentTrack?.id === track.id;
+                    return (
+                      <div
+                        key={`artist_shelf_${shelf.artistKey}_${track.id}`}
+                        style={{ '--stagger-delay': `${Math.min(idx, 10) * 30}ms` } as CSSProperties}
+                        className={`snap-start w-[244px] sm:w-[264px] shrink-0 rounded-xl p-2 flex items-center gap-2.5 animate-stagger-in perf-dial-card active:scale-[0.97] transition-all duration-150 ${
+                          isCurrent
+                            ? 'bg-white/[0.10]'
+                            : 'bg-white/[0.04] hover:bg-white/[0.07]'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => handleCardMainTap(track, shelf.tracks)}
+                          className="flex items-center gap-2.5 flex-1 min-w-0 text-left min-h-[44px]"
+                          aria-label={
+                            isCurrent
+                              ? `Buka pemutar penuh ${track.title}`
+                              : `Putar ${track.title}`
+                          }
+                        >
+                          <TrackArtwork
+                            src={track.artworkUrl}
+                            alt={track.title}
+                            className="w-12 h-12 rounded-lg shrink-0"
+                            iconSize={18}
+                          />
+                          <div className="min-w-0 flex-1">
+                            <p className="text-[13px] font-medium text-[#E4E4E7] truncate leading-snug">
+                              {track.title}
+                            </p>
+                            <p className="text-xs text-[#71717A] truncate mt-0.5 tabular-nums">
+                              {track.artist} · {formatDuration(track.duration)}
+                            </p>
+                          </div>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => handleRightPlayButtonTap(track, shelf.tracks)}
+                          aria-label={
+                            isCurrent && isPlaying ? `Jeda ${track.title}` : `Putar ${track.title}`
+                          }
+                          className="min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center shrink-0 text-[#E4E4E7] hover:text-white hover:bg-white/[0.08] active:scale-95 transition-all"
+                        >
+                          {isCurrent && isLoading ? (
+                            <span className="flex items-center justify-center gap-0.5" aria-hidden="true">
+                              <span className="w-1 h-1 rounded-full bg-[#F4F4F5] micro-wave-dot" style={{ animationDelay: '0ms' }} />
+                              <span className="w-1 h-1 rounded-full bg-[#F4F4F5] micro-wave-dot" style={{ animationDelay: '150ms' }} />
+                              <span className="w-1 h-1 rounded-full bg-[#F4F4F5] micro-wave-dot" style={{ animationDelay: '300ms' }} />
+                            </span>
+                          ) : isCurrent && isPlaying ? (
+                            <Pause size={15} />
+                          ) : (
+                            <Play size={15} className="ml-0.5" />
+                          )}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )
+        )}
+
+      {personalizedShelves?.enabled && personalizedShelves.vibeShelfTracks.length > 0 && (
+        <section className="space-y-3" aria-label={personalizedShelves.vibeShelfTitle}>
+          <div className="min-w-0">
+            <h2 className="text-base sm:text-lg font-bold text-[#F4F4F5] tracking-tight truncate">
+              {personalizedShelves.vibeShelfTitle}
+            </h2>
+            <p className="text-xs text-[#71717A] truncate mt-0.5">
+              {personalizedShelves.vibeShelfSubtitle}
+            </p>
+          </div>
+
+          <div className="flex items-stretch gap-2.5 overflow-x-auto no-scrollbar pb-1 snap-x">
+            {personalizedShelves.vibeShelfTracks.slice(0, 10).map((track, idx) => {
+              const isCurrent = currentTrack?.id === track.id;
+              return (
+                <div
+                  key={`vibe_shelf_${track.id}`}
+                  style={{ '--stagger-delay': `${Math.min(idx, 10) * 30}ms` } as CSSProperties}
+                  className={`snap-start w-[244px] sm:w-[264px] shrink-0 rounded-xl p-2 flex items-center gap-2.5 animate-stagger-in perf-dial-card active:scale-[0.97] transition-all duration-150 ${
+                    isCurrent
+                      ? 'bg-white/[0.10]'
+                      : 'bg-white/[0.04] hover:bg-white/[0.07]'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleCardMainTap(track, personalizedShelves.vibeShelfTracks)}
+                    className="flex items-center gap-2.5 flex-1 min-w-0 text-left min-h-[44px]"
+                    aria-label={
+                      isCurrent
+                        ? `Buka pemutar penuh ${track.title}`
+                        : `Putar ${track.title}`
+                    }
+                  >
+                    <TrackArtwork
+                      src={track.artworkUrl}
+                      alt={track.title}
+                      className="w-12 h-12 rounded-lg shrink-0"
+                      iconSize={18}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[13px] font-medium text-[#E4E4E7] truncate leading-snug">
+                        {track.title}
+                      </p>
+                      <p className="text-xs text-[#71717A] truncate mt-0.5 tabular-nums">
+                        {track.artist} · {formatDuration(track.duration)}
+                      </p>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleRightPlayButtonTap(track, personalizedShelves.vibeShelfTracks)}
+                    aria-label={
+                      isCurrent && isPlaying ? `Jeda ${track.title}` : `Putar ${track.title}`
+                    }
+                    className="min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center shrink-0 text-[#E4E4E7] hover:text-white hover:bg-white/[0.08] active:scale-95 transition-all"
+                  >
+                    {isCurrent && isLoading ? (
+                      <span className="flex items-center justify-center gap-0.5" aria-hidden="true">
+                        <span className="w-1 h-1 rounded-full bg-[#F4F4F5] micro-wave-dot" style={{ animationDelay: '0ms' }} />
+                        <span className="w-1 h-1 rounded-full bg-[#F4F4F5] micro-wave-dot" style={{ animationDelay: '150ms' }} />
+                        <span className="w-1 h-1 rounded-full bg-[#F4F4F5] micro-wave-dot" style={{ animationDelay: '300ms' }} />
+                      </span>
+                    ) : isCurrent && isPlaying ? (
+                      <Pause size={15} />
+                    ) : (
+                      <Play size={15} className="ml-0.5" />
+                    )}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* Main Content: Mobile 3x3 Speed Dial Grid, Desktop balanced 2-column layout */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">

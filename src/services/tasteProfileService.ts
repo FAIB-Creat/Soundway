@@ -1,0 +1,632 @@
+import type { Track } from '../types/music';
+import {
+  classifyTrackMusicalProfile,
+  extractCoreTitle,
+  normalizeArtistKey,
+  normalizeTrackIdentityKey,
+  type SmartLanguageRegion,
+  type SmartMoodTempo,
+  type SmartQueueSubGenre,
+} from './smartQueueService';
+
+export const TASTE_PROFILE_STORAGE_KEY = 'soundway_taste_profile_v1';
+
+export type TasteLanguageRegion = SmartQueueSubGenre;
+
+export interface SongTasteMetric {
+  track: Track;
+  playCount: number;
+  completedCount: number;
+  earlySkipCount: number;
+  isLiked: boolean;
+  lastPlayedAt: number;
+}
+
+export interface TasteProfileState {
+  version: 1;
+  totalPlays: number;
+  songs: Record<string, SongTasteMetric>;
+  artist: Record<string, number>;
+  artistDisplayNames: Record<string, string>;
+  languageRegion: Record<TasteLanguageRegion, number>;
+  subGenre: Record<SmartQueueSubGenre, number>;
+  moodTempo: Record<SmartMoodTempo, number>;
+  updatedAt: number;
+}
+
+export interface CandidateTasteBreakdown {
+  total: number;
+  artistAffinity: number;
+  subGenreAffinity: number;
+  moodAffinity: number;
+  earlySkipPenalty: number;
+}
+
+const SUBGENRE_LABELS: Record<SmartQueueSubGenre, string> = {
+  jawa_daerah: 'Jawa & Koplo',
+  indo_pop_ballad: 'Pop Indo Galau',
+  indo_upbeat: 'Pop Indo Upbeat',
+  western_ballad: 'Barat Slow & R&B',
+  western_upbeat: 'Barat Pop Hits',
+  asian_pop: 'Asian Pop & K-Pop',
+};
+
+const SUBGENRE_GENRE_KEYWORDS: Record<SmartQueueSubGenre, string[]> = {
+  jawa_daerah: ['Denny Caknan', 'Guyon Waton', 'Happy Asmara', 'Ndarboy Genk'],
+  indo_pop_ballad: ['Bernadya', 'Mahalini', 'Tulus', 'Juicy Luicy'],
+  indo_upbeat: ['Rizky Febian', 'Sheila On 7', 'Hivi', 'Ran'],
+  western_ballad: ['Adele', 'Lewis Capaldi', 'LANY', 'Keshi'],
+  western_upbeat: ['Bruno Mars', 'Sabrina Carpenter', 'Dua Lipa', 'Coldplay'],
+  asian_pop: ['NewJeans', 'BLACKPINK', 'BTS', 'Fujii Kaze'],
+};
+
+let memoryFallbackProfile: TasteProfileState | null = null;
+
+function createEmptyLanguageRegionMap(): Record<TasteLanguageRegion, number> {
+  return {
+    jawa_daerah: 0,
+    indo_pop_ballad: 0,
+    indo_upbeat: 0,
+    western_ballad: 0,
+    western_upbeat: 0,
+    asian_pop: 0,
+  };
+}
+
+function createEmptyMoodTempoMap(): Record<SmartMoodTempo, number> {
+  return {
+    slow: 0,
+    mid: 0,
+    upbeat: 0,
+  };
+}
+
+export function createEmptyTasteProfile(): TasteProfileState {
+  return {
+    version: 1,
+    totalPlays: 0,
+    songs: {},
+    artist: {},
+    artistDisplayNames: {},
+    languageRegion: createEmptyLanguageRegionMap(),
+    subGenre: createEmptyLanguageRegionMap(),
+    moodTempo: createEmptyMoodTempoMap(),
+    updatedAt: Date.now(),
+  };
+}
+
+function isLocalStorageAvailable(): boolean {
+  try {
+    return typeof localStorage !== 'undefined' && typeof localStorage.getItem === 'function';
+  } catch {
+    return false;
+  }
+}
+
+function cloneTrackCompact(track: Track): Track {
+  return {
+    id: track.id,
+    title: track.title,
+    artist: track.artist,
+    ...(track.album ? { album: track.album } : {}),
+    artworkUrl: track.artworkUrl || '',
+    streamUrl: track.streamUrl || '',
+    duration: Number.isFinite(track.duration) ? track.duration : 180,
+    ...(track.officialDuration ? { officialDuration: track.officialDuration } : {}),
+    ...(track.mood ? { mood: track.mood } : {}),
+    ...(track.genre ? { genre: track.genre } : {}),
+    source: track.source || 'itunes',
+    ...(track.pipedVideoId ? { pipedVideoId: track.pipedVideoId } : {}),
+    ...(track.searchQuery ? { searchQuery: track.searchQuery } : {}),
+    ...(track.releaseDate ? { releaseDate: track.releaseDate } : {}),
+    ...(track.fallbackColor ? { fallbackColor: track.fallbackColor } : {}),
+  };
+}
+
+function pruneSongsMap(songs: Record<string, SongTasteMetric>): Record<string, SongTasteMetric> {
+  const entries = Object.entries(songs);
+  if (entries.length <= 160) return songs;
+  entries.sort(([, a], [, b]) => {
+    const scoreA =
+      (a.isLiked ? 1000 : 0) + a.completedCount * 10 + a.playCount * 2 + a.lastPlayedAt / 1e12;
+    const scoreB =
+      (b.isLiked ? 1000 : 0) + b.completedCount * 10 + b.playCount * 2 + b.lastPlayedAt / 1e12;
+    return scoreB - scoreA;
+  });
+  return Object.fromEntries(entries.slice(0, 140));
+}
+
+function hydrateProfile(raw: unknown): TasteProfileState {
+  const base = createEmptyTasteProfile();
+  if (!raw || typeof raw !== 'object') return base;
+  const obj = raw as Partial<TasteProfileState>;
+  const songs: Record<string, SongTasteMetric> = {};
+  if (obj.songs && typeof obj.songs === 'object') {
+    for (const [k, v] of Object.entries(obj.songs)) {
+      if (!v || typeof v !== 'object' || !v.track || !v.track.id || !v.track.title) continue;
+      songs[k] = {
+        track: cloneTrackCompact(v.track),
+        playCount: Number.isFinite(v.playCount) ? Math.max(0, v.playCount) : 0,
+        completedCount: Number.isFinite(v.completedCount) ? Math.max(0, v.completedCount) : 0,
+        earlySkipCount: Number.isFinite(v.earlySkipCount) ? Math.max(0, v.earlySkipCount) : 0,
+        isLiked: Boolean(v.isLiked),
+        lastPlayedAt: Number.isFinite(v.lastPlayedAt) ? v.lastPlayedAt : 0,
+      };
+    }
+  }
+
+  return {
+    version: 1,
+    totalPlays: Number.isFinite(obj.totalPlays) ? Math.max(0, Number(obj.totalPlays)) : 0,
+    songs: pruneSongsMap(songs),
+    artist: obj.artist && typeof obj.artist === 'object' ? { ...obj.artist } : {},
+    artistDisplayNames:
+      obj.artistDisplayNames && typeof obj.artistDisplayNames === 'object'
+        ? { ...obj.artistDisplayNames }
+        : {},
+    languageRegion: {
+      ...createEmptyLanguageRegionMap(),
+      ...(obj.languageRegion && typeof obj.languageRegion === 'object' ? obj.languageRegion : {}),
+    },
+    subGenre: {
+      ...createEmptyLanguageRegionMap(),
+      ...(obj.subGenre && typeof obj.subGenre === 'object' ? obj.subGenre : {}),
+    },
+    moodTempo: {
+      ...createEmptyMoodTempoMap(),
+      ...(obj.moodTempo && typeof obj.moodTempo === 'object' ? obj.moodTempo : {}),
+    },
+    updatedAt: Number.isFinite(obj.updatedAt) ? Number(obj.updatedAt) : Date.now(),
+  };
+}
+
+export function readTasteProfile(): TasteProfileState {
+  if (isLocalStorageAvailable()) {
+    try {
+      const raw = localStorage.getItem(TASTE_PROFILE_STORAGE_KEY);
+      if (raw) {
+        const parsed = hydrateProfile(JSON.parse(raw));
+        memoryFallbackProfile = parsed;
+        return parsed;
+      }
+    } catch {
+      // fall through to memory fallback
+    }
+  }
+  if (!memoryFallbackProfile) {
+    memoryFallbackProfile = createEmptyTasteProfile();
+  }
+  return memoryFallbackProfile;
+}
+
+export function writeTasteProfile(profile: TasteProfileState): TasteProfileState {
+  const next: TasteProfileState = {
+    ...profile,
+    songs: pruneSongsMap(profile.songs),
+    updatedAt: Date.now(),
+  };
+  memoryFallbackProfile = next;
+  if (isLocalStorageAvailable()) {
+    try {
+      localStorage.setItem(TASTE_PROFILE_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+  return next;
+}
+
+export function clearTasteProfile(): TasteProfileState {
+  const empty = createEmptyTasteProfile();
+  memoryFallbackProfile = empty;
+  if (isLocalStorageAvailable()) {
+    try {
+      localStorage.removeItem(TASTE_PROFILE_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+  }
+  return empty;
+}
+
+function resolveSongKey(track: Track, songs: Record<string, SongTasteMetric>): string {
+  if (songs[track.id]) return track.id;
+  const targetIdentity = normalizeTrackIdentityKey(track.title, track.artist);
+  if (targetIdentity && targetIdentity !== '::') {
+    for (const [k, m] of Object.entries(songs)) {
+      if (normalizeTrackIdentityKey(m.track.title, m.track.artist) === targetIdentity) {
+        return k;
+      }
+    }
+  }
+  return track.id;
+}
+
+function getOrCreateSongMetric(
+  profile: TasteProfileState,
+  track: Track
+): { key: string; metric: SongTasteMetric } {
+  const key = resolveSongKey(track, profile.songs);
+  const existing = profile.songs[key];
+  if (existing) {
+    return {
+      key,
+      metric: {
+        ...existing,
+        track: cloneTrackCompact({ ...existing.track, ...track, artworkUrl: track.artworkUrl || existing.track.artworkUrl }),
+      },
+    };
+  }
+  return {
+    key,
+    metric: {
+      track: cloneTrackCompact(track),
+      playCount: 0,
+      completedCount: 0,
+      earlySkipCount: 0,
+      isLiked: false,
+      lastPlayedAt: Date.now(),
+    },
+  };
+}
+
+function roundWeight(val: number): number {
+  return Math.round(val * 100) / 100;
+}
+
+function extractPrimaryArtistDisplay(artist: string): string {
+  return (artist || '')
+    .split(/\s*(?:,|&|\/|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|\bx\b)\s*/i)[0]
+    .trim();
+}
+
+function applyAffinityDelta(
+  profile: TasteProfileState,
+  track: Track,
+  weights: {
+    artist?: number;
+    languageRegion?: number;
+    subGenre?: number;
+    moodTempo?: number;
+  }
+): TasteProfileState {
+  const classified = classifyTrackMusicalProfile(track);
+  const artistKey = classified.artistKey || normalizeArtistKey(track.artist);
+  const primaryDisplay = extractPrimaryArtistDisplay(track.artist) || track.artist.trim();
+
+  const nextArtist = { ...profile.artist };
+  const nextArtistNames = { ...profile.artistDisplayNames };
+  if (artistKey && weights.artist) {
+    nextArtist[artistKey] = roundWeight((nextArtist[artistKey] || 0) + weights.artist);
+    if (primaryDisplay && !nextArtistNames[artistKey]) {
+      nextArtistNames[artistKey] = primaryDisplay;
+    }
+  }
+
+  const nextLanguageRegion = { ...profile.languageRegion };
+  if (weights.languageRegion) {
+    nextLanguageRegion[classified.subGenre] = roundWeight(
+      (nextLanguageRegion[classified.subGenre] || 0) + weights.languageRegion
+    );
+  }
+
+  const nextSubGenre = { ...profile.subGenre };
+  if (weights.subGenre) {
+    nextSubGenre[classified.subGenre] = roundWeight(
+      (nextSubGenre[classified.subGenre] || 0) + weights.subGenre
+    );
+  }
+
+  const nextMoodTempo = { ...profile.moodTempo };
+  if (weights.moodTempo) {
+    nextMoodTempo[classified.moodTempo] = roundWeight(
+      (nextMoodTempo[classified.moodTempo] || 0) + weights.moodTempo
+    );
+  }
+
+  return {
+    ...profile,
+    artist: nextArtist,
+    artistDisplayNames: nextArtistNames,
+    languageRegion: nextLanguageRegion,
+    subGenre: nextSubGenre,
+    moodTempo: nextMoodTempo,
+  };
+}
+
+export function recordTasteTrackStart(
+  track: Track,
+  currentProfile?: TasteProfileState
+): TasteProfileState {
+  if (!track || !track.id || !track.title) return currentProfile || readTasteProfile();
+  const base = currentProfile ? hydrateProfile(currentProfile) : readTasteProfile();
+  const { key, metric } = getOrCreateSongMetric(base, track);
+  const updatedMetric: SongTasteMetric = {
+    ...metric,
+    playCount: metric.playCount + 1,
+    lastPlayedAt: Date.now(),
+  };
+  const withSongs: TasteProfileState = {
+    ...base,
+    totalPlays: base.totalPlays + 1,
+    songs: {
+      ...base.songs,
+      [key]: updatedMetric,
+    },
+  };
+  const updated = applyAffinityDelta(withSongs, track, {
+    artist: 1.5,
+    languageRegion: 1.5,
+    subGenre: 1.5,
+    moodTempo: 1.5,
+  });
+  return writeTasteProfile(updated);
+}
+
+export function recordTasteTrackCompletion(
+  track: Track,
+  currentProfile?: TasteProfileState
+): TasteProfileState {
+  if (!track || !track.id || !track.title) return currentProfile || readTasteProfile();
+  const base = currentProfile ? hydrateProfile(currentProfile) : readTasteProfile();
+  const { key, metric } = getOrCreateSongMetric(base, track);
+  const updatedMetric: SongTasteMetric = {
+    ...metric,
+    completedCount: metric.completedCount + 1,
+    lastPlayedAt: Date.now(),
+  };
+  const withSongs: TasteProfileState = {
+    ...base,
+    songs: {
+      ...base.songs,
+      [key]: updatedMetric,
+    },
+  };
+  const updated = applyAffinityDelta(withSongs, track, {
+    artist: 3.5,
+    languageRegion: 3.5,
+    subGenre: 3.5,
+    moodTempo: 3.5,
+  });
+  return writeTasteProfile(updated);
+}
+
+export function recordTasteTrackLike(
+  track: Track,
+  isLiked: boolean,
+  currentProfile?: TasteProfileState
+): TasteProfileState {
+  if (!track || !track.id || !track.title) return currentProfile || readTasteProfile();
+  const base = currentProfile ? hydrateProfile(currentProfile) : readTasteProfile();
+  const { key, metric } = getOrCreateSongMetric(base, track);
+  const delta = isLiked ? 5.0 : -4.0;
+  const updatedMetric: SongTasteMetric = {
+    ...metric,
+    isLiked,
+    lastPlayedAt: Date.now(),
+  };
+  const withSongs: TasteProfileState = {
+    ...base,
+    songs: {
+      ...base.songs,
+      [key]: updatedMetric,
+    },
+  };
+  const updated = applyAffinityDelta(withSongs, track, {
+    artist: delta,
+    languageRegion: delta,
+    subGenre: delta,
+    moodTempo: delta,
+  });
+  return writeTasteProfile(updated);
+}
+
+export function recordTasteTrackEarlySkip(
+  track: Track,
+  currentProfile?: TasteProfileState
+): TasteProfileState {
+  if (!track || !track.id || !track.title) return currentProfile || readTasteProfile();
+  const base = currentProfile ? hydrateProfile(currentProfile) : readTasteProfile();
+  const { key, metric } = getOrCreateSongMetric(base, track);
+  const updatedMetric: SongTasteMetric = {
+    ...metric,
+    earlySkipCount: metric.earlySkipCount + 1,
+    lastPlayedAt: Date.now(),
+  };
+  const withSongs: TasteProfileState = {
+    ...base,
+    songs: {
+      ...base.songs,
+      [key]: updatedMetric,
+    },
+  };
+  const updated = applyAffinityDelta(withSongs, track, {
+    subGenre: -0.8,
+    moodTempo: -0.8,
+  });
+  return writeTasteProfile(updated);
+}
+
+export function findSongTasteMetric(
+  track: Track,
+  profile: TasteProfileState
+): SongTasteMetric | null {
+  if (profile.songs[track.id]) return profile.songs[track.id];
+  const targetIdentity = normalizeTrackIdentityKey(track.title, track.artist);
+  if (targetIdentity && targetIdentity !== '::') {
+    for (const metric of Object.values(profile.songs)) {
+      if (normalizeTrackIdentityKey(metric.track.title, metric.track.artist) === targetIdentity) {
+        return metric;
+      }
+    }
+  }
+  const core = extractCoreTitle(track.title);
+  const artistKey = normalizeArtistKey(track.artist);
+  if (core && artistKey) {
+    for (const metric of Object.values(profile.songs)) {
+      if (
+        extractCoreTitle(metric.track.title) === core &&
+        normalizeArtistKey(metric.track.artist) === artistKey
+      ) {
+        return metric;
+      }
+    }
+  }
+  return null;
+}
+
+export function scoreCandidateTaste(
+  track: Track,
+  profile?: TasteProfileState
+): CandidateTasteBreakdown {
+  const activeProfile = profile || readTasteProfile();
+  const prof = classifyTrackMusicalProfile(track);
+  const artistKey = prof.artistKey || normalizeArtistKey(track.artist);
+  const artistAffinity = artistKey ? activeProfile.artist[artistKey] || 0 : 0;
+  const subGenreAffinity =
+    (activeProfile.subGenre[prof.subGenre] || 0) +
+    (activeProfile.languageRegion[prof.subGenre] || 0) * 0.35;
+  const moodAffinity = activeProfile.moodTempo[prof.moodTempo] || 0;
+  const songMetric = findSongTasteMetric(track, activeProfile);
+  const earlySkipPenalty = songMetric ? songMetric.earlySkipCount * 2.5 : 0;
+
+  const rawTotal = artistAffinity + subGenreAffinity + moodAffinity - earlySkipPenalty;
+  const total = Math.max(-120, Math.min(180, roundWeight(rawTotal)));
+
+  return {
+    total,
+    artistAffinity: roundWeight(artistAffinity),
+    subGenreAffinity: roundWeight(subGenreAffinity),
+    moodAffinity: roundWeight(moodAffinity),
+    earlySkipPenalty: roundWeight(earlySkipPenalty),
+  };
+}
+
+export interface TopArtistEntry {
+  artistKey: string;
+  artistName: string;
+  score: number;
+}
+
+export function getTopTasteArtists(
+  profile?: TasteProfileState,
+  limit = 2,
+  likedTracks: Track[] = []
+): TopArtistEntry[] {
+  const active = profile || readTasteProfile();
+  const scores = new Map<string, number>();
+  const names = new Map<string, string>();
+
+  for (const [key, val] of Object.entries(active.artist)) {
+    if (val > 0) {
+      scores.set(key, val);
+      names.set(key, active.artistDisplayNames[key] || key);
+    }
+  }
+
+  for (const metric of Object.values(active.songs)) {
+    const key = normalizeArtistKey(metric.track.artist);
+    if (!key) continue;
+    const display =
+      active.artistDisplayNames[key] ||
+      extractPrimaryArtistDisplay(metric.track.artist) ||
+      metric.track.artist;
+    if (display && !names.has(key)) names.set(key, display);
+    if (!scores.has(key)) {
+      const derived =
+        metric.completedCount * 3.5 +
+        metric.playCount * 1.5 +
+        (metric.isLiked ? 5 : 0) -
+        metric.earlySkipCount * 1.0;
+      if (derived > 0) scores.set(key, derived);
+    }
+  }
+
+  for (const liked of likedTracks) {
+    const key = normalizeArtistKey(liked.artist);
+    if (!key) continue;
+    if (!names.has(key)) {
+      names.set(key, extractPrimaryArtistDisplay(liked.artist) || liked.artist);
+    }
+    if (!scores.has(key)) {
+      scores.set(key, 5);
+    }
+  }
+
+  return Array.from(scores.entries())
+    .filter(([, score]) => score > 0)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, limit)
+    .map(([artistKey, score]) => ({
+      artistKey,
+      artistName: names.get(artistKey) || artistKey,
+      score: roundWeight(score),
+    }));
+}
+
+export interface DominantGenreSummary {
+  subGenre: SmartQueueSubGenre;
+  languageRegion: SmartLanguageRegion;
+  moodTempo: SmartMoodTempo;
+  label: string;
+  keywords: string[];
+}
+
+export function subGenreToLanguageRegion(subGenre: SmartQueueSubGenre): SmartLanguageRegion {
+  if (subGenre === 'jawa_daerah') return 'jawa_daerah';
+  if (subGenre === 'indo_pop_ballad' || subGenre === 'indo_upbeat') return 'indo';
+  if (subGenre === 'asian_pop') return 'asian';
+  return 'western';
+}
+
+export function getSubGenreLabel(subGenre: SmartQueueSubGenre): string {
+  return SUBGENRE_LABELS[subGenre] || 'Musik Pilihan';
+}
+
+export function getDominantTasteSummary(
+  profile?: TasteProfileState,
+  likedTracks: Track[] = []
+): DominantGenreSummary {
+  const active = profile || readTasteProfile();
+  const subGenreScores: Record<SmartQueueSubGenre, number> = {
+    ...createEmptyLanguageRegionMap(),
+  };
+
+  for (const key of Object.keys(subGenreScores) as SmartQueueSubGenre[]) {
+    subGenreScores[key] =
+      (active.subGenre[key] || 0) + (active.languageRegion[key] || 0) * 0.5;
+  }
+
+  for (const liked of likedTracks) {
+    const prof = classifyTrackMusicalProfile(liked);
+    subGenreScores[prof.subGenre] = (subGenreScores[prof.subGenre] || 0) + 2;
+  }
+
+  const bestSubGenre = (Object.entries(subGenreScores) as Array<[SmartQueueSubGenre, number]>)
+    .sort((a, b) => b[1] - a[1])[0]?.[0] || 'indo_pop_ballad';
+
+  const bestMood = (Object.entries(active.moodTempo) as Array<[SmartMoodTempo, number]>)
+    .sort((a, b) => b[1] - a[1])[0]?.[0] || 'mid';
+
+  return {
+    subGenre: bestSubGenre,
+    languageRegion: subGenreToLanguageRegion(bestSubGenre),
+    moodTempo: bestMood,
+    label: getSubGenreLabel(bestSubGenre),
+    keywords: SUBGENRE_GENRE_KEYWORDS[bestSubGenre] || SUBGENRE_GENRE_KEYWORDS.indo_pop_ballad,
+  };
+}
+
+export function isHomePersonalizationEligible(
+  profile?: TasteProfileState,
+  likedTracks: Track[] = []
+): boolean {
+  const active = profile || readTasteProfile();
+  if (likedTracks.length >= 1) return true;
+  if (active.totalPlays >= 2) return true;
+  const recordedSongPlays = Object.values(active.songs).reduce(
+    (sum, s) => sum + s.playCount + s.completedCount,
+    0
+  );
+  return recordedSongPlays >= 2;
+}
