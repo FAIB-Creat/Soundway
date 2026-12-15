@@ -17,6 +17,7 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import java.util.ArrayList;
+import java.util.Locale;
 
 @CapacitorPlugin(
     name = "SoundwayBackground",
@@ -75,22 +76,22 @@ public class SoundwayBackgroundPlugin extends Plugin {
             ArrayList<String> backupUrls = new ArrayList<>();
             JSArray backupsArr = call.getArray("backupUrls");
             if (backupsArr != null) {
-                for (int i = 0; i < backupsArr.length(); i++) {
+                for (int i = 0; i < backupsArr.length() && backupUrls.size() < 8; i++) {
                     try {
                         String candidate = backupsArr.getString(i);
                         if (candidate != null && (candidate.startsWith("https://") || candidate.startsWith("http://"))) {
                             backupUrls.add(candidate);
                         }
-                    } catch (Exception ignored) {}
+                    } catch (Throwable ignored) {}
                 }
             }
 
             Intent intent = new Intent(context, MusicPlaybackService.class);
             intent.setAction(MusicPlaybackService.ACTION_SYNC);
-            intent.putExtra(MusicPlaybackService.EXTRA_TITLE, call.getString("title", "Soundway"));
-            intent.putExtra(MusicPlaybackService.EXTRA_ARTIST, call.getString("artist", "Pemutar Musik"));
-            intent.putExtra(MusicPlaybackService.EXTRA_ALBUM, call.getString("album", "Soundway"));
-            intent.putExtra(MusicPlaybackService.EXTRA_ARTWORK_URL, call.getString("artworkUrl", ""));
+            intent.putExtra(MusicPlaybackService.EXTRA_TITLE, sanitizeText(call.getString("title", "Soundway"), "Soundway", 200));
+            intent.putExtra(MusicPlaybackService.EXTRA_ARTIST, sanitizeText(call.getString("artist", "Pemutar Musik"), "Pemutar Musik", 200));
+            intent.putExtra(MusicPlaybackService.EXTRA_ALBUM, sanitizeText(call.getString("album", "Soundway"), "Soundway", 200));
+            intent.putExtra(MusicPlaybackService.EXTRA_ARTWORK_URL, sanitizeArtworkUrl(call.getString("artworkUrl", "")));
             intent.putExtra(MusicPlaybackService.EXTRA_STREAM_URL, call.getString("streamUrl", ""));
             intent.putStringArrayListExtra(MusicPlaybackService.EXTRA_BACKUP_URLS, backupUrls);
             intent.putExtra(MusicPlaybackService.EXTRA_IS_PLAYING, isPlaying);
@@ -98,20 +99,23 @@ public class SoundwayBackgroundPlugin extends Plugin {
             intent.putExtra(MusicPlaybackService.EXTRA_DURATION_MS, getLongArg(call, "durationMs", 0L));
             Float speedObj = call.getFloat("playbackSpeed", 1.0f);
             intent.putExtra(MusicPlaybackService.EXTRA_SPEED, speedObj != null ? speedObj : 1.0f);
-            intent.putExtra(MusicPlaybackService.EXTRA_LYRIC_LINE, call.getString("lyricLine", ""));
-            intent.putExtra(MusicPlaybackService.EXTRA_NEXT_LYRIC_LINE, call.getString("nextLyricLine", ""));
-            intent.putExtra(MusicPlaybackService.EXTRA_LYRIC_WORD, call.getString("lyricWord", ""));
-            intent.putExtra(MusicPlaybackService.EXTRA_DEVICE_LABEL, call.getString("deviceLabel", "Speaker Perangkat"));
+            intent.putExtra(MusicPlaybackService.EXTRA_LYRIC_LINE, sanitizeText(call.getString("lyricLine", ""), "", 200));
+            intent.putExtra(MusicPlaybackService.EXTRA_NEXT_LYRIC_LINE, sanitizeText(call.getString("nextLyricLine", ""), "", 200));
+            intent.putExtra(MusicPlaybackService.EXTRA_LYRIC_WORD, sanitizeText(call.getString("lyricWord", ""), "", 200));
+            intent.putExtra(MusicPlaybackService.EXTRA_DEVICE_LABEL, sanitizeText(call.getString("deviceLabel", "Speaker Perangkat"), "Speaker Perangkat", 200));
             intent.putExtra(MusicPlaybackService.EXTRA_ENGINE_MODE, call.getString("engineMode", "native"));
             intent.putExtra(MusicPlaybackService.EXTRA_SESSION_ID, getLongArg(call, "playSessionId", 0L));
-            intent.putExtra(MusicPlaybackService.EXTRA_NEXT_TITLE, call.getString("nextTitle", ""));
-            intent.putExtra(MusicPlaybackService.EXTRA_NEXT_ARTIST, call.getString("nextArtist", ""));
-            intent.putExtra(MusicPlaybackService.EXTRA_NEXT_ARTWORK_URL, call.getString("nextArtworkUrl", ""));
+            intent.putExtra(MusicPlaybackService.EXTRA_NEXT_TITLE, sanitizeText(call.getString("nextTitle", ""), "", 200));
+            intent.putExtra(MusicPlaybackService.EXTRA_NEXT_ARTIST, sanitizeText(call.getString("nextArtist", ""), "", 200));
+            intent.putExtra(MusicPlaybackService.EXTRA_NEXT_ARTWORK_URL, sanitizeArtworkUrl(call.getString("nextArtworkUrl", "")));
             intent.putExtra(MusicPlaybackService.EXTRA_NEXT_STREAM_URL, call.getString("nextStreamUrl", ""));
             intent.putExtra(MusicPlaybackService.EXTRA_NEXT_DURATION_MS, getLongArg(call, "nextDurationMs", 0L));
             JSObject headersObj = call.getObject("headers");
             if (headersObj != null) {
-                intent.putExtra(MusicPlaybackService.EXTRA_HEADERS, headersObj.toString());
+                String headersStr = headersObj.toString();
+                if (headersStr.length() <= 4096) {
+                    intent.putExtra(MusicPlaybackService.EXTRA_HEADERS, headersStr);
+                }
             }
 
             try {
@@ -123,7 +127,9 @@ public class SoundwayBackgroundPlugin extends Plugin {
             }
             call.resolve();
         } catch (Throwable e) {
-            call.reject(e.getMessage() != null ? e.getMessage() : "Plugin error");
+            try {
+                call.reject(e.getMessage() != null ? e.getMessage() : "Plugin error");
+            } catch (Throwable ignored) {}
         }
     }
 
@@ -134,11 +140,13 @@ public class SoundwayBackgroundPlugin extends Plugin {
             if (context != null) {
                 try {
                     context.stopService(new Intent(context, MusicPlaybackService.class));
-                } catch (Exception ignored) {}
+                } catch (Throwable ignored) {}
             }
             call.resolve();
         } catch (Throwable e) {
-            call.reject(e.getMessage() != null ? e.getMessage() : "Plugin error");
+            try {
+                call.reject(e.getMessage() != null ? e.getMessage() : "Plugin error");
+            } catch (Throwable ignored) {}
         }
     }
 
@@ -157,7 +165,9 @@ public class SoundwayBackgroundPlugin extends Plugin {
             res.put("lyricLine", snap.lyricLine);
             call.resolve(res);
         } catch (Throwable e) {
-            call.reject(e.getMessage() != null ? e.getMessage() : "Plugin error");
+            try {
+                call.reject(e.getMessage() != null ? e.getMessage() : "Plugin error");
+            } catch (Throwable ignored) {}
         }
     }
 
@@ -191,7 +201,9 @@ public class SoundwayBackgroundPlugin extends Plugin {
             ret.put("canDrawOverlay", DeviceIslandDetector.canDrawOverlay(ctx));
             call.resolve(ret);
         } catch (Throwable e) {
-            call.reject(e.getMessage() != null ? e.getMessage() : "Plugin error");
+            try {
+                call.reject(e.getMessage() != null ? e.getMessage() : "Plugin error");
+            } catch (Throwable ignored) {}
         }
     }
 
@@ -203,7 +215,9 @@ public class SoundwayBackgroundPlugin extends Plugin {
             ret.put("granted", DeviceIslandDetector.canDrawOverlay(ctx));
             call.resolve(ret);
         } catch (Throwable e) {
-            call.reject(e.getMessage() != null ? e.getMessage() : "Plugin error");
+            try {
+                call.reject(e.getMessage() != null ? e.getMessage() : "Plugin error");
+            } catch (Throwable ignored) {}
         }
     }
 
@@ -231,7 +245,9 @@ public class SoundwayBackgroundPlugin extends Plugin {
             }
             call.resolve();
         } catch (Throwable e) {
-            call.reject(e.getMessage() != null ? e.getMessage() : "Plugin error");
+            try {
+                call.reject(e.getMessage() != null ? e.getMessage() : "Plugin error");
+            } catch (Throwable ignored) {}
         }
     }
 
@@ -249,8 +265,26 @@ public class SoundwayBackgroundPlugin extends Plugin {
             }
             call.resolve();
         } catch (Throwable e) {
-            call.reject(e.getMessage() != null ? e.getMessage() : "Plugin error");
+            try {
+                call.reject(e.getMessage() != null ? e.getMessage() : "Plugin error");
+            } catch (Throwable ignored) {}
         }
+    }
+
+    private static String sanitizeText(String value, String fallback, int maxLen) {
+        if (value == null) return fallback;
+        String trimmed = value.trim();
+        if (trimmed.isEmpty()) return fallback;
+        return trimmed.length() > maxLen ? trimmed.substring(0, maxLen) : trimmed;
+    }
+
+    private static String sanitizeArtworkUrl(String value) {
+        if (value == null) return "";
+        String trimmed = value.trim();
+        if (trimmed.isEmpty() || trimmed.length() > 2048) return "";
+        String lower = trimmed.toLowerCase(Locale.ROOT);
+        if (lower.startsWith("data:")) return "";
+        return (lower.startsWith("https://") || lower.startsWith("http://")) ? trimmed : "";
     }
 
     private static long getLongArg(PluginCall call, String key, long fallback) {

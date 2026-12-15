@@ -159,16 +159,26 @@ public class SoundwayUpdaterPlugin extends Plugin {
                     }
 
                     if (getActivity() != null) {
-                        getActivity().runOnUiThread(() -> launchApkInstallerOrRequestPermission(targetApk, call));
+                        getActivity().runOnUiThread(() -> {
+                            try {
+                                launchApkInstallerOrRequestPermission(targetApk, call);
+                            } catch (Throwable ignored) {}
+                        });
                     } else {
-                        call.reject("Activity tidak tersedia untuk memasang APK.");
+                        try {
+                            call.reject("Activity tidak tersedia untuk memasang APK.");
+                        } catch (Throwable ignored) {}
                     }
                 } catch (Throwable ex) {
-                    call.reject("Unduhan APK gagal: " + (ex.getMessage() != null ? ex.getMessage() : "Kesalahan jaringan"));
+                    try {
+                        call.reject("Unduhan APK gagal: " + (ex.getMessage() != null ? ex.getMessage() : "Kesalahan jaringan"));
+                    } catch (Throwable ignored) {}
                 }
             });
         } catch (Throwable e) {
-            call.reject(e.getMessage() != null ? e.getMessage() : "Plugin error");
+            try {
+                call.reject(e.getMessage() != null ? e.getMessage() : "Plugin error");
+            } catch (Throwable ignored) {}
         }
     }
 
@@ -225,19 +235,23 @@ public class SoundwayUpdaterPlugin extends Plugin {
             result.put("filePath", apkFile.getAbsolutePath());
             call.resolve(result);
         } catch (Throwable ex) {
-            call.reject("Tidak dapat membuka pemasang APK: " + (ex.getMessage() != null ? ex.getMessage() : "Unknown error"));
+            try {
+                call.reject("Tidak dapat membuka pemasang APK: " + (ex.getMessage() != null ? ex.getMessage() : "Unknown error"));
+            } catch (Throwable ignored) {}
         }
     }
 
     private void startInstallerIntent(File apkFile) {
-        Context context = getContext();
-        if (context == null || getActivity() == null) return;
-        String authority = context.getPackageName() + ".fileprovider";
-        Uri apkUri = FileProvider.getUriForFile(context, authority, apkFile);
-        Intent installIntent = new Intent(Intent.ACTION_VIEW);
-        installIntent.setDataAndType(apkUri, "application/vnd.android.package-archive");
-        installIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-        getActivity().startActivity(installIntent);
+        try {
+            Context context = getContext();
+            if (context == null || getActivity() == null) return;
+            String authority = context.getPackageName() + ".fileprovider";
+            Uri apkUri = FileProvider.getUriForFile(context, authority, apkFile);
+            Intent installIntent = new Intent(Intent.ACTION_VIEW);
+            installIntent.setDataAndType(apkUri, "application/vnd.android.package-archive");
+            installIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            getActivity().startActivity(installIntent);
+        } catch (Throwable ignored) {}
     }
 
     private void emitProgress(int percent) {

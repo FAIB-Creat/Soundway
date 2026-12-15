@@ -166,15 +166,23 @@ export function isNativeAndroidPlatform(): boolean {
   }
 }
 
-function sanitizeBridgeText(value: unknown, fallback = ''): string {
+function sanitizeBridgeText(value: unknown, fallback = '', maxLen = 200): string {
   if (typeof value !== 'string') return fallback;
   const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : fallback;
+  if (trimmed.length === 0) return fallback;
+  return trimmed.length > maxLen ? trimmed.slice(0, maxLen) : trimmed;
 }
 
 function sanitizeBridgeUrl(value: unknown): string {
   if (typeof value !== 'string') return '';
   const trimmed = value.trim();
+  return /^https?:\/\//i.test(trimmed) ? trimmed : '';
+}
+
+function sanitizeBridgeArtworkUrl(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  if (!trimmed || /^data:/i.test(trimmed) || trimmed.length > 2048) return '';
   return /^https?:\/\//i.test(trimmed) ? trimmed : '';
 }
 
@@ -1318,7 +1326,8 @@ async function startNativeCandidateAt(seq: number, idx: number): Promise<void> {
   const cleanHeaders = sanitizeBridgeHeaders(targetHeaders);
   const targetUserAgent = sanitizeBridgeText(
     cleanHeaders?.['User-Agent'] || cleanHeaders?.['user-agent'],
-    ''
+    '',
+    512
   );
   const safeTargetUrl = sanitizeBridgeUrl(targetUrl);
   if (!safeTargetUrl) {
@@ -1333,19 +1342,19 @@ async function startNativeCandidateAt(seq: number, idx: number): Promise<void> {
       backupUrls: [],
       ...(cleanHeaders ? { headers: cleanHeaders } : {}),
       ...(targetUserAgent ? { userAgent: targetUserAgent } : {}),
-      title: sanitizeBridgeText(track.title, 'Soundway'),
-      artist: sanitizeBridgeText(track.artist, 'Pemutar Musik'),
-      album: sanitizeBridgeText(track.album, 'Soundway'),
-      artworkUrl: sanitizeBridgeUrl(track.artworkUrl),
+      title: sanitizeBridgeText(track.title, 'Soundway', 200),
+      artist: sanitizeBridgeText(track.artist, 'Pemutar Musik', 200),
+      album: sanitizeBridgeText(track.album, 'Soundway', 200),
+      artworkUrl: sanitizeBridgeArtworkUrl(track.artworkUrl),
       positionMs: sanitizeBridgeInt(nativeBaselinePosMs, 0),
       durationMs: sanitizeBridgeInt(sessionDurationSec * 1000, 0),
       playbackSpeed: sanitizeBridgeSpeed(sessionPlaybackSpeed),
       volume: sanitizeBridgeVolume(sessionVolume),
       playSessionId: sanitizeBridgeInt(sessionPlaySessionId, 0),
       sessionId: sanitizeBridgeInt(sessionPlaySessionId, 0),
-      nextTitle: sanitizeBridgeText(sessionNextMeta.title, ''),
-      nextArtist: sanitizeBridgeText(sessionNextMeta.artist, ''),
-      nextArtworkUrl: sanitizeBridgeUrl(sessionNextMeta.artworkUrl),
+      nextTitle: sanitizeBridgeText(sessionNextMeta.title, '', 200),
+      nextArtist: sanitizeBridgeText(sessionNextMeta.artist, '', 200),
+      nextArtworkUrl: sanitizeBridgeArtworkUrl(sessionNextMeta.artworkUrl),
       nextStreamUrl: sanitizeBridgeUrl(sessionNextMeta.streamUrl),
       nextDurationMs: sanitizeBridgeInt(sessionNextMeta.durationMs, 0),
     });
@@ -1405,9 +1414,9 @@ export async function setNextTrack(options: {
   const cleanTrackId = sanitizeBridgeText(options.trackId, '');
 
   sessionNextMeta = {
-    title: sanitizeBridgeText(options.title, ''),
-    artist: sanitizeBridgeText(options.artist, ''),
-    artworkUrl: sanitizeBridgeUrl(options.artworkUrl),
+    title: sanitizeBridgeText(options.title, '', 200),
+    artist: sanitizeBridgeText(options.artist, '', 200),
+    artworkUrl: sanitizeBridgeArtworkUrl(options.artworkUrl),
     streamUrl: cleanUrl,
     durationMs,
     headers: cleanHeaders,
@@ -1506,9 +1515,9 @@ export async function playNativeStream(options: {
   sessionDefaultHeaders = sanitizeBridgeHeaders(options.headers);
   sessionHeadersByUrl = options.headersByUrl || {};
   sessionNextMeta = {
-    title: sanitizeBridgeText(options.nextTrack?.title, ''),
-    artist: sanitizeBridgeText(options.nextTrack?.artist, ''),
-    artworkUrl: sanitizeBridgeUrl(options.nextTrack?.artworkUrl),
+    title: sanitizeBridgeText(options.nextTrack?.title, '', 200),
+    artist: sanitizeBridgeText(options.nextTrack?.artist, '', 200),
+    artworkUrl: sanitizeBridgeArtworkUrl(options.nextTrack?.artworkUrl),
     streamUrl: sanitizeBridgeUrl(options.nextStreamUrl),
     durationMs: sanitizeBridgeInt((options.nextTrack?.duration || 0) * 1000, 0),
     headers: undefined,
@@ -1797,10 +1806,10 @@ export function updateNativeMetadata(options: {
   if (!isNativeAndroidPlatform()) return;
   hasSyncedTrackInSession = true;
   void MusicPlayback.updateMetadata({
-    title: sanitizeBridgeText(options.track.title, 'Soundway'),
-    artist: sanitizeBridgeText(options.track.artist, 'Pemutar Musik'),
-    album: sanitizeBridgeText(options.track.album, 'Soundway'),
-    artworkUrl: sanitizeBridgeUrl(options.track.artworkUrl),
+    title: sanitizeBridgeText(options.track.title, 'Soundway', 200),
+    artist: sanitizeBridgeText(options.track.artist, 'Pemutar Musik', 200),
+    album: sanitizeBridgeText(options.track.album, 'Soundway', 200),
+    artworkUrl: sanitizeBridgeArtworkUrl(options.track.artworkUrl),
     isPlaying: Boolean(options.isPlaying),
     durationMs: sanitizeBridgeInt(sessionDurationSec * 1000, 0),
     playSessionId: sanitizeBridgeInt(sessionPlaySessionId, 0),
@@ -1841,9 +1850,9 @@ export function syncNativePlaybackState(
   }
 
   hasSyncedTrackInSession = true;
-  const resolvedNextTitle = sanitizeBridgeText(options.nextTrack?.title ?? sessionNextMeta.title, '');
-  const resolvedNextArtist = sanitizeBridgeText(options.nextTrack?.artist ?? sessionNextMeta.artist, '');
-  const resolvedNextArtwork = sanitizeBridgeUrl(options.nextTrack?.artworkUrl ?? sessionNextMeta.artworkUrl);
+  const resolvedNextTitle = sanitizeBridgeText(options.nextTrack?.title ?? sessionNextMeta.title, '', 200);
+  const resolvedNextArtist = sanitizeBridgeText(options.nextTrack?.artist ?? sessionNextMeta.artist, '', 200);
+  const resolvedNextArtwork = sanitizeBridgeArtworkUrl(options.nextTrack?.artworkUrl ?? sessionNextMeta.artworkUrl);
   const resolvedNextStreamUrl = sanitizeBridgeUrl(options.nextStreamUrl ?? sessionNextMeta.streamUrl);
   const resolvedNextDurMs = sanitizeBridgeInt(
     options.nextTrack?.duration ? options.nextTrack.duration * 1000 : sessionNextMeta.durationMs,
@@ -1866,10 +1875,10 @@ export function syncNativePlaybackState(
   const cleanStreamUrl = sanitizeBridgeUrl(options.streamUrl);
   const cleanBackups = sanitizeBridgeBackupUrls(options.backupUrls);
   const cleanHeaders = sanitizeBridgeHeaders(options.headers);
-  const cleanLyric = sanitizeBridgeText(options.lyricLine, '');
-  const cleanNextLyric = sanitizeBridgeText(options.nextLyricLine, '');
-  const cleanLyricWord = sanitizeBridgeText(options.lyricWord, '');
-  const cleanDeviceLabel = sanitizeBridgeText(options.deviceLabel, '');
+  const cleanLyric = sanitizeBridgeText(options.lyricLine, '', 200);
+  const cleanNextLyric = sanitizeBridgeText(options.nextLyricLine, '', 200);
+  const cleanLyricWord = sanitizeBridgeText(options.lyricWord, '', 200);
+  const cleanDeviceLabel = sanitizeBridgeText(options.deviceLabel, '', 200);
 
   const coreSig = `${sanitizeBridgeText(track.id, 'track')}|${options.isPlaying ? 1 : 0}|${engineMode}|${cleanStreamUrl}|${durMs}|${speed}|${cleanLyric}|${cleanNextLyric}|${cleanLyricWord}|${cleanDeviceLabel}|${sanitizeBridgeText(
     options.nextTrack?.id,
@@ -1883,10 +1892,10 @@ export function syncNativePlaybackState(
   lastPosSyncAt = now;
 
   const payload: NativePlaybackSyncPayload = {
-    title: sanitizeBridgeText(track.title, 'Soundway'),
-    artist: sanitizeBridgeText(track.artist, 'Pemutar Musik'),
-    album: sanitizeBridgeText(track.album, 'Soundway'),
-    artworkUrl: sanitizeBridgeUrl(track.artworkUrl),
+    title: sanitizeBridgeText(track.title, 'Soundway', 200),
+    artist: sanitizeBridgeText(track.artist, 'Pemutar Musik', 200),
+    album: sanitizeBridgeText(track.album, 'Soundway', 200),
+    artworkUrl: sanitizeBridgeArtworkUrl(track.artworkUrl),
     streamUrl: cleanStreamUrl,
     backupUrls: cleanBackups,
     ...(cleanHeaders ? { headers: cleanHeaders } : {}),

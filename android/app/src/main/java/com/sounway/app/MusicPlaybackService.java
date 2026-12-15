@@ -74,6 +74,7 @@ import android.widget.TextView;
 import androidx.annotation.Nullable;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.ServiceCompat;
+import androidx.core.content.ContextCompat;
 import androidx.interpolator.view.animation.FastOutSlowInInterpolator;
 import androidx.media.session.MediaButtonReceiver;
 import java.io.ByteArrayOutputStream;
@@ -563,11 +564,12 @@ public class MusicPlaybackService extends Service {
             IntentFilter filter = new IntentFilter();
             filter.addAction(Intent.ACTION_SCREEN_OFF);
             filter.addAction(Intent.ACTION_SCREEN_ON);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                registerReceiver(screenStateReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
-            } else {
-                registerReceiver(screenStateReceiver, filter);
-            }
+            ContextCompat.registerReceiver(
+                this,
+                screenStateReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            );
         } catch (Throwable ignored) {}
     }
 
@@ -657,6 +659,7 @@ public class MusicPlaybackService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        ensureForegroundStarted();
         if (intent == null) {
             return START_NOT_STICKY;
         }
@@ -793,9 +796,9 @@ public class MusicPlaybackService extends Service {
             nHeaders = intent.getStringExtra(EXTRA_HEADERS);
         }
 
-        nextTitle = nTitle != null ? nTitle : "";
-        nextArtist = nArtist != null ? nArtist : "";
-        nextArtworkUrl = nArtwork != null ? nArtwork : "";
+        nextTitle = sanitizeServiceText(nTitle, "", 200);
+        nextArtist = sanitizeServiceText(nArtist, "", 200);
+        nextArtworkUrl = sanitizeServiceArtworkUrl(nArtwork);
         nextStreamUrl = nStream.trim();
         nextDurationMs = nDur;
         applyNextStreamHeadersJson(nHeaders);
@@ -834,16 +837,16 @@ public class MusicPlaybackService extends Service {
         float speed = intent.getFloatExtra(EXTRA_SPEED, 1.0f);
         float vol = intent.getFloatExtra(EXTRA_VOLUME, currentVolume);
 
-        currentTitle = title != null && !title.isEmpty() ? title : "Soundway";
-        currentArtist = artist != null && !artist.isEmpty() ? artist : "Pemutar Musik";
-        currentAlbum = album != null && !album.isEmpty() ? album : "Soundway";
-        currentArtworkUrl = artworkUrl != null ? artworkUrl : "";
+        currentTitle = sanitizeServiceText(title, "Soundway", 200);
+        currentArtist = sanitizeServiceText(artist, "Pemutar Musik", 200);
+        currentAlbum = sanitizeServiceText(album, "Soundway", 200);
+        currentArtworkUrl = sanitizeServiceArtworkUrl(artworkUrl);
         currentLyricLine = "";
         nextLyricLine = "";
         currentLyricWord = "";
         String devLabel = intent.getStringExtra(EXTRA_DEVICE_LABEL);
         if (devLabel != null && !devLabel.trim().isEmpty()) {
-            currentDeviceLabel = devLabel.trim();
+            currentDeviceLabel = sanitizeServiceText(devLabel, "Speaker Perangkat", 200);
         }
         currentDurationMs = durationMs;
         currentSpeed = speed > 0f ? speed : 1.0f;
@@ -856,9 +859,9 @@ public class MusicPlaybackService extends Service {
         String nArtwork = intent.getStringExtra(EXTRA_NEXT_ARTWORK_URL);
         String nStream = intent.getStringExtra(EXTRA_NEXT_STREAM_URL);
         long nDur = Math.max(0L, intent.getLongExtra(EXTRA_NEXT_DURATION_MS, 0L));
-        nextTitle = nTitle != null ? nTitle : "";
-        nextArtist = nArtist != null ? nArtist : "";
-        nextArtworkUrl = nArtwork != null ? nArtwork : "";
+        nextTitle = sanitizeServiceText(nTitle, "", 200);
+        nextArtist = sanitizeServiceText(nArtist, "", 200);
+        nextArtworkUrl = sanitizeServiceArtworkUrl(nArtwork);
         nextStreamUrl = nStream != null ? nStream : "";
         nextDurationMs = nDur;
         applyNextStreamHeadersJson(intent.getStringExtra(EXTRA_NEXT_HEADERS));
@@ -894,10 +897,10 @@ public class MusicPlaybackService extends Service {
         String streamUrl = intent.getStringExtra(EXTRA_STREAM_URL);
         long durationMs = Math.max(0L, intent.getLongExtra(EXTRA_DURATION_MS, 0L));
 
-        currentTitle = title != null && !title.isEmpty() ? title : "Soundway";
-        currentArtist = artist != null && !artist.isEmpty() ? artist : "Pemutar Musik";
-        currentAlbum = album != null && !album.isEmpty() ? album : "Soundway";
-        currentArtworkUrl = artworkUrl != null ? artworkUrl : "";
+        currentTitle = sanitizeServiceText(title, "Soundway", 200);
+        currentArtist = sanitizeServiceText(artist, "Pemutar Musik", 200);
+        currentAlbum = sanitizeServiceText(album, "Soundway", 200);
+        currentArtworkUrl = sanitizeServiceArtworkUrl(artworkUrl);
         currentStreamUrl = streamUrl != null ? streamUrl : "";
         currentDurationMs = durationMs;
         isPlaying = false;
@@ -929,10 +932,10 @@ public class MusicPlaybackService extends Service {
         boolean playing = intent.getBooleanExtra(EXTRA_IS_PLAYING, false);
         long durationMs = Math.max(0L, intent.getLongExtra(EXTRA_DURATION_MS, 0L));
 
-        currentTitle = title != null && !title.isEmpty() ? title : "Soundway";
-        currentArtist = artist != null && !artist.isEmpty() ? artist : "Pemutar Musik";
-        currentAlbum = album != null && !album.isEmpty() ? album : "Soundway";
-        currentArtworkUrl = artworkUrl != null ? artworkUrl : "";
+        currentTitle = sanitizeServiceText(title, "Soundway", 200);
+        currentArtist = sanitizeServiceText(artist, "Pemutar Musik", 200);
+        currentAlbum = sanitizeServiceText(album, "Soundway", 200);
+        currentArtworkUrl = sanitizeServiceArtworkUrl(artworkUrl);
         currentStreamUrl = "";
         streamCandidates.clear();
         currentCandidateIndex = 0;
@@ -1000,10 +1003,10 @@ public class MusicPlaybackService extends Service {
         String nStream = intent.getStringExtra(EXTRA_NEXT_STREAM_URL);
         long nDur = Math.max(0L, intent.getLongExtra(EXTRA_NEXT_DURATION_MS, 0L));
 
-        String nextSafeTitle = title != null && !title.isEmpty() ? title : "Soundway";
-        String nextSafeArtist = artist != null && !artist.isEmpty() ? artist : "Pemutar Musik";
-        String nextSafeAlbum = album != null && !album.isEmpty() ? album : "Soundway";
-        String nextSafeArt = artworkUrl != null ? artworkUrl : "";
+        String nextSafeTitle = sanitizeServiceText(title, "Soundway", 200);
+        String nextSafeArtist = sanitizeServiceText(artist, "Pemutar Musik", 200);
+        String nextSafeAlbum = sanitizeServiceText(album, "Soundway", 200);
+        String nextSafeArt = sanitizeServiceArtworkUrl(artworkUrl);
         String nextSafeStream = streamUrl != null ? streamUrl : "";
 
         boolean trackChanged =
@@ -1020,7 +1023,7 @@ public class MusicPlaybackService extends Service {
         currentAlbum = nextSafeAlbum;
         currentArtworkUrl = nextSafeArt;
         if (deviceLabel != null && !deviceLabel.trim().isEmpty()) {
-            currentDeviceLabel = deviceLabel.trim();
+            currentDeviceLabel = sanitizeServiceText(deviceLabel, "Speaker Perangkat", 200);
         }
         if (isValidStreamUrl(nextSafeStream)) {
             currentStreamUrl = nextSafeStream;
@@ -1035,13 +1038,13 @@ public class MusicPlaybackService extends Service {
             }
         }
         if (lyricLine != null) {
-            currentLyricLine = lyricLine;
+            currentLyricLine = sanitizeServiceText(lyricLine, "", 200);
         }
         if (nextLyric != null) {
-            nextLyricLine = nextLyric;
+            nextLyricLine = sanitizeServiceText(nextLyric, "", 200);
         }
         if (lyricWord != null) {
-            currentLyricWord = lyricWord;
+            currentLyricWord = sanitizeServiceText(lyricWord, "", 200);
         }
         if (!takeoverActive) {
             boolean recentUserToggle =
@@ -1061,9 +1064,9 @@ public class MusicPlaybackService extends Service {
             currentSpeed = speed;
         }
         if (isValidStreamUrl(nStream)) {
-            nextTitle = nTitle != null ? nTitle : "";
-            nextArtist = nArtist != null ? nArtist : "";
-            nextArtworkUrl = nArtwork != null ? nArtwork : "";
+            nextTitle = sanitizeServiceText(nTitle, "", 200);
+            nextArtist = sanitizeServiceText(nArtist, "", 200);
+            nextArtworkUrl = sanitizeServiceArtworkUrl(nArtwork);
             nextStreamUrl = nStream.trim();
             nextDurationMs = nDur;
             String nHeaders = intent.getStringExtra(EXTRA_NEXT_HEADERS);
@@ -1071,16 +1074,16 @@ public class MusicPlaybackService extends Service {
                 applyNextStreamHeadersJson(nHeaders);
             }
         } else if (intent.hasExtra(EXTRA_NEXT_STREAM_URL) && (nStream == null || nStream.trim().isEmpty())) {
-            nextTitle = nTitle != null ? nTitle : "";
-            nextArtist = nArtist != null ? nArtist : "";
-            nextArtworkUrl = nArtwork != null ? nArtwork : "";
+            nextTitle = sanitizeServiceText(nTitle, "", 200);
+            nextArtist = sanitizeServiceText(nArtist, "", 200);
+            nextArtworkUrl = sanitizeServiceArtworkUrl(nArtwork);
             nextStreamUrl = "";
             nextDurationMs = 0L;
             nextStreamHeaders.clear();
         } else if (nTitle != null && !nTitle.isEmpty() && !isValidStreamUrl(nextStreamUrl)) {
-            nextTitle = nTitle;
-            nextArtist = nArtist != null ? nArtist : "";
-            nextArtworkUrl = nArtwork != null ? nArtwork : "";
+            nextTitle = sanitizeServiceText(nTitle, "", 200);
+            nextArtist = sanitizeServiceText(nArtist, "", 200);
+            nextArtworkUrl = sanitizeServiceArtworkUrl(nArtwork);
             nextDurationMs = nDur;
         }
 
@@ -1458,9 +1461,9 @@ public class MusicPlaybackService extends Service {
     }
 
     private void applyLyricLine(String lyric, String nextLyric, String lyricWord) {
-        String clean = lyric != null ? lyric.trim() : "";
-        String cleanNext = nextLyric != null ? nextLyric.trim() : "";
-        String cleanWord = lyricWord != null ? lyricWord.trim() : "";
+        String clean = sanitizeServiceText(lyric, "", 200);
+        String cleanNext = sanitizeServiceText(nextLyric, "", 200);
+        String cleanWord = sanitizeServiceText(lyricWord, "", 200);
         boolean lineChanged = !clean.equals(currentLyricLine) || !cleanNext.equals(nextLyricLine);
         boolean wordChanged = !cleanWord.equals(currentLyricWord);
         if (!lineChanged && !wordChanged) return;
@@ -1511,7 +1514,7 @@ public class MusicPlaybackService extends Service {
                 rootLp.y = resolveOverlayTopPx();
                 try {
                     windowManager.updateViewLayout(islandRootContainer, rootLp);
-                } catch (WindowManager.BadTokenException | IllegalArgumentException | IllegalStateException ignored) {}
+                } catch (Throwable ignored) {}
             } catch (Throwable ignored) {}
         };
         if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -1576,7 +1579,7 @@ public class MusicPlaybackService extends Service {
                 }
                 try {
                     windowManager.updateViewLayout(islandRootContainer, rootLp);
-                } catch (WindowManager.BadTokenException | IllegalArgumentException | IllegalStateException ignored) {}
+                } catch (Throwable ignored) {}
             } catch (Throwable ignored) {}
         };
         if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -1722,29 +1725,30 @@ public class MusicPlaybackService extends Service {
         final long expectedSessionId
     ) {
         if (!isValidStreamUrl(streamUrl)) return;
-        cancelPrepareTimeout();
-        cancelAdvanceTimeout();
         final long seq = ++nativePlayerSeq;
         if (expectedSessionId > 0L) {
             activeNativeSessionId = expectedSessionId;
         }
         final long sessionGuard = activeNativeSessionId;
-        takeoverActive = true;
-        currentEngineMode = "native";
-        playbackWanted = true;
-        nativeAdvanceConfirmed = false;
-        playbackBaselinePosMs = Math.max(0L, startPositionMs);
-        isPlaying = false;
-        isLoading = true;
-        lastPositionMs = Math.max(0L, startPositionMs);
-        lastPositionSyncedAtElapsed = SystemClock.elapsedRealtime();
-        boolean focusGranted = requestAudioFocus();
-        stopPositionTicker();
-        emitStateToBridge("LOADING", null);
-        updateMediaSessionAndNotification();
-        updateOutsideAppOverlay();
 
         try {
+            cancelPrepareTimeout();
+            cancelAdvanceTimeout();
+            takeoverActive = true;
+            currentEngineMode = "native";
+            playbackWanted = true;
+            nativeAdvanceConfirmed = false;
+            playbackBaselinePosMs = Math.max(0L, startPositionMs);
+            isPlaying = false;
+            isLoading = true;
+            lastPositionMs = Math.max(0L, startPositionMs);
+            lastPositionSyncedAtElapsed = SystemClock.elapsedRealtime();
+            boolean focusGranted = requestAudioFocus();
+            stopPositionTicker();
+            emitStateToBridge("LOADING", null);
+            updateMediaSessionAndNotification();
+            updateOutsideAppOverlay();
+
             cancelVolumeRamp();
             if (nativePlayer == null) {
                 nativePlayer = new MediaPlayer();
@@ -2241,9 +2245,21 @@ public class MusicPlaybackService extends Service {
 
     private void ensureForegroundStarted() {
         try {
+            if (notificationManager == null) {
+                try {
+                    notificationManager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                } catch (Throwable ignored) {}
+            }
             createNotificationChannel();
             Notification notification = buildNotification();
-            if (notification == null) return;
+            if (notification == null) {
+                notification = new NotificationCompat.Builder(this, CHANNEL_ID)
+                    .setSmallIcon(resolveSafeSmallIcon())
+                    .setContentTitle("Soundway")
+                    .setContentText("Pemutar Musik")
+                    .setPriority(NotificationCompat.PRIORITY_LOW)
+                    .build();
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 try {
                     startForeground(
@@ -2364,29 +2380,39 @@ public class MusicPlaybackService extends Service {
                 .setContentText(subtitleText)
                 .setSubText(subHeader)
                 .setLargeIcon(largeIcon)
-                .setContentIntent(contentIntent)
-                .setDeleteIntent(stopIntent)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
                 .setOnlyAlertOnce(true)
                 .setOngoing(isPlaying)
-                .setShowWhen(false)
-                .addAction(
+                .setShowWhen(false);
+            if (contentIntent != null) {
+                builder.setContentIntent(contentIntent);
+            }
+            if (stopIntent != null) {
+                builder.setDeleteIntent(stopIntent);
+            }
+            if (prevIntent != null) {
+                builder.addAction(
                     android.R.drawable.ic_media_previous,
                     "Sebelumnya",
                     prevIntent
-                )
-                .addAction(
+                );
+            }
+            if (toggleIntent != null) {
+                builder.addAction(
                     isPlaying ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play,
                     isPlaying ? "Jeda" : "Putar",
                     toggleIntent
-                )
-                .addAction(
+                );
+            }
+            if (nextIntent != null) {
+                builder.addAction(
                     android.R.drawable.ic_media_next,
                     "Berikutnya",
                     nextIntent
                 );
+            }
 
             try {
                 androidx.media.app.NotificationCompat.MediaStyle style =
@@ -3233,7 +3259,9 @@ public class MusicPlaybackService extends Service {
                     | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
                     | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH;
                 islandRootLp.y = resolveOverlayTopPx();
-                if (islandRootContainer.isAttachedToWindow()) {
+                if (canDrawOverlayPermission()
+                        && windowManager != null
+                        && islandRootContainer.isAttachedToWindow()) {
                     try {
                         windowManager.updateViewLayout(islandRootContainer, islandRootLp);
                     } catch (Throwable ignored) {}
@@ -3837,13 +3865,18 @@ public class MusicPlaybackService extends Service {
         return Math.round(value * getResources().getDisplayMetrics().density);
     }
 
+    @Nullable
     private PendingIntent servicePendingIntent(String action, int requestCode) {
-        Intent intent = new Intent(this, MusicPlaybackService.class);
-        intent.setAction(action);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            return PendingIntent.getForegroundService(this, requestCode, intent, immutablePendingFlags());
+        try {
+            Intent intent = new Intent(this, MusicPlaybackService.class);
+            intent.setAction(action);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                return PendingIntent.getForegroundService(this, requestCode, intent, immutablePendingFlags());
+            }
+            return PendingIntent.getService(this, requestCode, intent, immutablePendingFlags());
+        } catch (Throwable ignored) {
+            return null;
         }
-        return PendingIntent.getService(this, requestCode, intent, immutablePendingFlags());
     }
 
     private int immutablePendingFlags() {
@@ -3887,23 +3920,25 @@ public class MusicPlaybackService extends Service {
             cachedArtworkBitmap = defaultLauncherBitmap;
             updateMediaSessionAndNotification();
             updateOutsideAppOverlay();
-            artworkExecutor.execute(() -> {
-                try {
-                    Bitmap downloaded = downloadBitmap(targetUrl);
-                    if (downloaded == null) return;
-                    mainHandler.post(() -> {
-                        try {
-                            if (targetUrl.equals(loadedArtworkUrl)) {
-                                cachedArtworkBitmap = downloaded;
-                                updateMediaSessionAndNotification();
-                                updateOutsideAppOverlay();
-                            } else if (!downloaded.isRecycled()) {
-                                downloaded.recycle();
-                            }
-                        } catch (Throwable ignored) {}
-                    });
-                } catch (Throwable ignored) {}
-            });
+            try {
+                artworkExecutor.execute(() -> {
+                    try {
+                        Bitmap downloaded = downloadBitmap(targetUrl);
+                        if (downloaded == null) return;
+                        mainHandler.post(() -> {
+                            try {
+                                if (targetUrl.equals(loadedArtworkUrl)) {
+                                    cachedArtworkBitmap = downloaded;
+                                    updateMediaSessionAndNotification();
+                                    updateOutsideAppOverlay();
+                                } else if (!downloaded.isRecycled()) {
+                                    downloaded.recycle();
+                                }
+                            } catch (Throwable ignored) {}
+                        });
+                    } catch (Throwable ignored) {}
+                });
+            } catch (Throwable ignored) {}
         } catch (Throwable ignored) {}
     }
 
@@ -4082,6 +4117,22 @@ public class MusicPlaybackService extends Service {
         try {
             stopSelf();
         } catch (Throwable ignored) {}
+    }
+
+    private static String sanitizeServiceText(@Nullable String value, String fallback, int maxLen) {
+        if (value == null) return fallback;
+        String trimmed = value.trim();
+        if (trimmed.isEmpty()) return fallback;
+        return trimmed.length() > maxLen ? trimmed.substring(0, maxLen) : trimmed;
+    }
+
+    private static String sanitizeServiceArtworkUrl(@Nullable String value) {
+        if (value == null) return "";
+        String trimmed = value.trim();
+        if (trimmed.isEmpty() || trimmed.length() > 2048) return "";
+        String lower = trimmed.toLowerCase(Locale.ROOT);
+        if (lower.startsWith("data:")) return "";
+        return (lower.startsWith("https://") || lower.startsWith("http://")) ? trimmed : "";
     }
 
     private static boolean isValidStreamUrl(@Nullable String url) {
