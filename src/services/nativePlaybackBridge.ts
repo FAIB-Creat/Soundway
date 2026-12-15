@@ -18,6 +18,7 @@ export interface NativeMediaActionEvent {
 export interface NativePlaybackStateEvent {
   state: 'IDLE' | 'LOADING' | 'PLAYING' | 'PAUSED' | 'ENDED' | 'ERROR';
   isPlaying?: boolean;
+  isBuffering?: boolean;
   positionMs: number;
   durationMs: number;
   durationSec?: number;
@@ -230,7 +231,7 @@ const CapacitorAppPlugin = Capacitor.isPluginAvailable('App')
   ? registerPlugin<CapacitorAppPluginInterface>('App')
   : null;
 
-const NATIVE_FAILOVER_WATCHDOG_MS = 4500;
+const NATIVE_FAILOVER_WATCHDOG_MS = 3500;
 const HTML5_LOAD_TIMEOUT_MS = 6500;
 const HTML5_STALL_WATCHDOG_MS = 2500;
 const USER_TOGGLE_GUARD_MS = 800;
@@ -340,6 +341,7 @@ let sessionPlaySessionId = 0;
 let activeEngine: BridgeEngineMode = 'native';
 let lockedEngine: BridgeEngineMode | null = null;
 let nativeConfirmedPlaying = false;
+let nativeLoadingClearedForSession = false;
 let nativeBaselinePosMs = 0;
 let freshReResolveAttempted = false;
 let failoverWatchdogTimer: number | null = null;
@@ -820,6 +822,7 @@ export function stopNativePlaybackImmediateForSwitch(): void {
   activeEngine = 'native';
   lockedEngine = null;
   nativeConfirmedPlaying = false;
+  nativeLoadingClearedForSession = false;
   sessionPositionSec = 0;
   sessionNextMeta = {
     trackId: '',
@@ -842,7 +845,8 @@ export function stopNativePlaybackImmediateForSwitch(): void {
 function ensureNativeListenerAttached(): void {
   if (nativeBridgeListenerAttached || !isNativeAndroidPlatform()) return;
   nativeBridgeListenerAttached = true;
-  void MusicPlayback.addListener('playbackStateChanged', (event) => {
+
+  const handleNativeEvent = (event: NativePlaybackStateEvent, isTimeUpdateOnly: boolean) => {
     if (!event) return;
     if (activeEngine !== 'native' || lockedEngine === 'html5') {
       return;
@@ -850,99 +854,47 @@ function ensureNativeListenerAttached(): void {
     const evtSessionId =
       typeof event.sessionId === 'number' && event.sessionId > 0
         ? event.sessionId
-        : event.playSessionId;
-    if (
-      typeof evtSessionId === 'number' &&
-      evtSessionId > 0 &&
-      sessionPlaySessionId > 0 &&
-      evtSessionId !== sessionPlaySessionId
-    ) {
-      return;
-    }
+        : typeof event.playSessionId === 'number' && event.playSessionId > 0
+        ? event.playSessionId
+        : 0;
     const evtTrackId = sanitizeBridgeText(event.trackId, '', 200);
     const activeTrackId = sanitizeBridgeText(sessionTrack?.id, '', 200);
-    if (evtTrackId && activeTrackId && evtTrackId !== activeTrackId) {
+    const sessionMatches =
+      evtSessionId > 0
+        ? sessionPlaySessionId <= 0 || evtSessionId === sessionPlaySessionId
+        : !activeTrackId || evtTrackId === activeTrackId;
+    if (!sessionMatches) {
       return;
     }
 
     const withinUserActionLock = Date.now() - lastUserToggleAt < USER_TOGGLE_GUARD_MS;
-    if (
-      withinUserActionLock &&
-      (event.state === 'PLAYING' || event.state === 'PAUSED' || event.state === 'LOADING')
-    ) {
-      return;
-    }
-
-    if (event.state === 'LOADING') {
-      const keepPlaying = lastUserIntendedPlaying !== false;
-      stampLocalMonotonicClock(event.positionMs || 0, keepPlaying, sessionPlaybackSpeed, true);
-      emitPlaybackStateEvent({
-        ...event,
-        isPlaying: keepPlaying,
-      });
-      return;
-    }
-
-    if (event.state === 'PLAYING') {
-      const idx = candidateIndex;
-      if (event.durationMs > 0 && event.durationMs < 70_000) {
-        clearFailoverWatchdog();
-        const failedUrl = candidateUrls[idx] || event.streamUrl || '';
-        evictBadCandidateUrl(failedUrl, true);
-        recordCandidateDiagnostic(
-          idx,
-          failedUrl,
-          'native',
-          `Rejected <70s preview stream (${Math.round(event.durationMs / 1000)}s)`
-        );
-        if (lockedEngine !== 'native' && candidateUrls.length > 0 && idx < candidateUrls.length) {
-          void MusicPlayback.pause().catch(() => {});
-          void startNativeCandidateAt(bridgeSessionSeq, idx + 1);
-        }
+    if (withinUserActionLock) {
+      if (lastUserIntendedPlaying === true && event.state === 'PAUSED' && !event.isPlaying) {
         return;
       }
-      if ((event.positionMs || 0) >= nativeBaselinePosMs + 250) {
-        nativeConfirmedPlaying = true;
-        lockedEngine = 'native';
-        clearFailoverWatchdog();
-        stopFallbackHtmlAudio(0);
-      }
-      const keepPlaying = nativeConfirmedPlaying || lastUserIntendedPlaying !== false;
-      stampLocalMonotonicClock(
-        event.positionMs || 0,
-        keepPlaying,
-        sessionPlaybackSpeed,
-        !nativeConfirmedPlaying
-      );
-      if (!nativeConfirmedPlaying) {
-        emitPlaybackStateEvent({
-          ...event,
-          state: 'LOADING',
-          isPlaying: keepPlaying,
-        });
+      if (
+        lastUserIntendedPlaying === false &&
+        (event.state === 'PLAYING' || event.isPlaying === true)
+      ) {
         return;
       }
-      emitPlaybackStateEvent({
-        ...event,
-        isPlaying: true,
-      });
-      return;
     }
 
-    if (event.state === 'PAUSED') {
-      if (!nativeConfirmedPlaying && lastUserIntendedPlaying !== false) {
-        return;
-      }
-      stampLocalMonotonicClock(event.positionMs || 0, false, sessionPlaybackSpeed, false);
-      clearFailoverWatchdog();
-      emitPlaybackStateEvent(event);
-      return;
-    }
+    const posMs = Math.max(0, typeof event.positionMs === 'number' ? event.positionMs : 0);
+    const durMs = Math.max(0, typeof event.durationMs === 'number' ? event.durationMs : 0);
+    const durSec =
+      typeof event.durationSec === 'number' && event.durationSec > 1
+        ? event.durationSec
+        : durMs > 1000
+        ? durMs / 1000
+        : sessionDurationSec;
 
     if (event.state === 'ENDED') {
-      stampLocalMonotonicClock(event.positionMs || 0, false, sessionPlaybackSpeed, false);
+      stampLocalMonotonicClock(posMs, false, sessionPlaybackSpeed, false);
       clearFailoverWatchdog();
-      emitPlaybackStateEvent(event);
+      if (!isTimeUpdateOnly) {
+        emitPlaybackStateEvent(event);
+      }
       return;
     }
 
@@ -977,10 +929,96 @@ function ensureNativeListenerAttached(): void {
       return;
     }
 
-    emitPlaybackStateEvent(event);
+    const isActivelyPlayingOrAdvancing =
+      (event.isPlaying === true && event.isBuffering !== true) ||
+      event.state === 'PLAYING' ||
+      posMs > 0;
+
+    if (isActivelyPlayingOrAdvancing) {
+      const idx = candidateIndex;
+      if (durMs > 0 && durMs < 70_000) {
+        clearFailoverWatchdog();
+        const failedUrl = candidateUrls[idx] || event.streamUrl || '';
+        evictBadCandidateUrl(failedUrl, true);
+        recordCandidateDiagnostic(
+          idx,
+          failedUrl,
+          'native',
+          `Rejected <70s preview stream (${Math.round(durMs / 1000)}s)`
+        );
+        if (lockedEngine !== 'native' && candidateUrls.length > 0 && idx < candidateUrls.length) {
+          void MusicPlayback.pause().catch(() => {});
+          void startNativeCandidateAt(bridgeSessionSeq, idx + 1);
+        }
+        return;
+      }
+
+      clearFailoverWatchdog();
+      stopFallbackHtmlAudio(0);
+      sessionPositionSec = posMs / 1000;
+      if (durSec > 1) {
+        sessionDurationSec = durSec;
+      }
+      if (posMs > nativeBaselinePosMs + 150) {
+        nativeConfirmedPlaying = true;
+        lockedEngine = 'native';
+      }
+      stampLocalMonotonicClock(posMs, true, sessionPlaybackSpeed, false);
+      publishPlaybackProgress(posMs / 1000, durSec);
+
+      if (!isTimeUpdateOnly || !nativeLoadingClearedForSession) {
+        nativeLoadingClearedForSession = true;
+        emitPlaybackStateEvent({
+          ...event,
+          state: 'PLAYING',
+          isPlaying: true,
+          isBuffering: false,
+          positionMs: posMs,
+          durationMs: durMs || Math.round(durSec * 1000),
+        });
+      }
+      return;
+    }
+
+    if (event.state === 'LOADING') {
+      const keepPlaying = lastUserIntendedPlaying !== false;
+      stampLocalMonotonicClock(posMs, keepPlaying, sessionPlaybackSpeed, true);
+      if (!isTimeUpdateOnly) {
+        emitPlaybackStateEvent({
+          ...event,
+          isPlaying: keepPlaying,
+          isBuffering: true,
+        });
+      }
+      return;
+    }
+
+    if (event.state === 'PAUSED') {
+      if (!nativeConfirmedPlaying && lastUserIntendedPlaying !== false) {
+        return;
+      }
+      stampLocalMonotonicClock(posMs, false, sessionPlaybackSpeed, false);
+      clearFailoverWatchdog();
+      if (!isTimeUpdateOnly) {
+        emitPlaybackStateEvent(event);
+      }
+      return;
+    }
+
+    if (!isTimeUpdateOnly) {
+      emitPlaybackStateEvent(event);
+    }
+  };
+
+  void MusicPlayback.addListener('playbackStateChanged', (event) => {
+    handleNativeEvent(event, false);
   }).catch(() => {
     nativeBridgeListenerAttached = false;
   });
+
+  void MusicPlayback.addListener('timeupdate', (event) => {
+    handleNativeEvent(event, true);
+  }).catch(() => {});
 }
 
 async function reResolveAndRetrySession(seq: number): Promise<void> {
@@ -1197,12 +1235,14 @@ function tryHtml5CandidateOnCurrentUrl(seq: number, idx: number): void {
     const curSec = audio.currentTime || 0;
     const durSec =
       Number.isFinite(audio.duration) && audio.duration > 1 ? audio.duration : sessionDurationSec;
-    if (!html5ConfirmedPlaying && !audio.paused && curSec >= baselineTimeSec + 0.25) {
+    if (!html5ConfirmedPlaying && !audio.paused && (curSec >= baselineTimeSec + 0.15 || playingFired)) {
       playingFired = true;
-      html5ConfirmedPlaying = true;
-      lockedEngine = 'html5';
+      if (curSec >= baselineTimeSec + 0.15) {
+        html5ConfirmedPlaying = true;
+        lockedEngine = 'html5';
+        clearHtmlStallWatchdog();
+      }
       clearHtmlLoadTimeout();
-      clearHtmlStallWatchdog();
       const durMs = Math.round(durSec * 1000);
       const posMs = Math.round(curSec * 1000);
       stampLocalMonotonicClock(posMs, true, sessionPlaybackSpeed, false);
@@ -1213,12 +1253,13 @@ function tryHtml5CandidateOnCurrentUrl(seq: number, idx: number): void {
       emitPlaybackStateEvent({
         state: 'PLAYING',
         isPlaying: true,
+        isBuffering: false,
         positionMs: posMs,
         durationMs: durMs,
         streamUrl: targetUrl,
       });
     }
-    if (html5ConfirmedPlaying && !audio.paused) {
+    if (!audio.paused && (html5ConfirmedPlaying || curSec > 0)) {
       stampLocalMonotonicClock(Math.round(curSec * 1000), true, sessionPlaybackSpeed, false);
       publishPlaybackProgress(curSec, durSec);
     }
@@ -1237,7 +1278,7 @@ function tryHtml5CandidateOnCurrentUrl(seq: number, idx: number): void {
         clearHtmlProgressTicker();
         return;
       }
-      if (!audio.paused && !audio.ended && html5ConfirmedPlaying) {
+      if (!audio.paused && !audio.ended && (html5ConfirmedPlaying || playingFired)) {
         const curSec = audio.currentTime || 0;
         const durSec =
           Number.isFinite(audio.duration) && audio.duration > 1 ? audio.duration : sessionDurationSec;
@@ -1291,30 +1332,29 @@ function tryHtml5CandidateOnCurrentUrl(seq: number, idx: number): void {
         1000
     );
 
-    if (html5ConfirmedPlaying || curSec >= baselineTimeSec + 0.25) {
+    if (html5ConfirmedPlaying || curSec >= baselineTimeSec + 0.15) {
       clearHtmlStallWatchdog();
       html5ConfirmedPlaying = true;
       lockedEngine = 'html5';
-      const posMs = Math.round(curSec * 1000);
-      stampLocalMonotonicClock(posMs, true, sessionPlaybackSpeed, false);
-      startHtmlProgressTicker();
-      if (sessionTrack) {
-        syncMediaSessionMetadata(sessionTrack, true);
-        syncMediaSessionPosition(durMs / 1000, posMs / 1000, sessionPlaybackSpeed);
-      }
-      emitPlaybackStateEvent({
-        state: 'PLAYING',
-        isPlaying: true,
-        positionMs: posMs,
-        durationMs: durMs,
-        streamUrl: targetUrl,
-      });
-      return;
+    } else {
+      baselineTimeSec = curSec;
+      armHtmlStallWatchdog();
     }
-
-    baselineTimeSec = curSec;
+    const posMs = Math.round(curSec * 1000);
+    stampLocalMonotonicClock(posMs, true, sessionPlaybackSpeed, false);
     startHtmlProgressTicker();
-    armHtmlStallWatchdog();
+    if (sessionTrack) {
+      syncMediaSessionMetadata(sessionTrack, true);
+      syncMediaSessionPosition(durMs / 1000, posMs / 1000, sessionPlaybackSpeed);
+    }
+    emitPlaybackStateEvent({
+      state: 'PLAYING',
+      isPlaying: true,
+      isBuffering: false,
+      positionMs: posMs,
+      durationMs: durMs,
+      streamUrl: targetUrl,
+    });
   };
 
   audio.onpause = () => {
@@ -1480,6 +1520,7 @@ async function startNativeCandidateAt(seq: number, idx: number): Promise<void> {
 
   activeEngine = 'native';
   nativeConfirmedPlaying = false;
+  nativeLoadingClearedForSession = false;
   candidateIndex = idx;
 
   const targetUrl = candidateUrls[idx];
@@ -1487,6 +1528,11 @@ async function startNativeCandidateAt(seq: number, idx: number): Promise<void> {
     evictBadCandidateUrl(targetUrl, true);
     recordCandidateDiagnostic(idx, targetUrl, 'native', 'Rejected non-audio stream candidate');
     void startNativeCandidateAt(seq, idx + 1);
+    return;
+  }
+  if (isHlsStreamUrl(targetUrl)) {
+    recordCandidateDiagnostic(idx, targetUrl, 'native', 'Routing HLS manifest to HTML5 hls.js');
+    activateHtml5ForCurrentCandidate(seq, idx);
     return;
   }
   const targetHeaders = sessionHeadersByUrl[targetUrl] || sessionDefaultHeaders;
@@ -1499,23 +1545,58 @@ async function startNativeCandidateAt(seq: number, idx: number): Promise<void> {
 
   if (typeof window !== 'undefined') {
     failoverWatchdogTimer = window.setTimeout(() => {
-      if (
-        seq !== bridgeSessionSeq ||
-        nativeConfirmedPlaying ||
-        lockedEngine === 'native' ||
-        activeEngine !== 'native' ||
-        candidateIndex !== idx
-      ) {
-        return;
-      }
-      evictBadCandidateUrl(targetUrl, true);
-      recordCandidateDiagnostic(
-        idx,
-        targetUrl,
-        'native',
-        `Native timeout ${NATIVE_FAILOVER_WATCHDOG_MS}ms`
-      );
-      activateHtml5ForCurrentCandidate(seq, idx);
+      void (async () => {
+        if (
+          seq !== bridgeSessionSeq ||
+          nativeConfirmedPlaying ||
+          lockedEngine === 'native' ||
+          activeEngine !== 'native' ||
+          candidateIndex !== idx
+        ) {
+          return;
+        }
+        try {
+          const snap = await MusicPlayback.getState();
+          if (seq !== bridgeSessionSeq || activeEngine !== 'native' || candidateIndex !== idx) {
+            return;
+          }
+          const realPosMs = typeof snap?.positionMs === 'number' ? snap.positionMs : 0;
+          if (snap?.takeoverActive && realPosMs > nativeBaselinePosMs + 150) {
+            nativeConfirmedPlaying = true;
+            nativeLoadingClearedForSession = true;
+            lockedEngine = 'native';
+            stopFallbackHtmlAudio(0);
+            const durSec =
+              typeof snap.durationSec === 'number' && snap.durationSec > 1
+                ? snap.durationSec
+                : sessionDurationSec;
+            stampLocalMonotonicClock(realPosMs, true, sessionPlaybackSpeed, false);
+            publishPlaybackProgress(realPosMs / 1000, durSec);
+            emitPlaybackStateEvent({
+              state: 'PLAYING',
+              isPlaying: true,
+              isBuffering: false,
+              positionMs: realPosMs,
+              durationMs: Math.round(durSec * 1000),
+              streamUrl: targetUrl,
+              sessionId: sessionPlaySessionId,
+              playSessionId: sessionPlaySessionId,
+              trackId: snap.trackId || sessionTrack?.id,
+            });
+            return;
+          }
+        } catch {
+          // continue to failover
+        }
+        evictBadCandidateUrl(targetUrl, true);
+        recordCandidateDiagnostic(
+          idx,
+          targetUrl,
+          'native',
+          `Native timeout ${NATIVE_FAILOVER_WATCHDOG_MS}ms`
+        );
+        activateHtml5ForCurrentCandidate(seq, idx);
+      })();
     }, NATIVE_FAILOVER_WATCHDOG_MS);
   }
 
@@ -1755,6 +1836,7 @@ export async function playNativeStream(options: {
   activeEngine = 'native';
   lockedEngine = null;
   nativeConfirmedPlaying = false;
+  nativeLoadingClearedForSession = false;
   freshReResolveAttempted = false;
   markUserToggleAction(true);
   diagnosticReasons = [];

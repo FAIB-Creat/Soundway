@@ -805,6 +805,35 @@ function extractArtistGroupsNormalized(artist?: string): string[][] {
     .filter((tokens) => tokens.length > 0);
 }
 
+function extractPrimaryArtist(artist?: string): string {
+  const raw = (artist || '').trim();
+  if (!raw) return '';
+  const first = raw
+    .split(/,|&|\/|;|\+|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|\bx\b|\bdan\b/i)[0]
+    ?.trim();
+  return first || raw;
+}
+
+function stripFeaturingForQuery(title?: string): string {
+  return (title || '')
+    .replace(/\((?:feat\.?|ft\.?|featuring)[^)]*\)/gi, ' ')
+    .replace(/\[(?:feat\.?|ft\.?|featuring)[^\]]*\]/gi, ' ')
+    .replace(/\b(?:feat\.?|ft\.?|featuring)\b.*$/i, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function buildPrimarySearchQuery(
+  title?: string,
+  artist?: string,
+  fallbackQuery = ''
+): string {
+  const cleanTitle = stripFeaturingForQuery(title);
+  const primaryArtist = extractPrimaryArtist(artist);
+  const combined = [cleanTitle, primaryArtist].filter(Boolean).join(' ').trim();
+  return combined || (fallbackQuery || '').trim();
+}
+
 /**
  * Evaluates a candidate upload by BOTH title and channelName/author:
  * - Hard-rejects cover/voice/altered uploads (including when keyword appears in channelName)
@@ -865,7 +894,8 @@ export function evaluateOfficialArtistAndCover(
     return -1;
   }
 
-  const reqTitleNorm = normalizeMatchPlain(requestedTitle);
+  const reqTitleForTokens = stripFeaturingForQuery(requestedTitle) || requestedTitle;
+  const reqTitleNorm = normalizeMatchPlain(reqTitleForTokens);
   const candTitleNorm = normalizeMatchPlain(candTitle);
   if (reqTitleNorm) {
     const reqTokens = reqTitleNorm
@@ -926,7 +956,10 @@ export function evaluateOfficialArtistAndCover(
 
     if (candChannel.trim()) {
       const officialChannelMatch =
-        artistMatchesChannel || ((isVevoChannel || isOfficialLabel) && (artistMatchesTitle || isOfficialLabel));
+        artistMatchesChannel ||
+        ((isVevoChannel || isOfficialLabel) && (artistMatchesTitle || isOfficialLabel)) ||
+        (isTopicChannel &&
+          (artistMatchesTitle || (chanLower.includes('various artists') && artistGroups.length >= 2)));
       if (!officialChannelMatch && !(allowArtistInTitleFallback && artistMatchesTitle)) {
         return -1;
       }
@@ -2204,10 +2237,7 @@ async function resolveFromSoundCloud(
     if (!clientId || opts?.signal?.aborted) return null;
 
     const requestedTitle = opts?.expectedTitle || query;
-    const searchTerm = [opts?.expectedTitle, opts?.expectedArtist]
-      .filter(Boolean)
-      .join(' ')
-      .trim() || query;
+    const searchTerm = buildPrimarySearchQuery(opts?.expectedTitle, opts?.expectedArtist, query);
     const scHeaders = {
       'User-Agent': WEB_USER_AGENT,
       Referer: 'https://soundcloud.com/',
@@ -2526,10 +2556,7 @@ async function resolveFromJioSaavn(
 ): Promise<ResolvedAudioStream | null> {
   try {
     const requestedTitle = opts?.expectedTitle || query;
-    const searchQuery = [opts?.expectedTitle, opts?.expectedArtist]
-      .filter(Boolean)
-      .join(' ')
-      .trim() || query;
+    const searchQuery = buildPrimarySearchQuery(opts?.expectedTitle, opts?.expectedArtist, query);
     if (!searchQuery || opts?.signal?.aborted) return null;
 
     const endpoints = [
@@ -2714,10 +2741,7 @@ async function resolveFromNetEase(
   if (opts?.metadataOnly) return null;
   try {
     const requestedTitle = opts?.expectedTitle || query;
-    const searchQuery = [opts?.expectedTitle, opts?.expectedArtist]
-      .filter(Boolean)
-      .join(' ')
-      .trim() || query;
+    const searchQuery = buildPrimarySearchQuery(opts?.expectedTitle, opts?.expectedArtist, query);
     if (!searchQuery || opts?.signal?.aborted) return null;
 
     const neHeaders = {
@@ -2885,19 +2909,25 @@ export async function resolveAudioStreamMultiSource(
       );
     };
 
+    const searchQuery = buildPrimarySearchQuery(
+      options?.expectedTitle,
+      options?.expectedArtist,
+      trimmed
+    );
+
     const winnerPromise = Promise.any([
       requireWinner(
-        () => resolveFromYouTubeInnerTube(trimmed, preferredVideoId, raceOpts),
+        () => resolveFromYouTubeInnerTube(searchQuery, preferredVideoId, raceOpts),
         'youtube_innertube'
       ),
-      requireWinner(() => resolveFromJioSaavn(trimmed, raceOpts), 'jiosaavn'),
-      requireWinner(() => resolveFromSoundCloud(trimmed, raceOpts), 'soundcloud'),
-      requireWinner(() => resolveFromNetEase(trimmed, raceOpts), 'netease'),
+      requireWinner(() => resolveFromJioSaavn(searchQuery, raceOpts), 'jiosaavn'),
+      requireWinner(() => resolveFromSoundCloud(searchQuery, raceOpts), 'soundcloud'),
+      requireWinner(() => resolveFromNetEase(searchQuery, raceOpts), 'netease'),
       requireWinner(
         () => Promise.any([
-          requireWinner(() => resolveFromPipedPool(trimmed, preferredVideoId, raceOpts), 'piped'),
+          requireWinner(() => resolveFromPipedPool(searchQuery, preferredVideoId, raceOpts), 'piped'),
           requireWinner(
-            () => resolveFromInvidiousProxiedPool(trimmed, preferredVideoId, raceOpts),
+            () => resolveFromInvidiousProxiedPool(searchQuery, preferredVideoId, raceOpts),
             'invidious'
           ),
         ]),
@@ -2958,7 +2988,7 @@ export async function resolveAudioStream(
       const optsObj = typeof artistOrOptions === 'object' ? artistOrOptions : undefined;
       const title = (titleOrTrack.title || '').trim();
       const artist = (titleOrTrack.artist || '').trim();
-      const query = `${title} ${artist}`.trim();
+      const query = buildPrimarySearchQuery(title, artist);
       const dur = titleOrTrack.officialDuration || titleOrTrack.duration || null;
       return await resolveAudioStreamMultiSource(query, titleOrTrack.youtubeVideoId, {
         expectedTitle: title,
@@ -2972,7 +3002,7 @@ export async function resolveAudioStream(
 
     const title = titleOrTrack || '';
     const artist = typeof artistOrOptions === 'string' ? artistOrOptions : '';
-    const query = `${title} ${artist}`.trim();
+    const query = buildPrimarySearchQuery(title, artist);
     return await resolveAudioStreamMultiSource(query, preferredVideoId, {
       expectedTitle: title,
       expectedArtist: artist,

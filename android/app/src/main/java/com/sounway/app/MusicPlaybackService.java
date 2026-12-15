@@ -159,6 +159,7 @@ public class MusicPlaybackService extends Service {
     public static final String EXTRA_NEXT_DURATION_MS = "nextDurationMs";
     public static final String EXTRA_NEXT_HEADERS = "nextHeaders";
     public static final String EXTRA_UP_NEXT_QUEUE = "upNextQueue";
+    public static final String EXTRA_FROM_BRIDGE = "fromBridge";
 
     private static final int DEFAULT_ISLAND_OFFSET_DP = 0;
     private static final int MIN_ISLAND_OFFSET_DP = -12;
@@ -316,7 +317,7 @@ public class MusicPlaybackService extends Service {
     private final ExecutorService artworkExecutor = Executors.newSingleThreadExecutor();
 
     private static final long PREPARE_TIMEOUT_MS = 5000L;
-    private static final long ADVANCE_TIMEOUT_MS = 2500L;
+    private static final long ADVANCE_TIMEOUT_MS = 3500L;
     private static final long USER_TOGGLE_LOCK_MS = 800L;
     private static final long OUTGOING_FADE_MS = 140L;
     private static final long INCOMING_RAMP_MS = 320L;
@@ -517,26 +518,20 @@ public class MusicPlaybackService extends Service {
                     long dur = Math.max(currentDurationMs, Math.max(0L, nativePlayer.getDuration()));
                     if (dur > 0) currentDurationMs = dur;
 
-                    if (!nativeAdvanceConfirmed) {
-                        if (pos >= playbackBaselinePosMs + 250L
-                                && (currentDurationMs <= 0L || currentDurationMs >= 70_000L)) {
-                            nativeAdvanceConfirmed = true;
-                            cancelAdvanceTimeout();
-                            isLoading = false;
-                            isPlaying = true;
-                            lastPositionMs = pos;
-                            lastPositionSyncedAtElapsed = SystemClock.elapsedRealtime();
-                            acquireLocks();
-                            updateMediaSessionAndNotification();
-                            updateOutsideAppOverlay();
-                            emitStateToBridge("PLAYING", null);
-                        }
-                        mainHandler.postDelayed(this, 80L);
-                        return;
-                    }
-
+                    isLoading = false;
+                    isPlaying = true;
                     lastPositionMs = pos;
                     lastPositionSyncedAtElapsed = SystemClock.elapsedRealtime();
+
+                    if (!nativeAdvanceConfirmed
+                            && pos > playbackBaselinePosMs + 150L
+                            && (currentDurationMs <= 0L || currentDurationMs >= 70_000L)) {
+                        nativeAdvanceConfirmed = true;
+                        cancelAdvanceTimeout();
+                        acquireLocks();
+                        updateMediaSessionAndNotification();
+                        updateOutsideAppOverlay();
+                    }
                     emitStateToBridge("PLAYING", null);
                 }
                 mainHandler.postDelayed(this, 100L);
@@ -801,7 +796,11 @@ public class MusicPlaybackService extends Service {
                 handleUserPlayAction();
             } else if (ACTION_PAUSE.equals(action)) {
                 if (!foregroundStarted) ensureForegroundStarted();
-                handleUserPauseAction();
+                if (intent.getBooleanExtra(EXTRA_FROM_BRIDGE, false)) {
+                    pauseNativeFromBridge();
+                } else {
+                    handleUserPauseAction();
+                }
             } else if (ACTION_TOGGLE_PLAY_PAUSE.equals(action)) {
                 if (!foregroundStarted) ensureForegroundStarted();
                 togglePlayPause();
@@ -1431,20 +1430,21 @@ public class MusicPlaybackService extends Service {
                     isLoading = false;
                     lastPositionSyncedAtElapsed = SystemClock.elapsedRealtime();
                     acquireLocks();
-                    startPositionTicker();
                     updateMediaSessionAndNotification();
                     updateOutsideAppOverlay();
                     emitStateToBridge("PLAYING", null);
+                    startPositionTicker();
                 } else {
                     playbackBaselinePosMs = safeGetNativePosition();
                     isPlaying = true;
-                    isLoading = true;
+                    isLoading = false;
+                    lastPositionSyncedAtElapsed = SystemClock.elapsedRealtime();
                     acquireLocks();
-                    startPositionTicker();
-                    scheduleAdvanceTimeout(nativePlayerSeq, activeNativeSessionId, activeTrackId, nativePlayer, playbackBaselinePosMs);
                     updateMediaSessionAndNotification();
                     updateOutsideAppOverlay();
-                    emitStateToBridge("LOADING", null);
+                    emitStateToBridge("PLAYING", null);
+                    startPositionTicker();
+                    scheduleAdvanceTimeout(nativePlayerSeq, activeNativeSessionId, activeTrackId, nativePlayer, playbackBaselinePosMs);
                 }
             } catch (Throwable startEx) {
                 nativePlayerPrepared = false;
@@ -1475,6 +1475,35 @@ public class MusicPlaybackService extends Service {
             startNativeTakeoverPlayer(currentStreamUrl, estimatedPositionMs(), activePlaySessionId, activeTrackId);
         }
         dispatchMediaAction("play", 0L);
+    }
+
+    private void pauseNativeFromBridge() {
+        cancelPrepareTimeout();
+        cancelAdvanceTimeout();
+        cancelVolumeRamp();
+        isDucked = false;
+        playbackWanted = false;
+        playbackStartedAtElapsed = 0L;
+        isPlaying = false;
+        isLoading = false;
+        stopPositionTicker();
+        final MediaPlayer targetMp = nativePlayer;
+        if (targetMp != null && nativePlayerPrepared) {
+            try {
+                lastPositionMs = safeGetNativePosition();
+                lastPositionSyncedAtElapsed = SystemClock.elapsedRealtime();
+                if (targetMp.isPlaying()) {
+                    targetMp.pause();
+                }
+                float audibleVol = currentVolume > 0.01f ? Math.min(1.0f, currentVolume) : 1.0f;
+                targetMp.setVolume(audibleVol, audibleVol);
+            } catch (Exception ignored) {}
+        } else if (targetMp != null) {
+            releaseNativePlayerOnly();
+        }
+        releaseLocks();
+        updateMediaSessionAndNotification();
+        updateOutsideAppOverlay();
     }
 
     private void handleUserPauseAction() {
@@ -1994,6 +2023,24 @@ public class MusicPlaybackService extends Service {
                         || nativeAdvanceConfirmed) {
                     return;
                 }
+                long realPos = 0L;
+                boolean mpPlaying = false;
+                try {
+                    mpPlaying = expectedMp.isPlaying();
+                    realPos = Math.max(0L, expectedMp.getCurrentPosition());
+                } catch (Throwable ignored) {}
+                if (mpPlaying && realPos > expectedStartMs + 150L) {
+                    nativeAdvanceConfirmed = true;
+                    isLoading = false;
+                    isPlaying = true;
+                    lastPositionMs = realPos;
+                    lastPositionSyncedAtElapsed = SystemClock.elapsedRealtime();
+                    acquireLocks();
+                    updateMediaSessionAndNotification();
+                    updateOutsideAppOverlay();
+                    emitStateToBridge("PLAYING", null);
+                    return;
+                }
                 cancelPrepareTimeout();
                 stopPositionTicker();
                 releaseNativePlayerOnly();
@@ -2003,7 +2050,7 @@ public class MusicPlaybackService extends Service {
                     isLoading = false;
                     updateMediaSessionAndNotification();
                     updateOutsideAppOverlay();
-                    emitStateToBridge("ERROR", "MediaPlayer stalled >2500ms without advancing");
+                    emitStateToBridge("ERROR", "MediaPlayer stalled >3500ms without advancing");
                 }
             } catch (Throwable ignored) {}
         };
@@ -2251,14 +2298,19 @@ public class MusicPlaybackService extends Service {
 
                     if (playbackWanted) {
                         try {
+                            cancelVolumeRamp();
+                            player.setVolume(preparedVol, preparedVol);
                             player.start();
                             playbackStartedAtElapsed = SystemClock.elapsedRealtime();
                             cancelVolumeRamp();
                             player.setVolume(preparedVol, preparedVol);
                             nativeAdvanceConfirmed = false;
-                            isLoading = true;
+                            isLoading = false;
                             isPlaying = true;
                             acquireLocks();
+                            updateMediaSessionAndNotification();
+                            updateOutsideAppOverlay();
+                            emitStateToBridge("PLAYING", null);
                             startPositionTicker();
                             scheduleAdvanceTimeout(seq, sessionGuard, trackGuard, player, playbackBaselinePosMs);
                         } catch (Throwable startEx) {
@@ -2268,6 +2320,8 @@ public class MusicPlaybackService extends Service {
                                 releaseLocks();
                                 isPlaying = false;
                                 isLoading = false;
+                                updateMediaSessionAndNotification();
+                                updateOutsideAppOverlay();
                                 emitStateToBridge("ERROR", "MediaPlayer start failed");
                             }
                         }
@@ -2275,10 +2329,10 @@ public class MusicPlaybackService extends Service {
                         isLoading = false;
                         isPlaying = false;
                         releaseLocks();
+                        updateMediaSessionAndNotification();
+                        updateOutsideAppOverlay();
                         emitStateToBridge("PAUSED", null);
                     }
-                    updateMediaSessionAndNotification();
-                    updateOutsideAppOverlay();
                 } catch (Throwable ignored) {}
             });
 

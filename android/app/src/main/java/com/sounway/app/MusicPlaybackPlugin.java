@@ -44,6 +44,7 @@ public class MusicPlaybackPlugin extends Plugin {
                 payload.put("trackId", trackId != null ? trackId : "");
                 payload.put("state", stateName);
                 payload.put("isPlaying", isPlaying);
+                payload.put("isBuffering", "LOADING".equals(stateName));
                 payload.put("positionMs", positionMs);
                 payload.put("durationMs", durationMs);
                 payload.put("durationSec", durationMs / 1000.0d);
@@ -384,6 +385,7 @@ public class MusicPlaybackPlugin extends Plugin {
             if (context != null) {
                 Intent intent = new Intent(context, MusicPlaybackService.class);
                 intent.setAction(MusicPlaybackService.ACTION_PAUSE);
+                intent.putExtra(MusicPlaybackService.EXTRA_FROM_BRIDGE, true);
                 startServiceSafely(context, intent);
             }
             call.resolve();

@@ -1085,6 +1085,19 @@ export default function App() {
         });
         return;
       }
+      if (
+        !snap.isPlaying &&
+        userIntentPlayRef.current &&
+        shouldAutoPlayRef.current &&
+        now - lastTrackDispatchAtRef.current < 4500 &&
+        snap.currentTime <= 0.15
+      ) {
+        setEngineState({
+          ...snap,
+          isPlaying: true,
+        });
+        return;
+      }
       setEngineState(snap);
     });
     const unsubAutoDisable = soundclubEngine.subscribeEightDAutoDisable((msg) => {
@@ -1439,6 +1452,9 @@ export default function App() {
 
       lastUserActionAtRef.current = Date.now();
       userActionIntentRef.current = true;
+      userIntentPlayRef.current = true;
+      shouldAutoPlayRef.current = true;
+      soundclubEngine.setUserIntentPlay(true);
       markUserToggleAction(true);
       setTrackTransitionDir(options?.direction ?? 1);
       currentTrackRef.current = track;
@@ -1699,6 +1715,7 @@ export default function App() {
           userIntentPlayRef.current = false;
           shouldAutoPlayRef.current = false;
           userActionIntentRef.current = null;
+          soundclubEngine.setUserIntentPlay(false);
           engineIsLoadingRef.current = false;
           engineIsPlayingRef.current = false;
           setEngineState((prev) => ({
@@ -1746,6 +1763,7 @@ export default function App() {
           markUserToggleAction(true);
           userIntentPlayRef.current = true;
           shouldAutoPlayRef.current = true;
+          soundclubEngine.setUserIntentPlay(true);
           soundclubEngine.unlockAudioForUserGesture();
           return;
         }
@@ -1762,6 +1780,7 @@ export default function App() {
           } else {
             userIntentPlayRef.current = true;
             shouldAutoPlayRef.current = true;
+            soundclubEngine.setUserIntentPlay(true);
             soundclubEngine.unlockAudioForUserGesture();
           }
           if (effectOverride) {
@@ -1772,10 +1791,13 @@ export default function App() {
         }
       }
 
-      // Immediate synchronous audio abort, stop & HTMLAudio unlock inside user gesture BEFORE any work/await
       playAbortControllerRef.current?.abort();
+      lastUserActionAtRef.current = Date.now();
+      userActionIntentRef.current = true;
+      markUserToggleAction(true);
       userIntentPlayRef.current = true;
       shouldAutoPlayRef.current = true;
+      soundclubEngine.setUserIntentPlay(true);
       if (isNativeAndroidPlatform()) {
         stopNativePlaybackImmediateForSwitch();
       }
@@ -2038,8 +2060,12 @@ export default function App() {
     (fromAutoEnded = false) => {
       if (!fromAutoEnded) {
         playAbortControllerRef.current?.abort();
+        lastUserActionAtRef.current = Date.now();
+        userActionIntentRef.current = true;
+        markUserToggleAction(true);
         userIntentPlayRef.current = true;
         shouldAutoPlayRef.current = true;
+        soundclubEngine.setUserIntentPlay(true);
         if (isNativeAndroidPlatform()) {
           stopNativePlaybackImmediateForSwitch();
         }
@@ -2169,8 +2195,12 @@ export default function App() {
   );
 
   const handlePrevTrack = useCallback(() => {
+    lastUserActionAtRef.current = Date.now();
+    userActionIntentRef.current = true;
+    markUserToggleAction(true);
     userIntentPlayRef.current = true;
     shouldAutoPlayRef.current = true;
+    soundclubEngine.setUserIntentPlay(true);
     soundclubEngine.unlockAudioForUserGesture();
 
     const activeQueue = queueRef.current;
@@ -2186,8 +2216,11 @@ export default function App() {
     }
 
     playAbortControllerRef.current?.abort();
+    lastUserActionAtRef.current = Date.now();
+    userActionIntentRef.current = true;
     userIntentPlayRef.current = true;
     shouldAutoPlayRef.current = true;
+    soundclubEngine.setUserIntentPlay(true);
     markUserToggleAction(true);
     if (isNativeAndroidPlatform()) {
       stopNativePlaybackImmediateForSwitch();
