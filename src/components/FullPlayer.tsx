@@ -688,7 +688,11 @@ export const FullPlayer = memo(function FullPlayer({
 
   const expectedDurationRef = useRef<number>(duration > 20 ? duration : track.duration);
   const latestCurrentTimeRef = useRef(currentTime);
-  latestCurrentTimeRef.current = currentTime;
+  const lastTimeSyncAtRef = useRef<number>(Date.now());
+  if (Math.abs(currentTime - latestCurrentTimeRef.current) > 0.001) {
+    latestCurrentTimeRef.current = currentTime;
+    lastTimeSyncAtRef.current = Date.now();
+  }
 
   useEffect(() => {
     expectedDurationRef.current = duration > 20 ? duration : track.duration;
@@ -873,13 +877,20 @@ export const FullPlayer = memo(function FullPlayer({
       const propTime = Number.isFinite(latestCurrentTimeRef.current)
         ? Math.max(0, latestCurrentTimeRef.current)
         : 0;
+      const elapsedSincePropSync = isPlaying
+        ? Math.min(0.35, Math.max(0, (Date.now() - lastTimeSyncAtRef.current) / 1000))
+        : 0;
+      const propInterpolated = propTime + elapsedSincePropSync;
+
       let directRawTime: number;
       if (isNativeAndroid) {
         const nativeSec = authMs > 0 ? Math.max(0, authMs / 1000) : 0;
         directRawTime =
-          nativeSec > 0 && !(propTime - nativeSec > 1.0)
-            ? nativeSec
-            : Math.max(nativeSec, propTime);
+          nativeSec > 0 && Math.abs(propInterpolated - nativeSec) <= 0.75
+            ? Math.max(nativeSec, propInterpolated)
+            : propInterpolated > 0
+            ? propInterpolated
+            : nativeSec;
       } else {
         const elTime =
           audioEl && Number.isFinite(audioEl.currentTime)
@@ -888,13 +899,13 @@ export const FullPlayer = memo(function FullPlayer({
         directRawTime =
           elTime > 0
             ? elTime
-            : Math.max(0, authMs > 0 ? authMs / 1000 : clock.time || propTime);
+            : Math.max(0, authMs > 0 ? authMs / 1000 : clock.time || propInterpolated);
       }
 
       const jumpDelta =
         lastDirectRawTime >= 0 ? Math.abs(directRawTime - lastDirectRawTime) : 1;
 
-      if (frozen || anchorRawTime < 0 || jumpDelta > 0.18) {
+      if (frozen || anchorRawTime < 0 || jumpDelta > 0.25) {
         anchorRawTime = directRawTime;
         anchorPerfAt = now;
         lastLiveTime = directRawTime;
@@ -912,7 +923,7 @@ export const FullPlayer = memo(function FullPlayer({
         : 0;
       const rawInterpolated = Math.max(0, anchorRawTime + deltaSec);
       const liveTime =
-        frozen || jumpDelta > 0.18
+        frozen || jumpDelta > 0.25
           ? rawInterpolated
           : rawInterpolated < lastLiveTime && lastLiveTime - rawInterpolated < 0.045
           ? lastLiveTime
@@ -951,10 +962,26 @@ export const FullPlayer = memo(function FullPlayer({
         const activeSpans = lineWordSpanRefs.current[timeline.activeIndex];
         if (activeSpans) {
           const wordCount = meta.words.length;
+          const activeLineObj = lines[timeline.activeIndex];
+          const nextLineObj = lines[timeline.activeIndex + 1];
+          const lineStartSec = activeLineObj ? activeLineObj.time : 0;
+          const lineEndSec = nextLineObj
+            ? Math.max(lineStartSec + 0.35, nextLineObj.time)
+            : Math.max(lineStartSec + 0.35, totalDur > lineStartSec ? totalDur : lineStartSec + 4);
+          const fallbackLineProg = Math.max(
+            0,
+            Math.min(1, (calibratedTime - lineStartSec) / Math.max(0.35, lineEndSec - lineStartSec))
+          );
+
           for (let wPos = 0; wPos < wordCount; wPos++) {
             const span = activeSpans[wPos];
             if (!span) continue;
-            const wordProg = computeExactEnhancedWordProgress(meta.words[wPos], calibratedTime);
+            const wSlot = meta.words[wPos];
+            let wordProg =
+              typeof wSlot.exactStartTime === 'number' && typeof wSlot.exactEndTime === 'number'
+                ? computeExactEnhancedWordProgress(wSlot, calibratedTime)
+                : Math.max(0, Math.min(1, fallbackLineProg * wordCount - wPos));
+            if (!Number.isFinite(wordProg)) wordProg = 0;
             const pctStr = `${(Math.max(0, Math.min(1, wordProg)) * 100).toFixed(1)}%`;
             if (span.dataset.p !== pctStr) {
               span.style.setProperty('--p', pctStr);
@@ -981,7 +1008,11 @@ export const FullPlayer = memo(function FullPlayer({
     syncWordSweepRef.current = runFrame;
 
     const tick = () => {
-      runFrame();
+      try {
+        runFrame();
+      } catch {
+        // keep loop alive across transient DOM errors
+      }
       if (document.visibilityState !== 'hidden' && isPlaying && lyricsOpen) {
         rafId = requestAnimationFrame(tick);
       } else {
@@ -999,10 +1030,24 @@ export const FullPlayer = memo(function FullPlayer({
     };
 
     const unsubProgress = soundclubEngine.subscribeProgress(() => {
-      if (!rafId) {
+      try {
         runFrame();
+      } catch {
+        // ignore transient errors
       }
     });
+
+    const intervalId =
+      isPlaying && lyricsOpen
+        ? window.setInterval(() => {
+            if (document.visibilityState === 'hidden') return;
+            try {
+              runFrame();
+            } catch {
+              // ignore transient errors
+            }
+          }, 50)
+        : null;
 
     document.addEventListener('visibilitychange', handleVis);
     if (document.visibilityState !== 'hidden' && isPlaying && lyricsOpen) {
@@ -1014,6 +1059,7 @@ export const FullPlayer = memo(function FullPlayer({
       syncWordSweepRef.current = null;
       document.removeEventListener('visibilitychange', handleVis);
       unsubProgress();
+      if (intervalId !== null) window.clearInterval(intervalId);
       if (rafId) cancelAnimationFrame(rafId);
     };
   }, [
@@ -1054,7 +1100,7 @@ export const FullPlayer = memo(function FullPlayer({
   );
 
   const registerUserLyricScroll = useCallback(() => {
-    userScrollingUntilRef.current = Date.now() + 2500;
+    userScrollingUntilRef.current = Date.now() + 2200;
     if (relockTimerRef.current !== null) {
       window.clearTimeout(relockTimerRef.current);
     }
@@ -1063,7 +1109,7 @@ export const FullPlayer = memo(function FullPlayer({
       if (Date.now() >= userScrollingUntilRef.current) {
         scrollToActiveLyric('smooth');
       }
-    }, 2550);
+    }, 2250);
   }, [scrollToActiveLyric]);
 
   useEffect(() => {

@@ -523,6 +523,13 @@ export function parseLrcLyrics(lrc: string): SyncedLyricLine[] {
 
   const sorted = parsed.sort((a, b) => a.time - b.time);
 
+  // Enforce strictly increasing timestamps so duplicate LRC tags never collapse word progress
+  for (let i = 1; i < sorted.length; i++) {
+    if (sorted[i].time <= sorted[i - 1].time) {
+      sorted[i].time = Number((sorted[i - 1].time + 0.35).toFixed(3));
+    }
+  }
+
   // Clamp last Enhanced LRC word endTime cleanly before next line starts
   for (let i = 0; i < sorted.length - 1; i++) {
     const words = sorted[i].words;
@@ -2323,7 +2330,9 @@ export function computeExactEnhancedWordProgress(
   }
 
   const spanSec = Math.max(0.04, wInfo.exactEndTime - wInfo.exactStartTime);
-  return Math.max(0, Math.min(1, (liveTime - wInfo.exactStartTime) / spanSec));
+  const raw = (liveTime - wInfo.exactStartTime) / spanSec;
+  if (!Number.isFinite(raw)) return 0;
+  return Math.max(0, Math.min(1, raw));
 }
 
 export function computePrecisionWordProgress(
@@ -2375,15 +2384,22 @@ export function evaluateLyricsTimeline(
     };
   }
 
-  const maxRawTime = lines.reduce((m, l) => (l && l.time > m ? l.time : m), 0);
+  const maxRawTime = lines.reduce((m, l) => (l && Number.isFinite(l.time) && l.time > m ? l.time : m), 0);
   const shouldScaleMsToSec =
     maxRawTime > 1000 && (!totalDuration || totalDuration < 1000);
-  const normalizedLines = shouldScaleMsToSec
-    ? lines.map((l) => ({ ...l, time: l.time / 1000 }))
-    : lines;
+  const normalizedLines: SyncedLyricLine[] = lines.map((l) => ({
+    ...l,
+    time: Number.isFinite(l.time) ? (shouldScaleMsToSec ? l.time / 1000 : l.time) : 0,
+  }));
+  normalizedLines.sort((a, b) => a.time - b.time);
+  for (let i = 1; i < normalizedLines.length; i++) {
+    if (normalizedLines[i].time <= normalizedLines[i - 1].time) {
+      normalizedLines[i].time = Number((normalizedLines[i - 1].time + 0.35).toFixed(3));
+    }
+  }
 
-  const time = Math.max(0, effectiveTime);
-  const lookahead = time + 0.15;
+  const time = Number.isFinite(effectiveTime) ? Math.max(0, effectiveTime) : 0;
+  const lookahead = time + 0.12;
 
   // Long instrumental intro (> 4s) before first vocal line enters
   if (normalizedLines[0].time > 4 && lookahead < normalizedLines[0].time) {
