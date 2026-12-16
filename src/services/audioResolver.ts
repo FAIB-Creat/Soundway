@@ -23,6 +23,7 @@ export interface ResolvedAudioStream {
   headers?: Record<string, string>;
   headersByUrl?: Record<string, Record<string, string>>;
   skipSegments?: SkipSegment[];
+  resolvedAt?: number;
 }
 
 export interface ResolveAudioOptions {
@@ -33,6 +34,19 @@ export interface ResolveAudioOptions {
   signal?: AbortSignal;
   metadataOnly?: boolean;
   bypassCache?: boolean;
+  maxAgeMs?: number;
+}
+
+export const DEFAULT_STREAM_MAX_AGE_MS = 12 * 60 * 1000;
+
+export function isResolvedStreamStale(
+  resolvedAt?: number,
+  maxAgeMs = DEFAULT_STREAM_MAX_AGE_MS
+): boolean {
+  if (typeof resolvedAt !== 'number' || !Number.isFinite(resolvedAt) || resolvedAt <= 0) {
+    return true;
+  }
+  return Date.now() - resolvedAt >= maxAgeMs;
 }
 
 const STEP_B_TIMEOUT_MS = 4500;
@@ -220,6 +234,7 @@ let memScClientId: { id: string; expiresAt: number } | null = null;
 interface CachedStreamRecord {
   stream: ResolvedAudioStream;
   expiresAt: number;
+  resolvedAt?: number;
 }
 
 const memStreamCache = new Map<string, CachedStreamRecord>();
@@ -280,12 +295,15 @@ function isCacheableResolvedStream(stream: ResolvedAudioStream | null | undefine
   return true;
 }
 
-function readCachedResolvedStream(cacheKey: string): ResolvedAudioStream | null {
+function readCachedResolvedStream(cacheKey: string, maxAgeMs?: number): ResolvedAudioStream | null {
   const now = Date.now();
   const mem = memStreamCache.get(cacheKey);
   if (mem) {
-    if (mem.expiresAt > now && isCacheableResolvedStream(mem.stream)) {
-      return mem.stream;
+    const resolvedAt = mem.resolvedAt ?? mem.stream.resolvedAt;
+    const staleByMaxAge =
+      typeof maxAgeMs === 'number' && maxAgeMs > 0 && isResolvedStreamStale(resolvedAt, maxAgeMs);
+    if (mem.expiresAt > now && !staleByMaxAge && isCacheableResolvedStream(mem.stream)) {
+      return resolvedAt && !mem.stream.resolvedAt ? { ...mem.stream, resolvedAt } : mem.stream;
     }
     memStreamCache.delete(cacheKey);
   }
@@ -298,11 +316,15 @@ function readCachedResolvedStream(cacheKey: string): ResolvedAudioStream | null 
     if (!entry || typeof entry.expiresAt !== 'number' || entry.expiresAt <= now) {
       return null;
     }
+    const resolvedAt = entry.resolvedAt ?? entry.stream?.resolvedAt;
+    if (typeof maxAgeMs === 'number' && maxAgeMs > 0 && isResolvedStreamStale(resolvedAt, maxAgeMs)) {
+      return null;
+    }
     if (!isCacheableResolvedStream(entry.stream)) {
       return null;
     }
     memStreamCache.set(cacheKey, entry);
-    return entry.stream;
+    return resolvedAt && !entry.stream.resolvedAt ? { ...entry.stream, resolvedAt } : entry.stream;
   } catch {
     return null;
   }
@@ -311,9 +333,15 @@ function readCachedResolvedStream(cacheKey: string): ResolvedAudioStream | null 
 function writeCachedResolvedStream(cacheKey: string, stream: ResolvedAudioStream): void {
   if (!isCacheableResolvedStream(stream)) return;
   const now = Date.now();
+  const resolvedAt = stream.resolvedAt ?? now;
+  const stampedStream: ResolvedAudioStream = {
+    ...stream,
+    resolvedAt,
+  };
   const record: CachedStreamRecord = {
-    stream,
+    stream: stampedStream,
     expiresAt: now + STREAM_CACHE_TTL_MS,
+    resolvedAt,
   };
   if (memStreamCache.has(cacheKey)) memStreamCache.delete(cacheKey);
   memStreamCache.set(cacheKey, record);
@@ -1326,6 +1354,7 @@ function buildResolvedStream(
     backupUrls,
     candidateUrls: uniqueUrls,
     source,
+    resolvedAt: Date.now(),
     ...(durationSec && durationSec > 0 ? { durationSec } : {}),
     ...(headers ? { headers } : {}),
     ...(Object.keys(resolvedHeadersByUrl).length > 0 ? { headersByUrl: resolvedHeadersByUrl } : {}),
@@ -2883,7 +2912,7 @@ export async function resolveAudioStreamMultiSource(
 
     const cacheKey = buildStreamCacheKey(trimmed, preferredVideoId, options);
     if (!options?.bypassCache) {
-      const cached = readCachedResolvedStream(cacheKey);
+      const cached = readCachedResolvedStream(cacheKey, options?.maxAgeMs);
       if (cached) {
         return cached;
       }

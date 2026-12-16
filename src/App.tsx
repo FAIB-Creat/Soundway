@@ -10,6 +10,7 @@ import {
   ARTWORK_CACHE_STORAGE_KEY,
   buildPersonalizedHomeShelves,
   deduplicateTracksByTitle,
+  evictCatalogStreamCacheUrl,
   fetchExploreEraOrGenre,
   fetchPersonalizedRecommendations,
   fetchSmartAutoDjExpansion,
@@ -85,14 +86,17 @@ import {
   canDrawOverlayPermission,
   getActiveTrackState,
   getNativeIslandCapability,
+  hotSwapNativeActiveTrackStream,
   isNativeAndroidPlatform,
   markUserToggleAction,
   moveNativeAppToBackground,
   pauseNativeStream,
   registerAuthoritativePositionProvider,
   registerNativeAppActiveListener,
+  registerNativeFreshStreamRequestListener,
   registerNativeMediaActionHandlers,
   registerNativePlaybackStateListener,
+  registerNativeScreenStateListener,
   requestOverlayPermission,
   setNativePlaybackSpeed,
   setNextTrack,
@@ -105,12 +109,17 @@ import {
   syncNativePlaybackState,
   updateNativeMetadata,
   type NativeIslandCapability,
+  type NativeRequestFreshStreamEvent,
   type NativeTakeoverSnapshot,
   type NativeTrackAdvancedEvent,
 } from './services/nativePlaybackBridge';
 import {
+  DEFAULT_STREAM_MAX_AGE_MS,
+  evictStreamCacheUrl,
   extractIntroSkipSec,
+  isResolvedStreamStale,
   purgeLegacyAudioResolverCaches,
+  resolveAudioStream,
 } from './services/audioResolver';
 import type {
   ActiveTab,
@@ -1119,6 +1128,8 @@ export default function App() {
   const playAbortControllerRef = useRef<AbortController | null>(null);
   const skipDebounceTimerRef = useRef<number | null>(null);
   const lastTrackDispatchAtRef = useRef(0);
+  const streamResolvedAtRef = useRef<Map<string, number>>(new Map());
+  const freshStreamRecoveryInFlightRef = useRef<string | null>(null);
   const mainScrollRef = useRef<HTMLElement | null>(null);
   const playlistsRef = useRef<Playlist[]>(playlists);
   useEffect(() => {
@@ -1855,6 +1866,7 @@ export default function App() {
               : cachedReady;
             currentTrackRef.current = cappedReady;
             setCurrentTrack(cappedReady);
+            streamResolvedAtRef.current.set(cappedReady.id, Date.now());
             applyPostStreamIntroShiftIfNeeded(cappedReady);
             if (cappedReady.officialDuration && cappedReady.officialDuration > 45) {
               soundclubEngine.setTrackOfficialDuration(
@@ -1900,6 +1912,7 @@ export default function App() {
             : resolved;
           currentTrackRef.current = finalTrack;
           setCurrentTrack(finalTrack);
+          streamResolvedAtRef.current.set(finalTrack.id, Date.now());
           applyPostStreamIntroShiftIfNeeded(finalTrack);
           if (finalOfficialDur && finalOfficialDur > 45) {
             soundclubEngine.setTrackOfficialDuration(finalTrack.id, finalOfficialDur, sessionId);
@@ -2105,23 +2118,122 @@ export default function App() {
     ]
   );
 
-  // Pre-resolve up to 3 upcoming tracks sequentially (metadata-only, 0 audio bytes downloaded)
-  // so rapid skips and background auto-advance transitions stay instant and in-sync
+  const refreshUpcomingQueueStreams = useCallback(
+    async (anchorTrack?: Track | null, activeList?: Track[], signal?: AbortSignal) => {
+      const baseTrack = anchorTrack ?? currentTrackRef.current;
+      const list = activeList ?? queueRef.current;
+      if (!baseTrack) return;
+
+      const currentRegion = detectLanguageRegion(baseTrack);
+      const rawUpcoming = getUpcomingLookaheadTracks(baseTrack, list, 8);
+      const upcomingTracks = (
+        queueIsCustomPlaylistRef.current
+          ? rawUpcoming
+          : rawUpcoming.filter(
+              (t) =>
+                detectLanguageRegion(t) === currentRegion &&
+                isHitQualityRadioTrack(t, baseTrack)
+            )
+      ).slice(0, 6);
+      if (upcomingTracks.length === 0) {
+        void setUpNextQueue([]);
+        return;
+      }
+
+      const firstNext = upcomingTracks[0];
+      if (firstNext && !getCachedLyrics(firstNext.title, firstNext.artist)) {
+        void fetchTrackLyrics(
+          firstNext.title,
+          firstNext.artist,
+          signal,
+          firstNext.officialDuration || firstNext.duration,
+          extractIntroSkipSec(firstNext.skipSegments)
+        ).catch(() => {});
+      }
+
+      const resolvedUpNext: Array<{
+        track: Track;
+        streamUrl: string;
+        headers?: Record<string, string>;
+      }> = [];
+      const results: Array<{
+        track: Track;
+        streamUrl: string;
+        headers?: Record<string, string>;
+      } | null> = new Array(upcomingTracks.length).fill(null);
+      let cursor = 0;
+      const workerCount = Math.min(2, upcomingTracks.length);
+
+      const worker = async () => {
+        while (cursor < upcomingTracks.length) {
+          if (signal?.aborted) return;
+          const idx = cursor++;
+          const cand = upcomingTracks[idx];
+          if (!cand) continue;
+          try {
+            const cached = getCachedPlayableTrack(cand);
+            const resolvedAt = streamResolvedAtRef.current.get(cand.id);
+            const staleOrMissing =
+              !cached?.streamUrl || isResolvedStreamStale(resolvedAt, DEFAULT_STREAM_MAX_AGE_MS);
+            if (staleOrMissing && cached?.streamUrl) {
+              evictCatalogStreamCacheUrl('', cand);
+              evictStreamCacheUrl('', cand);
+            }
+            const resolved = !staleOrMissing && cached?.streamUrl
+              ? cached
+              : await prewarmNextTrackMetadataOnly(cand, signal);
+            if (
+              signal?.aborted ||
+              !resolved?.streamUrl ||
+              !/^https?:\/\//i.test(resolved.streamUrl)
+            ) {
+              continue;
+            }
+            if (staleOrMissing) {
+              streamResolvedAtRef.current.set(resolved.id, Date.now());
+            }
+            results[idx] = {
+              track: resolved,
+              streamUrl: resolved.streamUrl,
+              headers: resolved.streamHeaders,
+            };
+          } catch {
+            // silently discard unresolvable track
+          }
+        }
+      };
+
+      await Promise.all(Array.from({ length: workerCount }, () => worker()));
+      if (signal?.aborted) return;
+
+      for (const entry of results) {
+        if (entry) resolvedUpNext.push(entry);
+      }
+
+      if (resolvedUpNext.length > 0) {
+        const first = resolvedUpNext[0];
+        void setNextTrack({
+          url: first.streamUrl,
+          title: first.track.title,
+          artist: first.track.artist,
+          album: first.track.album,
+          artworkUrl: first.track.artworkUrl,
+          headers: first.headers,
+          durationSec: first.track.officialDuration || first.track.duration,
+          trackId: first.track.id,
+        });
+        void setUpNextQueue(resolvedUpNext);
+      } else {
+        void setUpNextQueue([]);
+      }
+    },
+    []
+  );
+
+  // Pre-resolve up to 6 upcoming tracks sequentially (metadata-only, 0 audio bytes downloaded)
+  // so background auto-advance survives long screen-off listening without WebView timers
   useEffect(() => {
     if (!currentTrack || !engineState.isPlaying) return;
-
-    const currentRegion = detectLanguageRegion(currentTrack);
-    const rawUpcoming = getUpcomingLookaheadTracks(currentTrack, queue, 5);
-    const upcomingTracks = (
-      queueIsCustomPlaylistRef.current
-        ? rawUpcoming
-        : rawUpcoming.filter(
-            (t) =>
-              detectLanguageRegion(t) === currentRegion &&
-              isHitQualityRadioTrack(t, currentTrack)
-          )
-    ).slice(0, 3);
-    if (upcomingTracks.length === 0) return;
 
     const controller = new AbortController();
     let idleHandle: number | null = null;
@@ -2131,80 +2243,7 @@ export default function App() {
       if (controller.signal.aborted) return;
       const runPrewarm = () => {
         if (controller.signal.aborted) return;
-        const firstNext = upcomingTracks[0];
-        if (firstNext && !getCachedLyrics(firstNext.title, firstNext.artist)) {
-          void fetchTrackLyrics(
-            firstNext.title,
-            firstNext.artist,
-            controller.signal,
-            firstNext.officialDuration || firstNext.duration,
-            extractIntroSkipSec(firstNext.skipSegments)
-          ).catch(() => {});
-        }
-
-        void (async () => {
-          const resolvedUpNext: Array<{
-            track: Track;
-            streamUrl: string;
-            headers?: Record<string, string>;
-          }> = [];
-          const results: Array<{
-            track: Track;
-            streamUrl: string;
-            headers?: Record<string, string>;
-          } | null> = new Array(upcomingTracks.length).fill(null);
-          let cursor = 0;
-          const workerCount = Math.min(2, upcomingTracks.length);
-
-          const worker = async () => {
-            while (cursor < upcomingTracks.length) {
-              if (controller.signal.aborted) return;
-              const idx = cursor++;
-              const cand = upcomingTracks[idx];
-              if (!cand) continue;
-              try {
-                const cached = getCachedPlayableTrack(cand);
-                const resolved = cached?.streamUrl
-                  ? cached
-                  : await prewarmNextTrackMetadataOnly(cand, controller.signal);
-                if (controller.signal.aborted || !resolved?.streamUrl || !/^https?:\/\//i.test(resolved.streamUrl)) {
-                  continue;
-                }
-                results[idx] = {
-                  track: resolved,
-                  streamUrl: resolved.streamUrl,
-                  headers: resolved.streamHeaders,
-                };
-              } catch {
-                // silently discard unresolvable track
-              }
-            }
-          };
-
-          await Promise.all(Array.from({ length: workerCount }, () => worker()));
-          if (controller.signal.aborted) return;
-
-          for (const entry of results) {
-            if (entry) resolvedUpNext.push(entry);
-          }
-
-          if (resolvedUpNext.length > 0) {
-            const first = resolvedUpNext[0];
-            void setNextTrack({
-              url: first.streamUrl,
-              title: first.track.title,
-              artist: first.track.artist,
-              album: first.track.album,
-              artworkUrl: first.track.artworkUrl,
-              headers: first.headers,
-              durationSec: first.track.officialDuration || first.track.duration,
-              trackId: first.track.id,
-            });
-            void setUpNextQueue(resolvedUpNext);
-          } else {
-            void setUpNextQueue([]);
-          }
-        })();
+        void refreshUpcomingQueueStreams(currentTrack, queue, controller.signal);
       };
 
       const win = window as Window & {
@@ -2231,7 +2270,7 @@ export default function App() {
         win.cancelIdleCallback?.(idleHandle);
       }
     };
-  }, [currentTrack, engineState.isPlaying, queue]);
+  }, [currentTrack, engineState.isPlaying, queue, refreshUpcomingQueueStreams]);
 
   const handleTogglePlay = useCallback(() => {
     if (skipDebounceTimerRef.current !== null || soundclubEngine.isTrackLoading()) {
@@ -3016,23 +3055,160 @@ export default function App() {
       }
       if (document.visibilityState === 'visible') {
         void reconcileNativeAdvancedTrack();
+        if (currentTrackRef.current && (engineIsPlayingRef.current || userIntentPlayRef.current)) {
+          void refreshUpcomingQueueStreams(currentTrackRef.current, queueRef.current);
+        }
       }
     };
     const handleNativeResume = () => {
       void reconcileNativeAdvancedTrack();
+      if (currentTrackRef.current && (engineIsPlayingRef.current || userIntentPlayRef.current)) {
+        void refreshUpcomingQueueStreams(currentTrackRef.current, queueRef.current);
+      }
+    };
+    const handleFreshStreamRequest = async (event: NativeRequestFreshStreamEvent) => {
+      const evtTrackId = (event.trackId || '').trim();
+      const evtTitle = (event.title || '').trim();
+      const evtArtist = (event.artist || '').trim();
+      const evtStreamUrl = (event.streamUrl || '').trim();
+      const evtReason = (event.reason || 'exhausted').trim();
+      const requestKey = `${evtTrackId || evtTitle}|${evtReason}|${evtStreamUrl}`;
+      if (freshStreamRecoveryInFlightRef.current === requestKey) {
+        return;
+      }
+      freshStreamRecoveryInFlightRef.current = requestKey;
+      try {
+        const candidatesPool = [
+          ...(currentTrackRef.current ? [currentTrackRef.current] : []),
+          ...queueRef.current,
+        ];
+        let targetTrack: Track | undefined;
+        if (evtTrackId) {
+          targetTrack = candidatesPool.find((t) => t.id === evtTrackId);
+        }
+        if (!targetTrack && evtTitle) {
+          const titleLower = evtTitle.toLowerCase();
+          const artistLower = evtArtist.toLowerCase();
+          targetTrack =
+            candidatesPool.find(
+              (t) =>
+                t.title.trim().toLowerCase() === titleLower &&
+                (!artistLower || t.artist.trim().toLowerCase() === artistLower)
+            ) || candidatesPool.find((t) => t.title.trim().toLowerCase() === titleLower);
+        }
+        if (!targetTrack && (evtTrackId || evtTitle)) {
+          targetTrack = {
+            id: evtTrackId || `native_rec_${Date.now()}`,
+            title: evtTitle || 'Soundway',
+            artist: evtArtist || 'Pemutar Musik',
+            album: 'Soundway',
+            artworkUrl: currentTrackRef.current?.artworkUrl || '',
+            streamUrl: '',
+            duration: currentTrackRef.current?.duration || 210,
+            source: currentTrackRef.current?.source || 'itunes',
+          };
+        }
+        if (!targetTrack) return;
+
+        evictStreamCacheUrl(evtStreamUrl, targetTrack);
+        evictCatalogStreamCacheUrl(evtStreamUrl, targetTrack);
+
+        const resolvedFresh = await resolveAudioStream(targetTrack, { bypassCache: true });
+        const freshUrl = (resolvedFresh?.primaryUrl || resolvedFresh?.url || '').trim();
+        const activeSnap = await getActiveTrackState();
+        if (freshUrl) {
+          const snapTrackId = (activeSnap?.trackId || '').trim();
+          const snapTitleLower = (activeSnap?.title || '').trim().toLowerCase();
+          const matchesRequestedTrack =
+            !activeSnap ||
+            (evtTrackId && snapTrackId === evtTrackId) ||
+            (!snapTrackId && Boolean(evtTitle) && snapTitleLower === evtTitle.toLowerCase());
+
+          if (matchesRequestedTrack) {
+            const snapPosMs = Math.max(0, activeSnap?.positionMs || 0);
+            const eventPosMs = Math.max(0, event.resumePositionMs || 0);
+            const resumePosMs = Math.max(snapPosMs, eventPosMs);
+            const shouldHotSwap =
+              !activeSnap ||
+              !activeSnap.isPlaying ||
+              activeSnap.state === 'LOADING' ||
+              activeSnap.state === 'ERROR' ||
+              evtReason === 'network_available' ||
+              evtReason === 'stall' ||
+              Math.abs(snapPosMs - eventPosMs) < 4000;
+
+            if (shouldHotSwap) {
+              const updatedTrack: Track = {
+                ...targetTrack,
+                streamUrl: freshUrl,
+                fallbackUrls: resolvedFresh?.backupUrls || [],
+                ...(resolvedFresh?.headers ? { streamHeaders: resolvedFresh.headers } : {}),
+                ...(resolvedFresh?.headersByUrl
+                  ? { streamHeadersByUrl: resolvedFresh.headersByUrl }
+                  : {}),
+              };
+              streamResolvedAtRef.current.set(updatedTrack.id, Date.now());
+              if (currentTrackRef.current?.id === updatedTrack.id) {
+                currentTrackRef.current = updatedTrack;
+                setCurrentTrack(updatedTrack);
+              }
+              await hotSwapNativeActiveTrackStream({
+                track: updatedTrack,
+                url: freshUrl,
+                backupUrls: resolvedFresh?.backupUrls || [],
+                headers: resolvedFresh?.headers,
+                headersByUrl: resolvedFresh?.headersByUrl,
+                resumePositionMs: resumePosMs,
+                durationSec:
+                  resolvedFresh?.durationSec ||
+                  updatedTrack.officialDuration ||
+                  updatedTrack.duration,
+                playSessionId:
+                  typeof event.playSessionId === 'number' && event.playSessionId > 0
+                    ? event.playSessionId
+                    : playSessionIdRef.current,
+              });
+            }
+          } else if (activeSnap) {
+            void reconcileNativeAdvancedTrack(activeSnap);
+          }
+        }
+        if (currentTrackRef.current && (engineIsPlayingRef.current || userIntentPlayRef.current)) {
+          void refreshUpcomingQueueStreams(currentTrackRef.current, queueRef.current);
+        }
+      } catch {
+        // ignore native fresh-stream recovery errors
+      } finally {
+        if (freshStreamRecoveryInFlightRef.current === requestKey) {
+          freshStreamRecoveryInFlightRef.current = null;
+        }
+      }
     };
     void reconcileNativeAdvancedTrack();
     document.addEventListener('visibilitychange', syncBackgroundMediaSession);
     window.addEventListener('blur', syncBackgroundMediaSession);
     window.addEventListener('soundway:resume', handleNativeResume);
     const unsubAppActive = registerNativeAppActiveListener(handleNativeResume);
+    const unsubFreshStream = registerNativeFreshStreamRequestListener((event) => {
+      void handleFreshStreamRequest(event);
+    });
+    const unsubScreenState = registerNativeScreenStateListener((event) => {
+      if (event.isScreenOn) {
+        void reconcileNativeAdvancedTrack();
+        if (currentTrackRef.current && (engineIsPlayingRef.current || userIntentPlayRef.current)) {
+          void refreshUpcomingQueueStreams(currentTrackRef.current, queueRef.current);
+        }
+      }
+    });
     return () => {
       document.removeEventListener('visibilitychange', syncBackgroundMediaSession);
       window.removeEventListener('blur', syncBackgroundMediaSession);
       window.removeEventListener('soundway:resume', handleNativeResume);
       unsubAppActive();
+      unsubFreshStream();
+      unsubScreenState();
     };
-  }, [engineState.duration, reconcileNativeAdvancedTrack]);
+  }, [engineState.duration, reconcileNativeAdvancedTrack, refreshUpcomingQueueStreams]);
 
   const renderPipWindowContent = useCallback(
     (pipWin: Window) => {

@@ -90,12 +90,39 @@ public class MusicPlaybackPlugin extends Plugin {
         } catch (Throwable ignored) {}
     };
 
+    private final MusicPlaybackService.FreshStreamRequestListener freshStreamRequestListener =
+        (sessionId, trackId, title, artist, streamUrl, resumePositionMs, reason) -> {
+            try {
+                JSObject payload = new JSObject();
+                payload.put("sessionId", sessionId);
+                payload.put("playSessionId", sessionId);
+                payload.put("trackId", trackId != null ? trackId : "");
+                payload.put("title", title != null ? title : "Soundway");
+                payload.put("artist", artist != null ? artist : "Pemutar Musik");
+                payload.put("streamUrl", streamUrl != null ? streamUrl : "");
+                payload.put("resumePositionMs", Math.max(0L, resumePositionMs));
+                payload.put("positionSec", Math.max(0L, resumePositionMs) / 1000.0d);
+                payload.put("reason", reason != null ? reason : "recovery");
+                notifyListeners("requestFreshStream", payload);
+            } catch (Throwable ignored) {}
+        };
+
+    private final MusicPlaybackService.ScreenStateListener screenStateListener = isScreenOn -> {
+        try {
+            JSObject payload = new JSObject();
+            payload.put("isScreenOn", isScreenOn);
+            notifyListeners("screenStateChanged", payload);
+        } catch (Throwable ignored) {}
+    };
+
     @Override
     public void load() {
         try {
             super.load();
             MusicPlaybackService.setStateListener(serviceStateListener);
             MusicPlaybackService.setTrackAdvancedListener(trackAdvancedListener);
+            MusicPlaybackService.setFreshStreamRequestListener(freshStreamRequestListener);
+            MusicPlaybackService.setScreenStateListener(screenStateListener);
             MusicPlaybackService.addActionListener(remoteActionListener);
         } catch (Throwable t) {
             android.util.Log.e("SoundwayPlugin", "Load guard", t);
@@ -107,6 +134,8 @@ public class MusicPlaybackPlugin extends Plugin {
         try {
             MusicPlaybackService.setStateListener(null);
             MusicPlaybackService.setTrackAdvancedListener(null);
+            MusicPlaybackService.setFreshStreamRequestListener(null);
+            MusicPlaybackService.setScreenStateListener(null);
             MusicPlaybackService.removeActionListener(remoteActionListener);
         } catch (Throwable ignored) {}
         super.handleOnDestroy();
