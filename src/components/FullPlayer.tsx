@@ -349,13 +349,28 @@ function FullPlayerScrubber({
   const elapsedTextRef = useRef<HTMLSpanElement | null>(null);
   const durationTextRef = useRef<HTMLSpanElement | null>(null);
 
+  const prevTrackIdRenderRef = useRef(trackId);
+  const nextFallbackDur = fallbackDuration > 0 ? fallbackDuration : 210;
+  const isRenderTrackReset = prevTrackIdRenderRef.current !== trackId;
+
   const liveTimeRef = useRef(initialCurrentTime);
-  const liveDurationRef = useRef(fallbackDuration > 0 ? fallbackDuration : 210);
+  const liveDurationRef = useRef(nextFallbackDur);
   const isScrubbingRef = useRef(false);
   const scrubPreviewRef = useRef<number | null>(null);
   const lastPaintAtRef = useRef(0);
   const postSeekTargetRef = useRef<number | null>(null);
   const postSeekHoldUntilRef = useRef(0);
+
+  if (isRenderTrackReset) {
+    prevTrackIdRenderRef.current = trackId;
+    liveTimeRef.current = 0;
+    liveDurationRef.current = nextFallbackDur;
+    postSeekTargetRef.current = null;
+    postSeekHoldUntilRef.current = 0;
+    isScrubbingRef.current = false;
+    scrubPreviewRef.current = null;
+    lastPaintAtRef.current = 0;
+  }
 
   const [isScrubbing, setIsScrubbing] = useState(false);
   const [isScrubHover, setIsScrubHover] = useState(false);
@@ -389,26 +404,40 @@ function FullPlayerScrubber({
     }
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     postSeekTargetRef.current = null;
     postSeekHoldUntilRef.current = 0;
-  }, [trackId]);
+    isScrubbingRef.current = false;
+    scrubPreviewRef.current = null;
+    lastPaintAtRef.current = 0;
+    const nextDur = fallbackDuration > 0 ? fallbackDuration : 210;
+    liveDurationRef.current = nextDur;
+    const resetPos = Math.max(0, Math.min(nextDur, initialCurrentTime || 0));
+    liveTimeRef.current = resetPos;
+    paintScrubberDom(resetPos, nextDur);
+  }, [trackId, paintScrubberDom]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const nextDur = fallbackDuration > 0 ? fallbackDuration : 210;
     liveDurationRef.current = nextDur;
     paintScrubberDom(
-      scrubPreviewRef.current !== null ? scrubPreviewRef.current : liveTimeRef.current,
+      scrubPreviewRef.current !== null
+        ? scrubPreviewRef.current
+        : Math.min(nextDur, liveTimeRef.current),
       nextDur
     );
   }, [fallbackDuration, trackId, paintScrubberDom]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (isScrubbingRef.current) return;
+    const clampedPropTime = Math.max(
+      0,
+      Math.min(liveDurationRef.current > 0 ? liveDurationRef.current : 210, initialCurrentTime || 0)
+    );
     const heldTarget = postSeekTargetRef.current;
     if (heldTarget !== null) {
       if (Date.now() < postSeekHoldUntilRef.current) {
-        if (Math.abs(initialCurrentTime - heldTarget) > 2.5) {
+        if (Math.abs(clampedPropTime - heldTarget) > 2.5) {
           return;
         }
         postSeekTargetRef.current = null;
@@ -417,18 +446,26 @@ function FullPlayerScrubber({
       }
     }
     lastPaintAtRef.current = 0;
-    liveTimeRef.current = initialCurrentTime;
-    paintScrubberDom(initialCurrentTime, liveDurationRef.current);
+    liveTimeRef.current = clampedPropTime;
+    paintScrubberDom(clampedPropTime, liveDurationRef.current);
   }, [trackId, initialCurrentTime, paintScrubberDom]);
 
   useEffect(() => {
-    return soundclubEngine.subscribeProgress(({ currentTime, duration }) => {
+    return soundclubEngine.subscribeProgress((progress) => {
+      const { currentTime, duration } = progress;
+      const progTrackId = (progress as { trackId?: string }).trackId;
+      if (progTrackId && progTrackId !== trackId) return;
+      if (!progTrackId && currentTime === 0 && duration === 0 && liveTimeRef.current > 0.5) {
+        return;
+      }
       if (duration > 0) liveDurationRef.current = duration;
       if (isScrubbingRef.current) return;
+      const activeDur = liveDurationRef.current > 0 ? liveDurationRef.current : 210;
+      const clampedIncoming = Math.max(0, Math.min(activeDur, currentTime || 0));
       const heldTarget = postSeekTargetRef.current;
       if (heldTarget !== null) {
         if (Date.now() < postSeekHoldUntilRef.current) {
-          if (Math.abs(currentTime - heldTarget) > 2.5) {
+          if (Math.abs(clampedIncoming - heldTarget) > 2.5) {
             return;
           }
           postSeekTargetRef.current = null;
@@ -437,26 +474,24 @@ function FullPlayerScrubber({
         }
       }
       const prevTime = liveTimeRef.current;
-      liveTimeRef.current = currentTime;
+      liveTimeRef.current = clampedIncoming;
       const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
       if (
         now - lastPaintAtRef.current >= 240 ||
-        currentTime <= 0.15 ||
-        Math.abs(currentTime - prevTime) > 1.0
+        clampedIncoming <= 0.15 ||
+        Math.abs(clampedIncoming - prevTime) > 1.0
       ) {
         lastPaintAtRef.current = now;
-        paintScrubberDom(currentTime, liveDurationRef.current);
+        paintScrubberDom(clampedIncoming, activeDur);
       }
     });
   }, [trackId, paintScrubberDom]);
 
   const safeDuration =
-    liveDurationRef.current > 0
-      ? liveDurationRef.current
-      : fallbackDuration > 0
-      ? fallbackDuration
-      : 210;
-  const initialClamped = Math.max(0, Math.min(safeDuration, initialCurrentTime));
+    liveDurationRef.current > 0 ? liveDurationRef.current : nextFallbackDur;
+  const initialClamped = isRenderTrackReset
+    ? 0
+    : Math.max(0, Math.min(safeDuration, initialCurrentTime));
   const initialRatio = Math.max(0, Math.min(1, initialClamped / safeDuration));
   const initialPct = `${(initialRatio * 100).toFixed(3)}%`;
 
@@ -672,7 +707,12 @@ export function FullPlayer({
 }: FullPlayerProps) {
   const showLoadingSpinner = isLoading && !isPlaying && currentTime < 0.05;
   const glowColor = useAdaptiveGlowColor(track.artworkUrl, track.fallbackColor || '#71717A');
-  const safeDuration = duration > 0 ? duration : track.duration > 0 ? track.duration : 210;
+  const trackDurFallback =
+    (track as Track & { durationSec?: number }).durationSec ||
+    track.officialDuration ||
+    track.duration ||
+    210;
+  const safeDuration = duration > 0 ? duration : trackDurFallback > 0 ? trackDurFallback : 210;
   const [coverScale] = useState(1);
   const [tiltStyle, setTiltStyle] = useState({ rotateX: 0, rotateY: 0 });
 
@@ -747,12 +787,20 @@ export function FullPlayer({
     expectedDurationRef.current = duration > 20 ? duration : track.duration;
   }, [duration, track.duration]);
 
-  useEffect(() => {
+  const isTrackTransitionFrame = prevTrackIdRef.current !== track.id;
+  const displayCurrentTime = isTrackTransitionFrame
+    ? 0
+    : safeDuration > 0
+    ? Math.min(Math.max(0, currentTime || 0), safeDuration)
+    : Math.max(0, currentTime || 0);
+
+  useLayoutEffect(() => {
     lyricLineRefs.current = [];
     userScrollingUntilRef.current = 0;
     needsInstantJumpRef.current = true;
     lyricSeekGuardRef.current = null;
     monotonicSecRef.current = 0;
+    lastSyncRef.current = { baseSec: 0, atMs: performance.now() };
     setLyricsLoading(false);
     setTranslationLoading(false);
     setLyricsData(getCachedLyrics(track.title, track.artist));
@@ -762,15 +810,15 @@ export function FullPlayer({
     }
   }, [track.id, track.title, track.artist]);
 
-  useEffect(() => {
-    const safePropTime = Number.isFinite(currentTime) ? Math.max(0, currentTime) : 0;
+  useLayoutEffect(() => {
+    const rawPropTime = Number.isFinite(currentTime) ? Math.max(0, currentTime) : 0;
+    const safePropTime = safeDuration > 0 ? Math.min(rawPropTime, safeDuration) : rawPropTime;
     if (prevTrackIdRef.current !== track.id) {
       prevTrackIdRef.current = track.id;
       monotonicSecRef.current = 0;
       lyricSeekGuardRef.current = null;
-      lastSyncRef.current = { baseSec: safePropTime, atMs: performance.now() };
-      monotonicSecRef.current = safePropTime;
-      setLyricClockSec(safePropTime);
+      lastSyncRef.current = { baseSec: 0, atMs: performance.now() };
+      setLyricClockSec(0);
       return;
     }
 
@@ -794,10 +842,12 @@ export function FullPlayer({
       monotonicSecRef.current = Math.max(monotonicSecRef.current, safePropTime);
     }
 
-    const syncedSec = monotonicSecRef.current;
+    const syncedSec =
+      safeDuration > 0 ? Math.min(monotonicSecRef.current, safeDuration) : monotonicSecRef.current;
+    monotonicSecRef.current = syncedSec;
     lastSyncRef.current = { baseSec: syncedSec, atMs: performance.now() };
     setLyricClockSec(syncedSec);
-  }, [currentTime, track.id]);
+  }, [currentTime, track.id, safeDuration]);
 
   useEffect(() => {
     if (!isPlaying) return;
@@ -807,12 +857,13 @@ export function FullPlayer({
         Math.min(0.45, Math.max(0, (performance.now() - lastSyncRef.current.atMs) / 1000)) *
         rate;
       const extrapolated = lastSyncRef.current.baseSec + Math.min(0.45, elapsed);
-      const monotonicNext = Math.max(monotonicSecRef.current, extrapolated);
+      const rawNext = Math.max(monotonicSecRef.current, extrapolated);
+      const monotonicNext = safeDuration > 0 ? Math.min(rawNext, safeDuration) : rawNext;
       monotonicSecRef.current = monotonicNext;
       setLyricClockSec(monotonicNext);
     }, 50);
     return () => window.clearInterval(intervalId);
-  }, [isPlaying, effect]);
+  }, [isPlaying, effect, track.id, safeDuration]);
 
   useEffect(() => {
     if (!lyricsOpen) return;
@@ -923,7 +974,8 @@ export function FullPlayer({
     });
   }, [activeSyncedLines, duration, track.duration]);
 
-  const effectiveTime = Math.max(0, lyricClockSec + lyricOffsetSec);
+  const effectiveLyricClock = isTrackTransitionFrame ? 0 : lyricClockSec;
+  const effectiveTime = Math.max(0, effectiveLyricClock + lyricOffsetSec);
   let activeLineIndex = -1;
   for (let i = activeSyncedLines.length - 1; i >= 0; i--) {
     if (activeSyncedLines[i].time <= effectiveTime + 0.12) {
@@ -1484,7 +1536,7 @@ export function FullPlayer({
           <FullPlayerScrubber
             trackId={track.id}
             fallbackDuration={safeDuration}
-            initialCurrentTime={currentTime}
+            initialCurrentTime={displayCurrentTime}
             onSeek={onSeek}
           />
         </div>

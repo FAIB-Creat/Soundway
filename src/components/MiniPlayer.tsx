@@ -205,7 +205,7 @@ function MiniPlayerProgressRing({
           strokeDasharray={RING_CIRCUMFERENCE}
           strokeDashoffset={dashOffset}
           style={{
-            transition: 'stroke-dashoffset 140ms linear',
+            transition: clampedProgress <= 0.001 ? 'none' : 'stroke-dashoffset 140ms linear',
           }}
         />
       </svg>
@@ -251,9 +251,11 @@ export function MiniPlayer({
       ? currentTime
       : 0;
   const effectiveDurationSec = resolveEffectiveDurationSec(duration, track, safeCurrentTime);
+  const displayTimeSec =
+    effectiveDurationSec > 0 ? Math.min(safeCurrentTime, effectiveDurationSec) : safeCurrentTime;
   const computedProgress =
     effectiveDurationSec > 0
-      ? Math.max(0, Math.min(1, safeCurrentTime / effectiveDurationSec))
+      ? Math.max(0, Math.min(1, displayTimeSec / effectiveDurationSec))
       : 0;
   const fallbackProgress =
     typeof progressPercent === 'number' && Number.isFinite(progressPercent) && progressPercent > 0
@@ -574,7 +576,7 @@ export function MiniPlayer({
             style={{
               backgroundColor: '#F4F4F5',
               transform: `scaleX(${progress})`,
-              transition: 'transform 140ms linear',
+              transition: progress <= 0.001 ? 'none' : 'transform 140ms linear',
             }}
           />
         </div>

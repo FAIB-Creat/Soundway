@@ -97,6 +97,7 @@ import {
   markUserToggleAction,
   moveNativeAppToBackground,
   pauseNativeStream,
+  publishPlaybackProgress,
   registerAuthoritativePositionProvider,
   registerNativeAppActiveListener,
   registerNativeFreshStreamRequestListener,
@@ -107,6 +108,7 @@ import {
   setNativePlaybackSpeed,
   setNextTrack,
   setUpNextQueue,
+  stampLocalMonotonicClock,
   stopNativePlaybackImmediateForSwitch,
   stopNativePlaybackService,
   syncNativeCapsuleMode,
@@ -1231,6 +1233,15 @@ export default function App() {
       if (event.trackId && activeTrackId && event.trackId !== activeTrackId) {
         return;
       }
+      const evtSessionId =
+        typeof event.sessionId === 'number' && event.sessionId > 0
+          ? event.sessionId
+          : typeof event.playSessionId === 'number' && event.playSessionId > 0
+          ? event.playSessionId
+          : 0;
+      if (evtSessionId > 0 && playSessionIdRef.current > 0 && evtSessionId !== playSessionIdRef.current) {
+        return;
+      }
       const rawPosSec = Math.max(0, (event.positionMs || 0) / 1000);
       const guard = seekGuardRef.current;
       const guardLocked = Boolean(
@@ -1260,12 +1271,14 @@ export default function App() {
         engineIsLoadingRef.current = false;
         engineIsPlayingRef.current = true;
         setEngineState((prev) => {
-          const nextTime = guardLocked ? posSec : Math.max(prev.currentTime, posSec);
           const nextDur = evtDurSec > 0 ? evtDurSec : prev.duration;
+          const clampedPos = nextDur > 0 ? Math.min(posSec, nextDur) : posSec;
+          lastEngineTimePushAtRef.current = Date.now();
+          lastEngineTimePushValRef.current = clampedPos;
           if (
             !prev.isLoading &&
             prev.isPlaying &&
-            Math.abs(prev.currentTime - nextTime) < 0.05 &&
+            Math.abs(prev.currentTime - clampedPos) < 0.05 &&
             prev.duration === nextDur
           ) {
             return prev;
@@ -1274,7 +1287,7 @@ export default function App() {
             ...prev,
             isLoading: false,
             isPlaying: true,
-            currentTime: nextTime,
+            currentTime: clampedPos,
             ...(nextDur > 0 ? { duration: nextDur } : {}),
           };
         });
@@ -1422,7 +1435,12 @@ export default function App() {
   }, [engineState.smartHookActive, handleSeekTo, showAudioToast]);
 
   useEffect(() => {
-    return soundclubEngine.subscribeProgress(({ currentTime, duration }) => {
+    return soundclubEngine.subscribeProgress((progress) => {
+      const { currentTime, duration } = progress;
+      const progTrackId = (progress as { trackId?: string }).trackId;
+      if (progTrackId && currentTrackRef.current?.id && progTrackId !== currentTrackRef.current.id) {
+        return;
+      }
       if (duration > 0) {
         engineDurationRef.current = duration;
       }
@@ -1449,29 +1467,33 @@ export default function App() {
       if (resolvedProgressDuration > 0 && engineDurationRef.current <= 0) {
         engineDurationRef.current = resolvedProgressDuration;
       }
+      const clampedCurrentTime =
+        resolvedProgressDuration > 0
+          ? Math.min(Math.max(0, currentTime), resolvedProgressDuration)
+          : Math.max(0, currentTime);
       const shouldPushLoadingTransition =
-        currentTime > 0.05 && engineIsLoadingRef.current && userIntentPlayRef.current !== false;
+        clampedCurrentTime > 0.05 && engineIsLoadingRef.current && userIntentPlayRef.current !== false;
       const minPushIntervalMs = fullPlayerOpenRef.current ? 80 : 120;
       const minPushDeltaSec = fullPlayerOpenRef.current ? 0.15 : 0.25;
       const shouldPushLiveTime =
         nowMs - lastEngineTimePushAtRef.current >= minPushIntervalMs ||
-        Math.abs(currentTime - lastEngineTimePushValRef.current) >= minPushDeltaSec;
+        Math.abs(clampedCurrentTime - lastEngineTimePushValRef.current) >= minPushDeltaSec;
 
       if (shouldPushLoadingTransition) {
         engineIsLoadingRef.current = false;
         engineIsPlayingRef.current = true;
         lastEngineTimePushAtRef.current = nowMs;
-        lastEngineTimePushValRef.current = currentTime;
+        lastEngineTimePushValRef.current = clampedCurrentTime;
         setEngineState((prev) => ({
           ...prev,
           isLoading: false,
           isPlaying: true,
-          currentTime,
+          currentTime: clampedCurrentTime,
           ...(resolvedProgressDuration > 0 ? { duration: resolvedProgressDuration } : {}),
         }));
       } else if (shouldPushLiveTime) {
         lastEngineTimePushAtRef.current = nowMs;
-        lastEngineTimePushValRef.current = currentTime;
+        lastEngineTimePushValRef.current = clampedCurrentTime;
         setEngineState((prev) => {
           const nextDur =
             duration > 0
@@ -1479,12 +1501,13 @@ export default function App() {
               : prev.duration > 0
               ? prev.duration
               : fallbackTrackDur;
-          if (Math.abs(prev.currentTime - currentTime) < 0.05 && prev.duration === nextDur) {
+          const nextTime = nextDur > 0 ? Math.min(clampedCurrentTime, nextDur) : clampedCurrentTime;
+          if (Math.abs(prev.currentTime - nextTime) < 0.05 && prev.duration === nextDur) {
             return prev;
           }
           return {
             ...prev,
-            currentTime,
+            currentTime: nextTime,
             ...(nextDur > 0 ? { duration: nextDur } : {}),
           };
         });
@@ -1862,10 +1885,14 @@ export default function App() {
         ready: false,
       };
 
-      const optimisticDur = track.officialDuration || track.duration || 0;
+      const trackWithOptDur = track as Track & { durationSec?: number };
+      const optimisticDur =
+        trackWithOptDur.durationSec || track.officialDuration || track.duration || 0;
       const initialIntroSkipSec = extractIntroSkipSec(track.skipSegments);
 
       lastUserActionAtRef.current = Date.now();
+      lastEngineTimePushAtRef.current = Date.now();
+      lastEngineTimePushValRef.current = 0;
       userActionIntentRef.current = true;
       userIntentPlayRef.current = true;
       shouldAutoPlayRef.current = true;
@@ -3072,9 +3099,15 @@ export default function App() {
 
       const resolvedPlaying =
         typeof snapshot.isPlaying === 'boolean' ? snapshot.isPlaying : true;
-      const resolvedPosSec = explicitEvent && 'positionMs' in explicitEvent && !('takeoverActive' in explicitEvent)
-        ? 0
-        : Math.max(0, (snapshot.positionMs || 0) / 1000);
+      const rawResolvedPos =
+        explicitEvent && 'positionMs' in explicitEvent && !('takeoverActive' in explicitEvent)
+          ? 0
+          : Math.max(0, (snapshot.positionMs || 0) / 1000);
+      const resolvedPosSec = durSec > 0 ? Math.min(rawResolvedPos, durSec) : rawResolvedPos;
+
+      seekGuardRef.current = null;
+      lastEngineTimePushAtRef.current = Date.now();
+      lastEngineTimePushValRef.current = resolvedPosSec;
 
       playSessionRef.current = {
         trackId: hydratedTrack.id,
@@ -3098,8 +3131,15 @@ export default function App() {
         isLoading: false,
         isPlaying: resolvedPlaying,
         currentTime: resolvedPosSec,
-        duration: durSec || prev.duration,
+        duration: durSec || (hydratedTrack as Track & { durationSec?: number }).durationSec || hydratedTrack.officialDuration || hydratedTrack.duration || 0,
       }));
+      stampLocalMonotonicClock(
+        Math.round(resolvedPosSec * 1000),
+        resolvedPlaying,
+        1,
+        false
+      );
+      publishPlaybackProgress(resolvedPosSec, durSec, hydratedTrack.id);
       soundclubEngine.applyExternalNativeState(resolvedPlaying);
       syncMediaSessionMetadata(hydratedTrack, resolvedPlaying);
       syncMediaSessionPosition(durSec, resolvedPosSec, 1);
@@ -4026,7 +4066,14 @@ export default function App() {
                 isPlaying={engineState.isPlaying}
                 isLoading={engineState.isLoading}
                 currentTime={engineState.currentTime}
-                duration={engineState.duration}
+                duration={
+                  engineState.duration > 0
+                    ? engineState.duration
+                    : ((currentTrack as Track & { durationSec?: number }).durationSec ||
+                        currentTrack.officialDuration ||
+                        currentTrack.duration ||
+                        0)
+                }
                 effect={engineState.effect}
                 deviceStatus={engineState.deviceStatus}
                 isLiked={likedTrackIds.has(currentTrack.id)}
