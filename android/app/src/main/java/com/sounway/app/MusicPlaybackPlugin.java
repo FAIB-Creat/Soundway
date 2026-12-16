@@ -59,7 +59,7 @@ public class MusicPlaybackPlugin extends Plugin {
         };
 
     private final MusicPlaybackService.TrackAdvancedListener trackAdvancedListener =
-        (sessionId, trackId, title, artist, album, artworkUrl, durationMs, streamUrl, positionMs, isPlaying) -> {
+        (sessionId, trackId, title, artist, album, artworkUrl, durationMs, streamUrl, positionMs, isPlaying, isPrevious) -> {
             try {
                 JSObject payload = new JSObject();
                 payload.put("sessionId", sessionId);
@@ -74,6 +74,7 @@ public class MusicPlaybackPlugin extends Plugin {
                 payload.put("streamUrl", streamUrl != null ? streamUrl : "");
                 payload.put("positionMs", positionMs);
                 payload.put("isPlaying", isPlaying);
+                payload.put("isPrevious", isPrevious);
                 notifyListeners("nativeTrackAdvanced", payload);
             } catch (Throwable ignored) {}
         };
@@ -382,6 +383,7 @@ public class MusicPlaybackPlugin extends Plugin {
             long playSessionId = getLongArg(call, "sessionId", getLongArg(call, "playSessionId", 0L));
             intent.putExtra(MusicPlaybackService.EXTRA_SESSION_ID, playSessionId);
             intent.putExtra(MusicPlaybackService.EXTRA_ENGINE_MODE, "native");
+            intent.putExtra(MusicPlaybackService.EXTRA_IS_PREVIOUS, Boolean.TRUE.equals(call.getBoolean("isPrevious", false)));
             intent.putExtra(MusicPlaybackService.EXTRA_NEXT_TRACK_ID, sanitizeText(call.getString("nextTrackId", ""), "", 200));
             intent.putExtra(MusicPlaybackService.EXTRA_NEXT_TITLE, sanitizeText(call.getString("nextTitle", ""), "", 200));
             intent.putExtra(MusicPlaybackService.EXTRA_NEXT_ARTIST, sanitizeText(call.getString("nextArtist", ""), "", 200));
@@ -462,6 +464,7 @@ public class MusicPlaybackPlugin extends Plugin {
                 Intent intent = new Intent(context, MusicPlaybackService.class);
                 intent.setAction(MusicPlaybackService.ACTION_SEEK);
                 intent.putExtra(MusicPlaybackService.EXTRA_POSITION_MS, getLongArg(call, "positionMs", 0L));
+                intent.putExtra(MusicPlaybackService.EXTRA_FROM_BRIDGE, true);
                 sendIfServiceActive(context, intent);
             }
             call.resolve();

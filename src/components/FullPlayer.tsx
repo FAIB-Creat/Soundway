@@ -359,6 +359,8 @@ function FullPlayerScrubber({
   const isScrubbingRef = useRef(false);
   const scrubPreviewRef = useRef<number | null>(null);
   const lastPaintAtRef = useRef(0);
+  const postSeekTargetRef = useRef<number | null>(null);
+  const postSeekHoldUntilRef = useRef(0);
 
   const [isScrubbing, setIsScrubbing] = useState(false);
   const [isScrubHover, setIsScrubHover] = useState(false);
@@ -393,6 +395,11 @@ function FullPlayerScrubber({
   }, []);
 
   useEffect(() => {
+    postSeekTargetRef.current = null;
+    postSeekHoldUntilRef.current = 0;
+  }, [trackId]);
+
+  useEffect(() => {
     const nextDur = fallbackDuration > 0 ? fallbackDuration : 210;
     liveDurationRef.current = nextDur;
     paintScrubberDom(
@@ -402,6 +409,18 @@ function FullPlayerScrubber({
   }, [fallbackDuration, trackId, paintScrubberDom]);
 
   useEffect(() => {
+    if (isScrubbingRef.current) return;
+    const heldTarget = postSeekTargetRef.current;
+    if (heldTarget !== null) {
+      if (Date.now() < postSeekHoldUntilRef.current) {
+        if (Math.abs(initialCurrentTime - heldTarget) > 2.5) {
+          return;
+        }
+        postSeekTargetRef.current = null;
+      } else {
+        postSeekTargetRef.current = null;
+      }
+    }
     lastPaintAtRef.current = 0;
     liveTimeRef.current = initialCurrentTime;
     paintScrubberDom(initialCurrentTime, liveDurationRef.current);
@@ -409,19 +428,29 @@ function FullPlayerScrubber({
 
   useEffect(() => {
     return soundclubEngine.subscribeProgress(({ currentTime, duration }) => {
+      if (duration > 0) liveDurationRef.current = duration;
+      if (isScrubbingRef.current) return;
+      const heldTarget = postSeekTargetRef.current;
+      if (heldTarget !== null) {
+        if (Date.now() < postSeekHoldUntilRef.current) {
+          if (Math.abs(currentTime - heldTarget) > 2.5) {
+            return;
+          }
+          postSeekTargetRef.current = null;
+        } else {
+          postSeekTargetRef.current = null;
+        }
+      }
       const prevTime = liveTimeRef.current;
       liveTimeRef.current = currentTime;
-      if (duration > 0) liveDurationRef.current = duration;
-      if (!isScrubbingRef.current) {
-        const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-        if (
-          now - lastPaintAtRef.current >= 240 ||
-          currentTime <= 0.15 ||
-          Math.abs(currentTime - prevTime) > 1.0
-        ) {
-          lastPaintAtRef.current = now;
-          paintScrubberDom(currentTime, liveDurationRef.current);
-        }
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      if (
+        now - lastPaintAtRef.current >= 240 ||
+        currentTime <= 0.15 ||
+        Math.abs(currentTime - prevTime) > 1.0
+      ) {
+        lastPaintAtRef.current = now;
+        paintScrubberDom(currentTime, liveDurationRef.current);
       }
     });
   }, [trackId, paintScrubberDom]);
@@ -455,7 +484,8 @@ function FullPlayerScrubber({
           const rect = e.currentTarget.getBoundingClientRect();
           const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
           const dur = liveDurationRef.current > 0 ? liveDurationRef.current : safeDuration;
-          const targetSec = frac * dur;
+          const maxSeek = dur > 1 ? dur - 0.5 : dur;
+          const targetSec = Math.max(0, Math.min(maxSeek, frac * dur));
           isScrubbingRef.current = true;
           scrubPreviewRef.current = targetSec;
           setIsScrubbing(true);
@@ -466,7 +496,8 @@ function FullPlayerScrubber({
           const rect = e.currentTarget.getBoundingClientRect();
           const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
           const dur = liveDurationRef.current > 0 ? liveDurationRef.current : safeDuration;
-          const targetSec = frac * dur;
+          const maxSeek = dur > 1 ? dur - 0.5 : dur;
+          const targetSec = Math.max(0, Math.min(maxSeek, frac * dur));
           scrubPreviewRef.current = targetSec;
           paintScrubberDom(targetSec, dur);
         }}
@@ -475,7 +506,10 @@ function FullPlayerScrubber({
           const rect = e.currentTarget.getBoundingClientRect();
           const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
           const dur = liveDurationRef.current > 0 ? liveDurationRef.current : safeDuration;
-          const targetSec = frac * dur;
+          const maxSeek = dur > 1 ? dur - 0.5 : dur;
+          const targetSec = Math.max(0, Math.min(maxSeek, frac * dur));
+          postSeekTargetRef.current = targetSec;
+          postSeekHoldUntilRef.current = Date.now() + 950;
           isScrubbingRef.current = false;
           scrubPreviewRef.current = null;
           setIsScrubbing(false);
@@ -491,12 +525,23 @@ function FullPlayerScrubber({
         }}
         onKeyDown={(e) => {
           const dur = liveDurationRef.current > 0 ? liveDurationRef.current : safeDuration;
+          const maxSeek = dur > 1 ? dur - 0.5 : dur;
           if (e.key === 'ArrowRight') {
             e.preventDefault();
-            onSeek(Math.min(dur, liveTimeRef.current + 5));
+            const nextSec = Math.max(0, Math.min(maxSeek, liveTimeRef.current + 5));
+            postSeekTargetRef.current = nextSec;
+            postSeekHoldUntilRef.current = Date.now() + 950;
+            liveTimeRef.current = nextSec;
+            paintScrubberDom(nextSec, dur);
+            onSeek(nextSec);
           } else if (e.key === 'ArrowLeft') {
             e.preventDefault();
-            onSeek(Math.max(0, liveTimeRef.current - 5));
+            const nextSec = Math.max(0, liveTimeRef.current - 5);
+            postSeekTargetRef.current = nextSec;
+            postSeekHoldUntilRef.current = Date.now() + 950;
+            liveTimeRef.current = nextSec;
+            paintScrubberDom(nextSec, dur);
+            onSeek(nextSec);
           }
         }}
         className="relative py-3 cursor-pointer touch-none select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 rounded-lg"
@@ -692,14 +737,29 @@ export function FullPlayer({
   const expectedDurationRef = useRef<number>(duration > 20 ? duration : track.duration);
   const latestCurrentTimeRef = useRef(currentTime);
   const lastTimeSyncAtRef = useRef<number>(Date.now());
+  const lyricSeekGuardRef = useRef<{ targetSec: number; expiresAt: number } | null>(null);
   const [liveTimeSec, setLiveTimeSec] = useState<number>(() => Math.max(0, currentTime || 0));
   const [lyricOffsetSec, setLyricOffsetSec] = useState<number>(() =>
     readLyricSyncOffsetSec(track)
   );
 
-  if (Math.abs(currentTime - latestCurrentTimeRef.current) > 0.001) {
-    latestCurrentTimeRef.current = currentTime;
-    lastTimeSyncAtRef.current = Date.now();
+  {
+    const guard = lyricSeekGuardRef.current;
+    if (guard && Date.now() < guard.expiresAt) {
+      if (Math.abs(currentTime - guard.targetSec) <= 2.5) {
+        lyricSeekGuardRef.current = null;
+        if (Math.abs(currentTime - latestCurrentTimeRef.current) > 0.001) {
+          latestCurrentTimeRef.current = currentTime;
+          lastTimeSyncAtRef.current = Date.now();
+        }
+      }
+    } else {
+      lyricSeekGuardRef.current = null;
+      if (Math.abs(currentTime - latestCurrentTimeRef.current) > 0.001) {
+        latestCurrentTimeRef.current = currentTime;
+        lastTimeSyncAtRef.current = Date.now();
+      }
+    }
   }
 
   useEffect(() => {
@@ -724,6 +784,7 @@ export function FullPlayer({
     prevPaintedLineRef.current = -1;
     activeLyricIndexRef.current = -1;
     isLyricGapRef.current = false;
+    lyricSeekGuardRef.current = null;
     latestCurrentTimeRef.current = Math.max(0, currentTime || 0);
     lastTimeSyncAtRef.current = Date.now();
     setLiveTimeSec(Math.max(0, currentTime || 0));
@@ -739,6 +800,15 @@ export function FullPlayer({
   }, [track.id, track.title, track.artist]);
 
   useEffect(() => {
+    const guard = lyricSeekGuardRef.current;
+    if (guard && Date.now() < guard.expiresAt) {
+      if (Math.abs(currentTime - guard.targetSec) > 2.5) {
+        return;
+      }
+      lyricSeekGuardRef.current = null;
+    } else {
+      lyricSeekGuardRef.current = null;
+    }
     setLiveTimeSec(Math.max(0, currentTime || 0));
   }, [currentTime]);
 
@@ -1462,9 +1532,17 @@ export function FullPlayer({
                             }}
                             type="button"
                             onClick={() => {
+                              const maxSeek = safeDuration > 1 ? safeDuration - 0.5 : safeDuration || 10000;
+                              const targetSec = Math.max(0, Math.min(maxSeek, line.time));
+                              lyricSeekGuardRef.current = {
+                                targetSec,
+                                expiresAt: Date.now() + 950,
+                              };
+                              latestCurrentTimeRef.current = targetSec;
+                              lastTimeSyncAtRef.current = Date.now();
                               userScrollingUntilRef.current = 0;
-                              setLiveTimeSec(Math.max(0, line.time));
-                              onSeek(Math.max(0, line.time));
+                              setLiveTimeSec(targetSec);
+                              onSeek(targetSec);
                             }}
                             style={{
                               transform: `translate3d(0, 0, 0) scale(${targetScale})`,

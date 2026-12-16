@@ -2070,3 +2070,69 @@ export function getUpcomingLookaheadTracks(
 
   return picked;
 }
+
+export const PLAY_HISTORY_STORAGE_KEY = 'soundway_play_history_v1';
+export const MAX_PLAY_HISTORY_ITEMS = 50;
+
+export function loadPlayHistoryStack(): Track[] {
+  if (typeof localStorage === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(PLAY_HISTORY_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const valid: Track[] = [];
+    for (const item of parsed) {
+      if (item && typeof item === 'object' && typeof item.id === 'string' && typeof item.title === 'string') {
+        valid.push(item as Track);
+      }
+    }
+    return valid.slice(-MAX_PLAY_HISTORY_ITEMS);
+  } catch {
+    return [];
+  }
+}
+
+export function savePlayHistoryStack(stack: Track[]): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(
+      PLAY_HISTORY_STORAGE_KEY,
+      JSON.stringify(stack.slice(-MAX_PLAY_HISTORY_ITEMS))
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function pushPlayHistoryTrack(
+  stack: Track[],
+  outgoingTrack: Track | null | undefined
+): Track[] {
+  if (!outgoingTrack || !outgoingTrack.id) return stack;
+  const top = stack[stack.length - 1];
+  if (top && top.id === outgoingTrack.id) {
+    return stack;
+  }
+  const next = [...stack, outgoingTrack];
+  return next.length > MAX_PLAY_HISTORY_ITEMS
+    ? next.slice(next.length - MAX_PLAY_HISTORY_ITEMS)
+    : next;
+}
+
+export function popPlayHistoryTrack(stack: Track[]): {
+  prevTrack: Track | null;
+  nextStack: Track[];
+} {
+  if (!Array.isArray(stack) || stack.length === 0) {
+    return { prevTrack: null, nextStack: [] };
+  }
+  const copy = [...stack];
+  while (copy.length > 0) {
+    const popped = copy.pop();
+    if (popped && popped.id) {
+      return { prevTrack: popped, nextStack: copy };
+    }
+  }
+  return { prevTrack: null, nextStack: [] };
+}

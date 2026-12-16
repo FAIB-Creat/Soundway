@@ -46,8 +46,13 @@ import {
   fetchCohesiveSmartNextCandidates,
   getUpcomingLookaheadTracks,
   isHitQualityRadioTrack,
+  loadPlayHistoryStack,
+  PLAY_HISTORY_STORAGE_KEY,
   pickSmartNextTrack,
+  popPlayHistoryTrack,
+  pushPlayHistoryTrack,
   recordSessionSkipPenalty,
+  savePlayHistoryStack,
 } from './services/smartQueueService';
 import {
   readTasteProfile,
@@ -88,6 +93,7 @@ import {
   getNativeIslandCapability,
   hotSwapNativeActiveTrackStream,
   isNativeAndroidPlatform,
+  markNativeTransitionDirection,
   markUserToggleAction,
   moveNativeAppToBackground,
   pauseNativeStream,
@@ -403,7 +409,10 @@ export default function App() {
   }, [personalizedTracks]);
 
   const queueIsCustomPlaylistRef = useRef(false);
-  const historyStackRef = useRef<Track[]>([]);
+  const historyStackRef = useRef<Track[]>(loadPlayHistoryStack());
+  const upNextReturnStackRef = useRef<Track[]>([]);
+  const lastPrevTapAtRef = useRef<number>(0);
+  const seekGuardRef = useRef<{ targetSec: number; expiresAt: number } | null>(null);
   const playedTrackIdsRef = useRef<Set<string>>(new Set());
   const playedNormalizedTitlesRef = useRef<Set<string>>(new Set());
   const recentTrackIdsRef = useRef<string[]>([]);
@@ -472,6 +481,7 @@ export default function App() {
         STORAGE_REPEAT_KEY,
         STORAGE_LYRICS_SIZE_KEY,
         STORAGE_VOLUME_KEY,
+        PLAY_HISTORY_STORAGE_KEY,
         'soundway_lyrics_tr_enabled',
         'soundway_8d_enabled',
         'soundway_night_comfort',
@@ -965,26 +975,6 @@ export default function App() {
     });
   }, [showAudioToast]);
 
-  const handleToggleSmartHook = useCallback(() => {
-    const next = !engineState.smartHookActive;
-    soundclubEngine.setSmartHookEnabled(next);
-    if (next) {
-      const dur =
-        engineDurationRef.current > 20
-          ? engineDurationRef.current
-          : currentTrackRef.current?.duration || 210;
-      const chorusSec = detectChorusTimestampSec(activeTrackLyricsRef.current, dur);
-      soundclubEngine.seekTo(chorusSec);
-      const mins = Math.floor(chorusSec / 60);
-      const secs = Math.floor(chorusSec % 60);
-      showAudioToast(
-        `Putar Reff Saja · Lompat ke reff (${mins}:${String(secs).padStart(2, '0')})`
-      );
-      return;
-    }
-    showAudioToast('Mode Putar Reff Saja dimatikan');
-  }, [engineState.smartHookActive, showAudioToast]);
-
   const handleSelectEffect = useCallback((eff: SoundEffectMode) => {
     engineEffectRef.current = eff;
     soundclubEngine.setEffect(eff);
@@ -1165,6 +1155,21 @@ export default function App() {
     return () => registerAuthoritativePositionProvider(null);
   }, []);
 
+  const applySeekGuard = useCallback((reportedSec: number): number => {
+    const safeReported = Number.isFinite(reportedSec) ? Math.max(0, reportedSec) : 0;
+    const guard = seekGuardRef.current;
+    if (!guard) return safeReported;
+    if (Date.now() >= guard.expiresAt) {
+      seekGuardRef.current = null;
+      return safeReported;
+    }
+    if (Math.abs(safeReported - guard.targetSec) <= 2.5) {
+      seekGuardRef.current = null;
+      return safeReported;
+    }
+    return guard.targetSec;
+  }, []);
+
   // Subscribe to Web Audio Engine, Backup Stream Reconnect & TWS auto-disable notifications
   useEffect(() => {
     soundclubEngine.setBackupStreamResolver(resolveFreshBackupStreams);
@@ -1172,7 +1177,8 @@ export default function App() {
       masterVolumeRef.current = snap.masterVolume;
       setMasterVolume(snap.masterVolume);
       const now = Date.now();
-      const audioAdvancing = snap.currentTime > 0.05 && (snap.isPlaying || userIntentPlayRef.current);
+      const guardedTime = applySeekGuard(snap.currentTime);
+      const audioAdvancing = guardedTime > 0.05 && (snap.isPlaying || userIntentPlayRef.current);
       const effectiveLoading = audioAdvancing ? false : snap.isLoading;
       const withinUserActionLock =
         now - lastUserActionAtRef.current < 800 && userActionIntentRef.current !== null;
@@ -1180,6 +1186,7 @@ export default function App() {
         const lockedPlaying = Boolean(userActionIntentRef.current);
         setEngineState({
           ...snap,
+          currentTime: guardedTime,
           isLoading: audioAdvancing ? false : effectiveLoading,
           isPlaying: lockedPlaying,
         });
@@ -1188,6 +1195,7 @@ export default function App() {
       if (effectiveLoading && userIntentPlayRef.current && !snap.isPlaying) {
         setEngineState({
           ...snap,
+          currentTime: guardedTime,
           isLoading: effectiveLoading,
           isPlaying: true,
         });
@@ -1198,10 +1206,11 @@ export default function App() {
         userIntentPlayRef.current &&
         shouldAutoPlayRef.current &&
         now - lastTrackDispatchAtRef.current < 4500 &&
-        snap.currentTime <= 0.15
+        guardedTime <= 0.15
       ) {
         setEngineState({
           ...snap,
+          currentTime: guardedTime,
           isLoading: effectiveLoading,
           isPlaying: true,
         });
@@ -1209,6 +1218,7 @@ export default function App() {
       }
       setEngineState({
         ...snap,
+        currentTime: guardedTime,
         isLoading: effectiveLoading,
       });
     });
@@ -1217,7 +1227,15 @@ export default function App() {
       if (event.trackId && activeTrackId && event.trackId !== activeTrackId) {
         return;
       }
-      const posSec = Math.max(0, (event.positionMs || 0) / 1000);
+      const rawPosSec = Math.max(0, (event.positionMs || 0) / 1000);
+      const guard = seekGuardRef.current;
+      const guardLocked = Boolean(
+        guard && Date.now() < guard.expiresAt && Math.abs(rawPosSec - guard.targetSec) > 2.5
+      );
+      if (guard && !guardLocked) {
+        seekGuardRef.current = null;
+      }
+      const posSec = guardLocked && guard ? guard.targetSec : rawPosSec;
       const isPlayingReady =
         (event.state === 'PLAYING' && event.isPlaying !== false && event.isBuffering !== true) ||
         (event.positionMs > 50 &&
@@ -1229,12 +1247,15 @@ export default function App() {
         engineIsLoadingRef.current = false;
         engineIsPlayingRef.current = true;
         setEngineState((prev) => {
-          if (!prev.isLoading && prev.isPlaying) return prev;
+          const nextTime = guardLocked ? posSec : Math.max(prev.currentTime, posSec);
+          if (!prev.isLoading && prev.isPlaying && Math.abs(prev.currentTime - nextTime) < 0.05) {
+            return prev;
+          }
           return {
             ...prev,
             isLoading: false,
             isPlaying: true,
-            currentTime: Math.max(prev.currentTime, posSec),
+            currentTime: nextTime,
           };
         });
       }
@@ -1255,7 +1276,7 @@ export default function App() {
       unsubAutoDisable();
       unsubPlaybackError();
     };
-  }, [showAudioToast]);
+  }, [applySeekGuard, showAudioToast]);
 
   const handleChangeMasterVolume = useCallback((vol: number) => {
     const clamped = Math.max(
@@ -1321,10 +1342,79 @@ export default function App() {
   const lastMediaPosSyncRef = useRef(0);
   const lastEngineTimePushAtRef = useRef(0);
   const lastEngineTimePushValRef = useRef(-1);
+
+  const handleSeekTo = useCallback((rawTargetSec: number) => {
+    const curTrack = currentTrackRef.current;
+    const dur =
+      engineDurationRef.current > 1
+        ? engineDurationRef.current
+        : curTrack?.officialDuration && curTrack.officialDuration > 1
+        ? curTrack.officialDuration
+        : curTrack?.duration && curTrack.duration > 1
+        ? curTrack.duration
+        : 0;
+    const safeRaw = Number.isFinite(rawTargetSec) ? Math.max(0, rawTargetSec) : 0;
+    const targetSec = dur > 1 ? Math.max(0, Math.min(dur - 0.5, safeRaw)) : safeRaw;
+
+    seekGuardRef.current = {
+      targetSec,
+      expiresAt: Date.now() + 1000,
+    };
+    lastEngineTimePushAtRef.current = Date.now();
+    lastEngineTimePushValRef.current = targetSec;
+    if (curTrack && playSessionRef.current.trackId === curTrack.id) {
+      playSessionRef.current.maxSec = Math.max(playSessionRef.current.maxSec, targetSec);
+    }
+    setEngineState((prev) => ({
+      ...prev,
+      currentTime: targetSec,
+    }));
+    soundclubEngine.seekTo(targetSec);
+    if (dur > 0) {
+      const effectiveRate =
+        engineEffectRef.current === 'sped_up'
+          ? 1.22
+          : engineEffectRef.current === 'slowed_reverb'
+          ? 0.85
+          : 1;
+      syncMediaSessionPosition(dur, targetSec, effectiveRate);
+    }
+  }, []);
+
+  const handleToggleSmartHook = useCallback(() => {
+    const next = !engineState.smartHookActive;
+    soundclubEngine.setSmartHookEnabled(next);
+    if (next) {
+      const dur =
+        engineDurationRef.current > 20
+          ? engineDurationRef.current
+          : currentTrackRef.current?.duration || 210;
+      const chorusSec = detectChorusTimestampSec(activeTrackLyricsRef.current, dur);
+      handleSeekTo(chorusSec);
+      const mins = Math.floor(chorusSec / 60);
+      const secs = Math.floor(chorusSec % 60);
+      showAudioToast(
+        `Putar Reff Saja · Lompat ke reff (${mins}:${String(secs).padStart(2, '0')})`
+      );
+      return;
+    }
+    showAudioToast('Mode Putar Reff Saja dimatikan');
+  }, [engineState.smartHookActive, handleSeekTo, showAudioToast]);
+
   useEffect(() => {
     return soundclubEngine.subscribeProgress(({ currentTime, duration }) => {
       if (duration > 0) {
         engineDurationRef.current = duration;
+      }
+      const guard = seekGuardRef.current;
+      if (guard) {
+        if (Date.now() >= guard.expiresAt) {
+          seekGuardRef.current = null;
+        } else if (Math.abs(currentTime - guard.targetSec) > 2.5) {
+          return;
+        } else {
+          seekGuardRef.current = null;
+        }
       }
       const nowMs = Date.now();
       const shouldPushLoadingTransition =
@@ -1692,12 +1782,16 @@ export default function App() {
 
       if (prevTrack && prevTrack.id !== track.id) {
         if ((options?.direction ?? 1) === 1) {
-          historyStackRef.current = [...historyStackRef.current.slice(-19), prevTrack];
+          historyStackRef.current = pushPlayHistoryTrack(historyStackRef.current, prevTrack);
+          savePlayHistoryStack(historyStackRef.current);
         }
         playedTrackIdsRef.current.add(prevTrack.id);
         const prevTitleKey = normalizeTitleDedupeKey(prevTrack.title, prevTrack.artist);
         if (prevTitleKey) playedNormalizedTitlesRef.current.add(prevTitleKey);
       }
+
+      seekGuardRef.current = null;
+      markNativeTransitionDirection((options?.direction ?? 1) === -1 ? -1 : 1);
 
       playedTrackIdsRef.current.add(track.id);
       pushRecentTrackId(track.id, track.title);
@@ -2135,6 +2229,8 @@ export default function App() {
       const isRapidTap = now - lastTrackDispatchAtRef.current < 150;
       lastTrackDispatchAtRef.current = now;
 
+      upNextReturnStackRef.current = [];
+      lastPrevTapAtRef.current = 0;
       queueContextIdRef.current += 1;
       queueTopUpInFlightRef.current = false;
       queueIsCustomPlaylistRef.current = Boolean(isCustomPlaylist);
@@ -2507,7 +2603,28 @@ export default function App() {
       let nextIndex = 0;
       let shouldTopUpTail = false;
 
-      if (queueIsCustomPlaylistRef.current || !seedTrack) {
+      if (!fromAutoEnded && upNextReturnStackRef.current.length > 0) {
+        const returnedTrack = upNextReturnStackRef.current.shift() || null;
+        if (returnedTrack && returnedTrack.id !== seedTrack?.id) {
+          chosenTrack = returnedTrack;
+          const idxInQ = activeQueue.findIndex((t) => t.id === returnedTrack.id);
+          if (idxInQ >= 0) {
+            nextIndex = idxInQ;
+          } else {
+            const curIdx = Math.max(0, currentQueueIndexRef.current);
+            const updatedQ = [
+              ...activeQueue.slice(0, curIdx + 1),
+              returnedTrack,
+              ...activeQueue.slice(curIdx + 1).filter((t) => t.id !== returnedTrack.id),
+            ];
+            syncQueue(updatedQ);
+            nextIndex = curIdx + 1;
+          }
+          shouldTopUpTail = false;
+        }
+      }
+
+      if (!chosenTrack && (queueIsCustomPlaylistRef.current || !seedTrack)) {
         if (activeQueue.length === 0) return;
         const step = resolveNextQueueStep({
           queue: activeQueue,
@@ -2530,7 +2647,7 @@ export default function App() {
         chosenTrack = step.nextTrack;
         nextIndex = step.nextIndex;
         shouldTopUpTail = step.shouldTopUpTail;
-      } else {
+      } else if (!chosenTrack && seedTrack) {
         const curIdx = currentQueueIndexRef.current;
         const upcomingInQueue = activeQueue
           .slice(Math.max(0, curIdx + 1))
@@ -2654,17 +2771,23 @@ export default function App() {
     soundclubEngine.setUserIntentPlay(true);
     soundclubEngine.unlockAudioForUserGesture();
 
+    const cur = currentTrackRef.current;
     const activeQueue = queueRef.current;
-    if (activeQueue.length === 0) return;
+    if (!cur && activeQueue.length === 0 && historyStackRef.current.length === 0) return;
 
+    const nowMs = Date.now();
+    const curPosSec = soundclubEngine.getLiveLyricsClock().time;
     if (
       skipDebounceTimerRef.current === null &&
-      soundclubEngine.getLiveLyricsClock().time > 4 &&
-      currentTrackRef.current
+      cur &&
+      curPosSec > 4.0 &&
+      nowMs - lastPrevTapAtRef.current > 2000
     ) {
-      soundclubEngine.seekTo(0);
+      lastPrevTapAtRef.current = nowMs;
+      handleSeekTo(0);
       return;
     }
+    lastPrevTapAtRef.current = 0;
 
     playGenerationRef.current += 1;
     playAbortControllerRef.current?.abort();
@@ -2677,54 +2800,83 @@ export default function App() {
     if (isNativeAndroidPlatform()) {
       stopNativePlaybackImmediateForSwitch();
     }
-    const now = Date.now();
-    const isRapidSkip = now - lastTrackDispatchAtRef.current < 150;
+    const isRapidSkip = nowMs - lastTrackDispatchAtRef.current < 150;
     const debounceMs = isRapidSkip ? 120 : 0;
+
+    let poppedPrev: Track | null = null;
+    let remainingHistory = historyStackRef.current;
+    while (remainingHistory.length > 0) {
+      const popped = popPlayHistoryTrack(remainingHistory);
+      remainingHistory = popped.nextStack;
+      if (popped.prevTrack && popped.prevTrack.id !== cur?.id) {
+        poppedPrev = popped.prevTrack;
+        break;
+      }
+    }
+
+    if (poppedPrev) {
+      historyStackRef.current = remainingHistory;
+      savePlayHistoryStack(remainingHistory);
+
+      if (cur && cur.id !== poppedPrev.id) {
+        if (upNextReturnStackRef.current[0]?.id !== cur.id) {
+          upNextReturnStackRef.current = [cur, ...upNextReturnStackRef.current].slice(0, 50);
+        }
+      }
+
+      if (queueIsCustomPlaylistRef.current && activeQueue.length > 0) {
+        const idxInQ = activeQueue.findIndex((t) => t.id === poppedPrev!.id);
+        if (idxInQ >= 0) {
+          currentQueueIndexRef.current = idxInQ;
+        } else {
+          const rest = activeQueue.filter((t) => t.id !== poppedPrev!.id);
+          syncQueue([poppedPrev, ...rest]);
+          currentQueueIndexRef.current = 0;
+        }
+      } else {
+        const excludedIds = new Set<string>([
+          poppedPrev.id,
+          ...upNextReturnStackRef.current.map((t) => t.id),
+        ]);
+        const restQueue = activeQueue.filter((t) => !excludedIds.has(t.id));
+        const nextQueue = [poppedPrev, ...upNextReturnStackRef.current, ...restQueue];
+        syncQueue(nextQueue);
+        currentQueueIndexRef.current = 0;
+      }
+
+      lastTrackDispatchAtRef.current = nowMs;
+      startLockedTrackPlayback(poppedPrev, poppedPrev.preferredEffect, debounceMs, {
+        transitionMode: 'manual',
+        direction: -1,
+      });
+      return;
+    }
+
+    historyStackRef.current = remainingHistory;
+    savePlayHistoryStack(remainingHistory);
 
     const step = resolvePrevQueueStep({
       queue: activeQueue,
-      currentTrack: currentTrackRef.current,
+      currentTrack: cur,
       currentIndex: currentQueueIndexRef.current,
     });
-
-    if (step && !step.wasAtStart) {
-      currentQueueIndexRef.current = step.prevIndex;
-      lastTrackDispatchAtRef.current = now;
-      startLockedTrackPlayback(step.prevTrack, step.prevTrack.preferredEffect, debounceMs, {
-        transitionMode: 'manual',
-        direction: -1,
-      });
-      return;
-    }
-
-    const lastFromHistory = historyStackRef.current.pop();
-    if (lastFromHistory) {
-      const idxInQ = activeQueue.findIndex((t) => t.id === lastFromHistory.id);
-      if (idxInQ >= 0) {
-        currentQueueIndexRef.current = idxInQ;
-      }
-      lastTrackDispatchAtRef.current = now;
-      startLockedTrackPlayback(
-        lastFromHistory,
-        lastFromHistory.preferredEffect,
-        debounceMs,
-        {
-          transitionMode: 'manual',
-          direction: -1,
+    if (step && !step.wasAtStart && step.prevTrack.id !== cur?.id) {
+      if (cur) {
+        if (upNextReturnStackRef.current[0]?.id !== cur.id) {
+          upNextReturnStackRef.current = [cur, ...upNextReturnStackRef.current].slice(0, 50);
         }
-      );
-      return;
-    }
-
-    if (step) {
+      }
       currentQueueIndexRef.current = step.prevIndex;
-      lastTrackDispatchAtRef.current = now;
+      lastTrackDispatchAtRef.current = nowMs;
       startLockedTrackPlayback(step.prevTrack, step.prevTrack.preferredEffect, debounceMs, {
         transitionMode: 'manual',
         direction: -1,
       });
+      return;
     }
-  }, [startLockedTrackPlayback]);
+
+    handleSeekTo(0);
+  }, [handleSeekTo, startLockedTrackPlayback, syncQueue]);
 
   useEffect(() => {
     soundclubEngine.setOnEnded(() => handleNextTrack(true));
@@ -2823,8 +2975,27 @@ export default function App() {
         ...(durSec > 45 ? { duration: durSec, officialDuration: durSec } : {}),
       };
 
+      const isNativePrevAdvance = Boolean(
+        explicitEvent && 'isPrevious' in explicitEvent && explicitEvent.isPrevious
+      );
       if (cur && cur.id !== hydratedTrack.id) {
-        historyStackRef.current = [...historyStackRef.current.slice(-19), cur];
+        if (isNativePrevAdvance) {
+          const stackTop = historyStackRef.current[historyStackRef.current.length - 1];
+          if (stackTop && stackTop.id === hydratedTrack.id) {
+            const popped = popPlayHistoryTrack(historyStackRef.current);
+            historyStackRef.current = popped.nextStack;
+            savePlayHistoryStack(historyStackRef.current);
+          }
+          if (upNextReturnStackRef.current[0]?.id !== cur.id) {
+            upNextReturnStackRef.current = [cur, ...upNextReturnStackRef.current].slice(0, 50);
+          }
+        } else {
+          if (upNextReturnStackRef.current[0]?.id === hydratedTrack.id) {
+            upNextReturnStackRef.current.shift();
+          }
+          historyStackRef.current = pushPlayHistoryTrack(historyStackRef.current, cur);
+          savePlayHistoryStack(historyStackRef.current);
+        }
         playedTrackIdsRef.current.add(cur.id);
         const prevKey = normalizeTitleDedupeKey(cur.title, cur.artist);
         if (prevKey) playedNormalizedTitlesRef.current.add(prevKey);
@@ -2834,7 +3005,16 @@ export default function App() {
       const curKey = normalizeTitleDedupeKey(hydratedTrack.title, hydratedTrack.artist);
       if (curKey) playedNormalizedTitlesRef.current.add(curKey);
 
-      if (matchedIndex >= 0) {
+      if (isNativePrevAdvance && !queueIsCustomPlaylistRef.current) {
+        const excludedIds = new Set<string>([
+          hydratedTrack.id,
+          ...upNextReturnStackRef.current.map((t) => t.id),
+        ]);
+        const restQueue = activeQueue.filter((t) => !excludedIds.has(t.id));
+        const nextQueue = [hydratedTrack, ...upNextReturnStackRef.current, ...restQueue];
+        currentQueueIndexRef.current = 0;
+        syncQueue(nextQueue);
+      } else if (matchedIndex >= 0) {
         currentQueueIndexRef.current = matchedIndex;
       } else {
         const nextQueue = [hydratedTrack, ...activeQueue.filter((t) => t.id !== hydratedTrack.id)];
@@ -3010,10 +3190,10 @@ export default function App() {
       },
       onNext: () => handleNextTrack(false),
       onPrev: () => handlePrevTrack(),
-      onSeekTo: (timeSec: number) => soundclubEngine.seekTo(timeSec),
+      onSeekTo: (timeSec: number) => handleSeekTo(timeSec),
       onSeekBy: (deltaSec: number) => {
         const cur = soundclubEngine.getLiveLyricsClock().time;
-        soundclubEngine.seekTo(Math.max(0, cur + deltaSec));
+        handleSeekTo(Math.max(0, cur + deltaSec));
       },
       onStop: () => {
         userIntentPlayRef.current = false;
@@ -3032,7 +3212,7 @@ export default function App() {
       unsubWebMedia();
       unsubNativeMedia();
     };
-  }, [handleTogglePlay, handleNextTrack, handlePrevTrack, reconcileNativeAdvancedTrack]);
+  }, [handleTogglePlay, handleNextTrack, handlePrevTrack, handleSeekTo, reconcileNativeAdvancedTrack]);
 
   useEffect(() => {
     const targetRate =
@@ -3822,7 +4002,7 @@ export default function App() {
                 onTogglePlay={handleTogglePlay}
                 onNext={() => handleNextTrack(false)}
                 onPrev={handlePrevTrack}
-                onSeek={(sec) => soundclubEngine.seekTo(sec)}
+                onSeek={handleSeekTo}
                 onSelectEffect={handleSelectEffect}
                 onSaveToPlaylist={(track) => setTrackToSave(track)}
               />
