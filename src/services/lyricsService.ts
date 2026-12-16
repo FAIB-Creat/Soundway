@@ -246,8 +246,8 @@ function parseTimestampTag(minsRaw: string, secsRaw: string, fracRaw?: string): 
   return Number.isFinite(time) ? time : NaN;
 }
 
-const INLINE_WORD_TIME_TAG_RE = /[<\[](\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?[>\]]/g;
-const LEADING_BRACKET_TAG_RE = /^\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]\s*/;
+const INLINE_WORD_TIME_TAG_RE = /[<\[](\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?[>\]]/g;
+const LEADING_BRACKET_TAG_RE = /^\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]\s*/;
 
 function parseEnhancedWordsSegment(
   body: string,
@@ -549,6 +549,41 @@ export function parseLrcLyrics(lrc: string): SyncedLyricLine[] {
   }
 
   return sorted;
+}
+
+export function distributePlainLyricsAcrossDuration(
+  plainLyrics: string,
+  durationSec: number
+): SyncedLyricLine[] {
+  if (!plainLyrics || !plainLyrics.trim()) return [];
+  const rawLines = plainLyrics
+    .split(/\r?\n/)
+    .map((line) => sanitizeLyricsLine(line))
+    .filter((line) => line.length > 0);
+  if (rawLines.length === 0) return [];
+
+  const safeDur =
+    typeof durationSec === 'number' && Number.isFinite(durationSec) && durationSec > 20
+      ? durationSec
+      : 210;
+  const startSec = Math.min(6, Math.max(2, safeDur * 0.04));
+  const endSec = Math.max(startSec + Math.max(24, rawLines.length * 1.2), safeDur - 6);
+  const span = Math.max(12, endSec - startSec);
+  const count = rawLines.length;
+
+  const result: SyncedLyricLine[] = [];
+  for (let i = 0; i < count; i++) {
+    const rawTime = count === 1 ? startSec : startSec + (i / (count - 1)) * span;
+    let time = Number(rawTime.toFixed(3));
+    if (i > 0 && time <= result[i - 1].time) {
+      time = Number((result[i - 1].time + 0.35).toFixed(3));
+    }
+    result.push({
+      time,
+      text: rawLines[i],
+    });
+  }
+  return result;
 }
 
 const YRC_CREDIT_LINE_RE =

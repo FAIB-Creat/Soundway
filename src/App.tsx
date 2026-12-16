@@ -1123,10 +1123,12 @@ export default function App() {
   }, [sleepTimerState]);
 
   const playSessionIdRef = useRef<number>(Date.now());
+  const playGenerationRef = useRef<number>(0);
   const userIntentPlayRef = useRef(false);
   const shouldAutoPlayRef = useRef(false);
   const playAbortControllerRef = useRef<AbortController | null>(null);
   const skipDebounceTimerRef = useRef<number | null>(null);
+  const queueDebounceTimerRef = useRef<number | null>(null);
   const lastTrackDispatchAtRef = useRef(0);
   const streamResolvedAtRef = useRef<Map<string, number>>(new Map());
   const freshStreamRecoveryInFlightRef = useRef<string | null>(null);
@@ -1140,6 +1142,9 @@ export default function App() {
     return () => {
       if (skipDebounceTimerRef.current !== null) {
         window.clearTimeout(skipDebounceTimerRef.current);
+      }
+      if (queueDebounceTimerRef.current !== null) {
+        window.clearTimeout(queueDebounceTimerRef.current);
       }
       if (audioToastTimerRef.current !== null) {
         window.clearTimeout(audioToastTimerRef.current);
@@ -1314,25 +1319,46 @@ export default function App() {
 
   // Real-time >70% completion detector & 1s MediaSession position sync via isolated progress listener (zero App re-renders)
   const lastMediaPosSyncRef = useRef(0);
+  const lastEngineTimePushAtRef = useRef(0);
+  const lastEngineTimePushValRef = useRef(-1);
   useEffect(() => {
     return soundclubEngine.subscribeProgress(({ currentTime, duration }) => {
       if (duration > 0) {
         engineDurationRef.current = duration;
       }
-      if (currentTime > 0.05 && engineIsLoadingRef.current && userIntentPlayRef.current !== false) {
+      const nowMs = Date.now();
+      const shouldPushLoadingTransition =
+        currentTime > 0.05 && engineIsLoadingRef.current && userIntentPlayRef.current !== false;
+      const shouldPushLiveTime =
+        nowMs - lastEngineTimePushAtRef.current >= 200 ||
+        Math.abs(currentTime - lastEngineTimePushValRef.current) >= 0.5;
+
+      if (shouldPushLoadingTransition) {
         engineIsLoadingRef.current = false;
         engineIsPlayingRef.current = true;
-        setEngineState((prev) =>
-          prev.isLoading
-            ? {
-                ...prev,
-                isLoading: false,
-                isPlaying: true,
-                currentTime,
-                ...(duration > 0 ? { duration } : {}),
-              }
-            : prev
-        );
+        lastEngineTimePushAtRef.current = nowMs;
+        lastEngineTimePushValRef.current = currentTime;
+        setEngineState((prev) => ({
+          ...prev,
+          isLoading: false,
+          isPlaying: true,
+          currentTime,
+          ...(duration > 0 ? { duration } : {}),
+        }));
+      } else if (shouldPushLiveTime) {
+        lastEngineTimePushAtRef.current = nowMs;
+        lastEngineTimePushValRef.current = currentTime;
+        setEngineState((prev) => {
+          const nextDur = duration > 0 ? duration : prev.duration;
+          if (Math.abs(prev.currentTime - currentTime) < 0.05 && prev.duration === nextDur) {
+            return prev;
+          }
+          return {
+            ...prev,
+            currentTime,
+            ...(duration > 0 ? { duration } : {}),
+          };
+        });
       }
       const track = currentTrackRef.current;
       if (!track) return;
@@ -1558,7 +1584,7 @@ export default function App() {
 
           if (
             currentTrackRef.current?.id === seedTrack.id &&
-            cohesiveUnplayedCount < 6 &&
+            cohesiveUnplayedCount < 10 &&
             cohesiveOrdered.length > 0
           ) {
             const upcomingList = engineState.autoDjMixActive
@@ -1599,6 +1625,23 @@ export default function App() {
     [engineState.autoDjMixActive, syncQueue]
   );
 
+  const scheduleQueueHydrationDebounced = useCallback(
+    (seedTrack: Track, contextId: number) => {
+      if (queueIsCustomPlaylistRef.current) return;
+      if (queueDebounceTimerRef.current !== null) {
+        window.clearTimeout(queueDebounceTimerRef.current);
+        queueDebounceTimerRef.current = null;
+      }
+      queueDebounceTimerRef.current = window.setTimeout(() => {
+        queueDebounceTimerRef.current = null;
+        if (contextId !== queueContextIdRef.current) return;
+        if (currentTrackRef.current?.id !== seedTrack.id) return;
+        topUpQueueTailInBackground(seedTrack, contextId);
+      }, 350);
+    },
+    [topUpQueueTailInBackground]
+  );
+
   const startLockedTrackPlayback = useCallback(
     (
       track: Track,
@@ -1629,7 +1672,8 @@ export default function App() {
           prevSession.penalized = true;
           recordSessionSkipPenalty(prevTrack);
           setUserTaste(recordTrackQuickSkip(prevTrack, null));
-          if (!queueIsCustomPlaylistRef.current && queueRef.current.length > 1) {
+          const isBurstSkip = Date.now() - lastTrackDispatchAtRef.current < 350;
+          if (!isBurstSkip && !queueIsCustomPlaylistRef.current && queueRef.current.length > 1) {
             const remainingPool = queueRef.current.filter((t) => t.id !== track.id);
             const reranked = buildCohesiveSmartQueue(
               track,
@@ -1666,6 +1710,7 @@ export default function App() {
         window.clearTimeout(skipDebounceTimerRef.current);
         skipDebounceTimerRef.current = null;
       }
+      const requestGen = ++playGenerationRef.current;
       const sessionId = ++playSessionIdRef.current;
       playAbortControllerRef.current?.abort();
       const controller = new AbortController();
@@ -1751,7 +1796,13 @@ export default function App() {
       }
 
       const executeResolveAndPlay = async () => {
-        if (controller.signal.aborted || sessionId !== playSessionIdRef.current) return;
+        if (
+          requestGen !== playGenerationRef.current ||
+          controller.signal.aborted ||
+          sessionId !== playSessionIdRef.current
+        ) {
+          return;
+        }
 
         const rawCachedLyrics = getCachedLyrics(track.title, track.artist);
         const cachedLyrics =
@@ -1782,7 +1833,11 @@ export default function App() {
             initialIntroSkipSec
           )
             .then((res) => {
-              if (!controller.signal.aborted && sessionId === playSessionIdRef.current) {
+              if (
+                requestGen === playGenerationRef.current &&
+                !controller.signal.aborted &&
+                sessionId === playSessionIdRef.current
+              ) {
                 const postResolveShift = extractIntroSkipSec(currentTrackRef.current?.skipSegments);
                 const finalRes =
                   postResolveShift > 0.25 && initialIntroSkipSec <= 0.25
@@ -1821,6 +1876,7 @@ export default function App() {
             resolvedShift > 0.25 &&
             appliedIntroShift <= 0.25 &&
             activeTrackLyricsRef.current.length > 0 &&
+            requestGen === playGenerationRef.current &&
             sessionId === playSessionIdRef.current
           ) {
             appliedIntroShift = resolvedShift;
@@ -1856,7 +1912,13 @@ export default function App() {
             : track;
           const cachedReady = getCachedPlayableTrack(durationLockedInitial);
           if (cachedReady) {
-            if (controller.signal.aborted || sessionId !== playSessionIdRef.current) return;
+            if (
+              requestGen !== playGenerationRef.current ||
+              controller.signal.aborted ||
+              sessionId !== playSessionIdRef.current
+            ) {
+              return;
+            }
             const cappedReady: Track = effectiveOfficialInitial
               ? {
                   ...cachedReady,
@@ -1876,7 +1938,13 @@ export default function App() {
               );
             }
             soundclubEngine.lockMasterVolume(masterVolumeRef.current);
-            if (controller.signal.aborted || sessionId !== playSessionIdRef.current) return;
+            if (
+              requestGen !== playGenerationRef.current ||
+              controller.signal.aborted ||
+              sessionId !== playSessionIdRef.current
+            ) {
+              return;
+            }
             await soundclubEngine.playTrack(cappedReady, resolvedEffect, sessionId);
             return;
           }
@@ -1891,7 +1959,13 @@ export default function App() {
             ? { ...track, duration: effectiveOfficialDur, officialDuration: effectiveOfficialDur }
             : track;
           const resolved = await resolveTrackPlayable(durationLockedTrack, controller.signal);
-          if (controller.signal.aborted || sessionId !== playSessionIdRef.current) return;
+          if (
+            requestGen !== playGenerationRef.current ||
+            controller.signal.aborted ||
+            sessionId !== playSessionIdRef.current
+          ) {
+            return;
+          }
           const resolvedStreamUrl = (resolved.streamUrl || '').trim();
           const hasValidFallback =
             Array.isArray(resolved.fallbackUrls) &&
@@ -1918,10 +1992,17 @@ export default function App() {
             soundclubEngine.setTrackOfficialDuration(finalTrack.id, finalOfficialDur, sessionId);
           }
           soundclubEngine.lockMasterVolume(masterVolumeRef.current);
-          if (controller.signal.aborted || sessionId !== playSessionIdRef.current) return;
+          if (
+            requestGen !== playGenerationRef.current ||
+            controller.signal.aborted ||
+            sessionId !== playSessionIdRef.current
+          ) {
+            return;
+          }
           await soundclubEngine.playTrack(finalTrack, resolvedEffect, sessionId);
         } catch (err) {
           if (
+            requestGen !== playGenerationRef.current ||
             controller.signal.aborted ||
             sessionId !== playSessionIdRef.current ||
             (err instanceof DOMException && err.name === 'AbortError')
@@ -1937,11 +2018,18 @@ export default function App() {
           if (isUsableTrackUrl) {
             try {
               soundclubEngine.lockMasterVolume(masterVolumeRef.current);
-              if (controller.signal.aborted || sessionId !== playSessionIdRef.current) return;
+              if (
+                requestGen !== playGenerationRef.current ||
+                controller.signal.aborted ||
+                sessionId !== playSessionIdRef.current
+              ) {
+                return;
+              }
               await soundclubEngine.playTrack(track, resolvedEffect, sessionId);
               return;
             } catch (playErr) {
               if (
+                requestGen !== playGenerationRef.current ||
                 controller.signal.aborted ||
                 sessionId !== playSessionIdRef.current ||
                 (playErr instanceof DOMException && playErr.name === 'AbortError')
@@ -2030,6 +2118,7 @@ export default function App() {
         }
       }
 
+      playGenerationRef.current += 1;
       playAbortControllerRef.current?.abort();
       lastUserActionAtRef.current = Date.now();
       userActionIntentRef.current = true;
@@ -2094,8 +2183,8 @@ export default function App() {
           recentCoreTitlesRef.current
         );
 
-        if (smartQueue.length - 1 < 6 || cohesiveLocalCount < 6) {
-          topUpQueueTailInBackground(track, queueContextIdRef.current);
+        if (smartQueue.length - 1 < 10 || cohesiveLocalCount < 10) {
+          scheduleQueueHydrationDebounced(track, queueContextIdRef.current);
         }
       }
 
@@ -2112,9 +2201,9 @@ export default function App() {
       effectiveCapsule.showFloatingCapsule,
       engineState.autoDjMixActive,
       maybePromptOverlayPermission,
+      scheduleQueueHydrationDebounced,
       startLockedTrackPlayback,
       syncQueue,
-      topUpQueueTailInBackground,
     ]
   );
 
@@ -2125,7 +2214,7 @@ export default function App() {
       if (!baseTrack) return;
 
       const currentRegion = detectLanguageRegion(baseTrack);
-      const rawUpcoming = getUpcomingLookaheadTracks(baseTrack, list, 8);
+      const rawUpcoming = getUpcomingLookaheadTracks(baseTrack, list, 12);
       const upcomingTracks = (
         queueIsCustomPlaylistRef.current
           ? rawUpcoming
@@ -2134,7 +2223,7 @@ export default function App() {
                 detectLanguageRegion(t) === currentRegion &&
                 isHitQualityRadioTrack(t, baseTrack)
             )
-      ).slice(0, 6);
+      ).slice(0, 10);
       if (upcomingTracks.length === 0) {
         void setUpNextQueue([]);
         return;
@@ -2361,6 +2450,7 @@ export default function App() {
   const handleNextTrack = useCallback(
     (fromAutoEnded = false) => {
       if (!fromAutoEnded) {
+        playGenerationRef.current += 1;
         playAbortControllerRef.current?.abort();
         lastUserActionAtRef.current = Date.now();
         userActionIntentRef.current = true;
@@ -2549,10 +2639,10 @@ export default function App() {
       );
 
       if (shouldTopUpTail) {
-        topUpQueueTailInBackground(chosenTrack, queueContextIdRef.current);
+        scheduleQueueHydrationDebounced(chosenTrack, queueContextIdRef.current);
       }
     },
-    [showAudioToast, startLockedTrackPlayback, syncQueue, topUpQueueTailInBackground]
+    [scheduleQueueHydrationDebounced, showAudioToast, startLockedTrackPlayback, syncQueue]
   );
 
   const handlePrevTrack = useCallback(() => {
@@ -2576,6 +2666,7 @@ export default function App() {
       return;
     }
 
+    playGenerationRef.current += 1;
     playAbortControllerRef.current?.abort();
     lastUserActionAtRef.current = Date.now();
     userActionIntentRef.current = true;
@@ -2755,6 +2846,7 @@ export default function App() {
         snapSessionId > 0
           ? Math.max(playSessionIdRef.current + 1, snapSessionId)
           : ++playSessionIdRef.current;
+      playGenerationRef.current += 1;
       playSessionIdRef.current = newSessionId;
       playAbortControllerRef.current?.abort();
       lastTrackDispatchAtRef.current = Date.now();
@@ -3133,6 +3225,7 @@ export default function App() {
               !activeSnap.isPlaying ||
               activeSnap.state === 'LOADING' ||
               activeSnap.state === 'ERROR' ||
+              evtReason === 'truncated_stream' ||
               evtReason === 'network_available' ||
               evtReason === 'stall' ||
               Math.abs(snapPosMs - eventPosMs) < 4000;

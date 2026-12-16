@@ -2043,7 +2043,7 @@ export async function fetchCohesiveSmartNextCandidates(
 export function getUpcomingLookaheadTracks(
   currentTrack: Track | null,
   queue: Track[],
-  count = 6
+  count = 10
 ): Track[] {
   if (!currentTrack || !Array.isArray(queue) || queue.length === 0 || count <= 0) {
     return [];

@@ -814,6 +814,10 @@ function isPreviewAudioHostOrUrl(rawUrl: string): boolean {
     lower.includes('dzcdn.net') ||
     lower.includes('cdnt-preview') ||
     lower.includes('cdns-preview') ||
+    lower.includes('preview-media.sndcdn.com') ||
+    lower.includes('cf-preview-media.sndcdn.com') ||
+    lower.includes('/preview/') ||
+    lower.includes('/snip') ||
     lower.includes('akamaized.net') ||
     lower.includes('api.audius.co') ||
     lower.includes('audius.co')
@@ -1101,7 +1105,19 @@ export function isAudibleStreamCandidate(
   if (mime) {
     if (mime.startsWith('audio/')) return true;
     if (mime.startsWith('video/')) {
-      return mime.startsWith('video/mp4') && isMuxedItag18;
+      if (!mime.startsWith('video/mp4') || !isMuxedItag18) return false;
+      const codecsMatch = mime.match(/codecs\s*=\s*["']?([^"';]+)/i);
+      if (codecsMatch?.[1]) {
+        const codecsVal = codecsMatch[1].toLowerCase();
+        if (
+          !codecsVal.includes('mp4a') &&
+          !codecsVal.includes('aac') &&
+          !codecsVal.includes('opus')
+        ) {
+          return false;
+        }
+      }
+      return true;
     }
     if (
       isHls ||
@@ -2399,6 +2415,8 @@ async function resolveFromSoundCloud(
       const seenTrans = new Set<string>();
       const uniqueTranscodings = orderedTranscodings.filter((t) => {
         if (!t?.url || seenTrans.has(t.url)) return false;
+        const tUrlLower = t.url.toLowerCase();
+        if (tUrlLower.includes('/preview') || tUrlLower.includes('snip')) return false;
         seenTrans.add(t.url);
         return true;
       });

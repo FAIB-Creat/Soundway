@@ -255,7 +255,7 @@ const CapacitorAppPlugin = Capacitor.isPluginAvailable('App')
   ? registerPlugin<CapacitorAppPluginInterface>('App')
   : null;
 
-const NATIVE_FAILOVER_WATCHDOG_MS = 5200;
+const NATIVE_FAILOVER_WATCHDOG_MS = 2500;
 const HTML5_LOAD_TIMEOUT_MS = 6500;
 const HTML5_STALL_WATCHDOG_MS = 2500;
 const USER_TOGGLE_GUARD_MS = 800;
@@ -361,6 +361,7 @@ export function markUserToggleAction(intendedPlaying?: boolean): void {
 type BridgeEngineMode = 'native' | 'html5';
 
 let bridgeSessionSeq = 0;
+let activeSessionId = 0;
 let sessionPlaySessionId = 0;
 let activeEngine: BridgeEngineMode = 'native';
 let lockedEngine: BridgeEngineMode | null = null;
@@ -505,6 +506,10 @@ function isPreviewStreamUrl(url: string): boolean {
     lower.includes('dzcdn.net') ||
     lower.includes('cdnt-preview') ||
     lower.includes('cdns-preview') ||
+    lower.includes('preview-media.sndcdn.com') ||
+    lower.includes('cf-preview-media.sndcdn.com') ||
+    lower.includes('/preview/') ||
+    lower.includes('/snip') ||
     lower.includes('akamaized.net') ||
     lower.includes('api.audius.co') ||
     lower.includes('audius.co')
@@ -842,6 +847,7 @@ export function unlockNativeFailoverHtmlAudio(): void {
  */
 export function stopNativePlaybackImmediateForSwitch(): void {
   bridgeSessionSeq += 1;
+  activeSessionId += 1;
   clearFailoverWatchdog();
   clearHtmlLoadTimeout();
   clearHtmlStallWatchdog();
@@ -987,7 +993,7 @@ function ensureNativeListenerAttached(): void {
       if (durSec > 1) {
         sessionDurationSec = durSec;
       }
-      if (posMs > nativeBaselinePosMs + 50 || (event.isPlaying === true && !event.isBuffering)) {
+      if (posMs > nativeBaselinePosMs + 200 || (event.isPlaying === true && !event.isBuffering)) {
         nativeConfirmedPlaying = true;
         lockedEngine = 'native';
       }
@@ -1051,8 +1057,11 @@ function ensureNativeListenerAttached(): void {
 }
 
 async function reResolveAndRetrySession(seq: number): Promise<void> {
-  if (seq !== bridgeSessionSeq || !sessionTrack || freshReResolveAttempted) {
-    emitExhaustedError();
+  const expectedActiveSession = activeSessionId;
+  if (seq !== bridgeSessionSeq || expectedActiveSession !== activeSessionId || !sessionTrack || freshReResolveAttempted) {
+    if (seq === bridgeSessionSeq && expectedActiveSession === activeSessionId) {
+      emitExhaustedError();
+    }
     return;
   }
   freshReResolveAttempted = true;
@@ -1060,7 +1069,7 @@ async function reResolveAndRetrySession(seq: number): Promise<void> {
   evictBadCandidateUrl('', true);
   try {
     const resolvedUncached = await resolveAudioStream(track, { bypassCache: true });
-    if (seq !== bridgeSessionSeq) return;
+    if (seq !== bridgeSessionSeq || expectedActiveSession !== activeSessionId) return;
 
     let freshUrls: string[] = [];
     let nextHeadersByUrl: Record<string, Record<string, string>> | undefined;
@@ -1078,7 +1087,7 @@ async function reResolveAndRetrySession(seq: number): Promise<void> {
 
     if (freshUrls.length === 0) {
       const freshBackup = await resolveFreshBackupStreams(track);
-      if (seq !== bridgeSessionSeq) return;
+      if (seq !== bridgeSessionSeq || expectedActiveSession !== activeSessionId) return;
       freshUrls = (freshBackup?.urls || []).filter((u) => isAudiblePlaybackUrl(u));
       nextHeadersByUrl = freshBackup?.headersByUrl;
       nextDefaultHeaders = freshBackup?.headers;
@@ -1533,7 +1542,8 @@ function activateHtml5ForCurrentCandidate(seq: number, idx: number): void {
 }
 
 async function startNativeCandidateAt(seq: number, idx: number): Promise<void> {
-  if (seq !== bridgeSessionSeq) return;
+  const expectedActiveSession = activeSessionId;
+  if (seq !== bridgeSessionSeq || expectedActiveSession !== activeSessionId) return;
   if (lockedEngine === 'html5') {
     tryHtml5CandidateOnCurrentUrl(seq, idx);
     return;
@@ -1580,6 +1590,7 @@ async function startNativeCandidateAt(seq: number, idx: number): Promise<void> {
       void (async () => {
         if (
           seq !== bridgeSessionSeq ||
+          expectedActiveSession !== activeSessionId ||
           nativeConfirmedPlaying ||
           lockedEngine === 'native' ||
           activeEngine !== 'native' ||
@@ -1589,11 +1600,16 @@ async function startNativeCandidateAt(seq: number, idx: number): Promise<void> {
         }
         try {
           const snap = await MusicPlayback.getState();
-          if (seq !== bridgeSessionSeq || activeEngine !== 'native' || candidateIndex !== idx) {
+          if (
+            seq !== bridgeSessionSeq ||
+            expectedActiveSession !== activeSessionId ||
+            activeEngine !== 'native' ||
+            candidateIndex !== idx
+          ) {
             return;
           }
           const realPosMs = typeof snap?.positionMs === 'number' ? snap.positionMs : 0;
-          if (snap?.takeoverActive && realPosMs > nativeBaselinePosMs + 150) {
+          if (snap?.takeoverActive && realPosMs > nativeBaselinePosMs + 200) {
             nativeConfirmedPlaying = true;
             nativeLoadingClearedForSession = true;
             lockedEngine = 'native';
@@ -1649,6 +1665,7 @@ async function startNativeCandidateAt(seq: number, idx: number): Promise<void> {
 
   if (
     seq !== bridgeSessionSeq ||
+    expectedActiveSession !== activeSessionId ||
     sessionPlaySessionId !== expectedSessionId ||
     sanitizeBridgeText(sessionTrack?.id, '', 200) !== expectedTrackId
   ) {
@@ -1688,9 +1705,13 @@ async function startNativeCandidateAt(seq: number, idx: number): Promise<void> {
       nextDurationMs: sanitizeBridgeInt(sessionNextMeta.durationMs, 0),
       ...(sessionNextMeta.headers ? { nextHeaders: sessionNextMeta.headers } : {}),
     });
+    if (seq !== bridgeSessionSeq || expectedActiveSession !== activeSessionId) {
+      return;
+    }
   } catch (err) {
     if (
       seq === bridgeSessionSeq &&
+      expectedActiveSession === activeSessionId &&
       sessionPlaySessionId === expectedSessionId &&
       lockedEngine !== 'native' &&
       activeEngine === 'native' &&
@@ -1868,6 +1889,7 @@ export async function playNativeStream(options: {
     typeof options.playSessionId === 'number' && options.playSessionId > 0
       ? options.playSessionId
       : mySeq;
+  activeSessionId = sessionPlaySessionId;
   clearFailoverWatchdog();
   stopFallbackHtmlAudio();
 
@@ -2253,7 +2275,7 @@ export function syncNativePlaybackState(
     : sanitizeBridgeArtworkUrl(options.nextTrack?.artworkUrl ?? sessionNextMeta.artworkUrl);
   const resolvedNextStreamUrl = suppressNext
     ? ''
-    : sanitizeBridgeUrl(options.nextStreamUrl ?? sessionNextMeta.streamUrl);
+    : sanitizeBridgeUrl(options.nextStreamUrl || sessionNextMeta.streamUrl);
   const resolvedNextDurMs = suppressNext
     ? 0
     : sanitizeBridgeInt(
@@ -2331,6 +2353,7 @@ export function syncNativePlaybackState(
 export function stopNativePlaybackService(): void {
   if (!isNativeAndroidPlatform()) return;
   bridgeSessionSeq += 1;
+  activeSessionId += 1;
   clearFailoverWatchdog();
   stopFallbackHtmlAudio(activeEngine === 'html5' ? OUTGOING_FADE_MS : 0);
   activeEngine = 'native';
@@ -2688,6 +2711,7 @@ export async function hotSwapNativeActiveTrackStream(options: {
       ? sessionPlaySessionId
       : mySeq;
   sessionPlaySessionId = resolvedSessionId;
+  activeSessionId = resolvedSessionId;
 
   clearFailoverWatchdog();
   stopFallbackHtmlAudio(0);
