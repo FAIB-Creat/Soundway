@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AnimatePresence,
   motion,
@@ -137,62 +137,99 @@ function LiveMicroEqualizer({
   );
 }
 
-function MiniPlayerProgressRing({
-  trackId,
-  initialPercent = 0,
-}: {
-  trackId: string;
-  initialPercent?: number;
-}) {
-  const circleRef = useRef<SVGCircleElement | null>(null);
-  const clampedInitial = Math.min(100, Math.max(0, initialPercent));
-  const initialOffset = RING_CIRCUMFERENCE * (1 - clampedInitial / 100);
+function normalizeDurationCandidateSec(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
+    return 0;
+  }
+  return raw > 10000 ? raw / 1000 : raw;
+}
 
-  useEffect(() => {
-    return soundclubEngine.subscribeProgress(({ currentTime, duration }) => {
-      const el = circleRef.current;
-      if (!el) return;
-      const pct = duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
-      el.style.strokeDashoffset = (RING_CIRCUMFERENCE * (1 - pct / 100)).toFixed(2);
-    });
-  }, [trackId]);
+function resolveEffectiveDurationSec(
+  durationProp: number | undefined,
+  track: Track | undefined,
+  currentTimeSec: number
+): number {
+  const trackWithOptionalSec = track as (Track & { durationSec?: number }) | undefined;
+  const candidates = [
+    durationProp,
+    trackWithOptionalSec?.durationSec,
+    track?.officialDuration,
+    track?.duration,
+  ];
+  for (const candidate of candidates) {
+    const normalized = normalizeDurationCandidateSec(candidate);
+    if (normalized > 0) {
+      return normalized;
+    }
+  }
+  return currentTimeSec > 0 ? 180 : 0;
+}
+
+function MiniPlayerProgressRing({
+  progress,
+}: {
+  progress: number;
+}) {
+  const clampedProgress = Math.max(0, Math.min(1, Number.isFinite(progress) ? progress : 0));
+  const dashOffset = RING_CIRCUMFERENCE * (1 - clampedProgress);
+  const dotAngleDeg = clampedProgress * 360;
 
   return (
-    <svg
-      width={RING_SIZE}
-      height={RING_SIZE}
-      viewBox={`0 0 ${RING_SIZE} ${RING_SIZE}`}
-      aria-hidden="true"
-      className="absolute inset-0 -rotate-90 pointer-events-none"
-    >
-      <circle
-        cx={RING_SIZE / 2}
-        cy={RING_SIZE / 2}
-        r={RING_RADIUS}
-        fill="rgba(255,255,255,0.05)"
-        stroke="rgba(255,255,255,0.14)"
-        strokeWidth={RING_STROKE}
-      />
-      <circle
-        ref={circleRef}
-        cx={RING_SIZE / 2}
-        cy={RING_SIZE / 2}
-        r={RING_RADIUS}
-        fill="none"
-        stroke="#F4F4F5"
-        strokeWidth={RING_STROKE}
-        strokeLinecap="round"
-        strokeDasharray={RING_CIRCUMFERENCE}
-        strokeDashoffset={initialOffset}
+    <>
+      <svg
+        width={RING_SIZE}
+        height={RING_SIZE}
+        viewBox={`0 0 ${RING_SIZE} ${RING_SIZE}`}
+        aria-hidden="true"
+        data-testid="miniplayer-progress-ring"
+        data-progress={clampedProgress.toFixed(4)}
+        className="absolute inset-0 -rotate-90 pointer-events-none"
+      >
+        <circle
+          cx={RING_SIZE / 2}
+          cy={RING_SIZE / 2}
+          r={RING_RADIUS}
+          fill="rgba(255,255,255,0.05)"
+          stroke="rgba(255,255,255,0.14)"
+          strokeWidth={RING_STROKE}
+        />
+        <circle
+          data-testid="miniplayer-progress-ring-arc"
+          cx={RING_SIZE / 2}
+          cy={RING_SIZE / 2}
+          r={RING_RADIUS}
+          fill="none"
+          stroke="#F4F4F5"
+          strokeWidth={RING_STROKE}
+          strokeLinecap="round"
+          strokeDasharray={RING_CIRCUMFERENCE}
+          strokeDashoffset={dashOffset}
+          style={{
+            transition: 'stroke-dashoffset 140ms linear',
+          }}
+        />
+      </svg>
+      <span
+        aria-hidden="true"
+        data-testid="miniplayer-progress-dot"
+        data-dot-angle={dotAngleDeg.toFixed(2)}
+        className="pointer-events-none absolute inset-0"
         style={{
-          transition: 'stroke-dashoffset 180ms linear',
+          transform: `rotate(${dotAngleDeg.toFixed(2)}deg)`,
+          opacity: clampedProgress > 0.005 ? 1 : 0,
+          transition: 'transform 140ms linear, opacity 140ms ease',
         }}
-      />
-    </svg>
+      >
+        <span
+          className="absolute left-1/2 -translate-x-1/2 w-[5px] h-[5px] rounded-full bg-[#FFFFFF] shadow-[0_0_6px_rgba(255,255,255,0.85)]"
+          style={{ top: `${(RING_STROKE - 2.5).toFixed(1)}px` }}
+        />
+      </span>
+    </>
   );
 }
 
-export const MiniPlayer = memo(function MiniPlayer({
+export function MiniPlayer({
   track,
   isPlaying,
   isLoading,
@@ -208,10 +245,22 @@ export const MiniPlayer = memo(function MiniPlayer({
   onPrev,
 }: MiniPlayerProps) {
   const showLoadingSpinner = isLoading && !isPlaying && currentTime < 0.05;
-  const modeLabel = useMemo(
-    () => getSonicModeLabel(effect, eightDActive),
-    [effect, eightDActive]
-  );
+  const modeLabel = getSonicModeLabel(effect, eightDActive);
+  const safeCurrentTime =
+    typeof currentTime === 'number' && Number.isFinite(currentTime) && currentTime > 0
+      ? currentTime
+      : 0;
+  const effectiveDurationSec = resolveEffectiveDurationSec(duration, track, safeCurrentTime);
+  const computedProgress =
+    effectiveDurationSec > 0
+      ? Math.max(0, Math.min(1, safeCurrentTime / effectiveDurationSec))
+      : 0;
+  const fallbackProgress =
+    typeof progressPercent === 'number' && Number.isFinite(progressPercent) && progressPercent > 0
+      ? Math.max(0, Math.min(1, progressPercent / 100))
+      : 0;
+  const progress =
+    safeCurrentTime > 0 || effectiveDurationSec > 0 ? computedProgress : fallbackProgress;
 
   // Synced lyrics hydration & live ticker alternation
   const [lyricsData, setLyricsData] = useState<LyricsResult | null>(() =>
@@ -486,7 +535,7 @@ export const MiniPlayer = memo(function MiniPlayer({
             aria-label={showLoadingSpinner ? 'Menyiapkan audio' : isPlaying ? 'Jeda lagu' : 'Putar lagu'}
             className="relative w-11 h-11 rounded-full flex items-center justify-center text-[#F4F4F5] hover:bg-white/[0.06] active:scale-95 transition-transform shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
           >
-            <MiniPlayerProgressRing trackId={track.id} initialPercent={progressPercent} />
+            <MiniPlayerProgressRing progress={progress} />
 
             <span className="relative z-10 flex items-center justify-center">
               {showLoadingSpinner ? (
@@ -512,7 +561,24 @@ export const MiniPlayer = memo(function MiniPlayer({
             </span>
           </button>
         </div>
+
+        {/* Bottom Mini Progress Bar */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-6 bottom-0 h-[2px] rounded-full bg-white/[0.08] overflow-hidden"
+        >
+          <div
+            data-testid="miniplayer-progress-bar"
+            data-progress={progress.toFixed(4)}
+            className="h-full w-full origin-left rounded-full"
+            style={{
+              backgroundColor: '#F4F4F5',
+              transform: `scaleX(${progress})`,
+              transition: 'transform 140ms linear',
+            }}
+          />
+        </div>
       </motion.div>
     </div>
   );
-});
+}

@@ -580,6 +580,8 @@ public class MusicPlaybackService extends Service {
     // Compact pill child views
     private LinearLayout overlayPillView;
     private ImageView overlayArtView;
+    @Nullable
+    private IslandRingProgressView overlayProgressRing;
     private TextView overlayLineView;
     private BarEqualizerView overlayEqView;
 
@@ -589,6 +591,8 @@ public class MusicPlaybackService extends Service {
     private TextView expandedTitleView;
     private TextView expandedArtistView;
     private BarEqualizerView expandedEqView;
+    @Nullable
+    private IslandLinearProgressView expandedProgressView;
     private TextView expandedDeviceView;
     private ImageButton expandedPlayBtn;
     private ImageButton expandedNextBtn;
@@ -705,6 +709,11 @@ public class MusicPlaybackService extends Service {
                     lastPositionMs = pos;
                     lastKnownPositionMs = Math.max(lastKnownPositionMs, pos);
                     lastPositionSyncedAtElapsed = nowElapsed;
+
+                    long effectiveDurationMs = resolveEffectiveDurationMs();
+                    if (effectiveDurationMs > 0L && isPlaying && !isScreenOff && !overlayHiddenForGame) {
+                        updateDynamicIslandProgressViews();
+                    }
 
                     if (!nativeAdvanceConfirmed
                             && (pos > playbackBaselinePosMs + 200L || (posAdvanced && pos > 200L))
@@ -4510,6 +4519,65 @@ public class MusicPlaybackService extends Service {
         }
     }
 
+    private long resolveEffectiveDurationMs() {
+        long expectedDurationMs = currentDurationMs;
+        if (expectedDurationMs > 0L) {
+            return expectedDurationMs;
+        }
+        MediaPlayer mp = nativePlayer;
+        if (mp != null && nativePlayerPrepared) {
+            try {
+                int mpDur = mp.getDuration();
+                if (mpDur > 0) {
+                    return (long) mpDur;
+                }
+            } catch (Throwable ignored) {}
+        }
+        TrackPayload track = activeTrack;
+        if (track != null && track.durationMs > 0L) {
+            return track.durationMs;
+        }
+        return 0L;
+    }
+
+    private float resolveDynamicIslandProgress() {
+        long effectiveDurationMs = resolveEffectiveDurationMs();
+        if (effectiveDurationMs <= 0L) {
+            return 0.0f;
+        }
+        long posMs = Math.max(0L, lastKnownPositionMs);
+        return Math.max(0.0f, Math.min(1.0f, (float) posMs / (float) effectiveDurationMs));
+    }
+
+    private void updateDynamicIslandProgressViews() {
+        long effectiveDurationMs = resolveEffectiveDurationMs();
+        if (effectiveDurationMs <= 0L) {
+            return;
+        }
+        if (!isPlaying || isScreenOff || overlayHiddenForGame || !overlayAttached) {
+            return;
+        }
+        final float progress = Math.max(
+            0.0f,
+            Math.min(1.0f, (float) Math.max(0L, lastKnownPositionMs) / (float) effectiveDurationMs)
+        );
+        Runnable applyProgress = () -> {
+            try {
+                if (overlayProgressRing != null) {
+                    overlayProgressRing.setProgress(progress);
+                }
+                if (expandedProgressView != null) {
+                    expandedProgressView.setProgress(progress);
+                }
+            } catch (Throwable ignored) {}
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            applyProgress.run();
+        } else {
+            mainHandler.post(applyProgress);
+        }
+    }
+
     private void syncCompactPillViews() {
         try {
             if (overlayLineView != null) {
@@ -4522,6 +4590,9 @@ public class MusicPlaybackService extends Service {
             }
             if (overlayEqView != null) {
                 overlayEqView.setPlaying(isPlaying);
+            }
+            if (overlayProgressRing != null) {
+                overlayProgressRing.setProgress(resolveDynamicIslandProgress());
             }
             if (overlayArtView != null && cachedArtworkBitmap != null && !cachedArtworkBitmap.isRecycled()) {
                 overlayArtView.setImageBitmap(cachedArtworkBitmap);
@@ -4549,6 +4620,9 @@ public class MusicPlaybackService extends Service {
         }
         if (expandedEqView != null) {
             expandedEqView.setPlaying(isPlaying);
+        }
+        if (expandedProgressView != null) {
+            expandedProgressView.setProgress(resolveDynamicIslandProgress());
         }
         if (expandedDeviceView != null) {
             String devLabel = currentDeviceLabel != null && !currentDeviceLabel.isEmpty()
@@ -4697,8 +4771,18 @@ public class MusicPlaybackService extends Service {
             bg.setStroke(dp(1), Color.parseColor("#26FFFFFF"));
             pill.setBackground(bg);
 
+            FrameLayout artHolder = new FrameLayout(this);
+            LinearLayout.LayoutParams artHolderLp = new LinearLayout.LayoutParams(dp(26), dp(26));
+            artHolder.setLayoutParams(artHolderLp);
+
+            IslandRingProgressView compactRing = new IslandRingProgressView(this);
+            compactRing.setLayoutParams(new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            ));
+
             ImageView art = new ImageView(this);
-            LinearLayout.LayoutParams artLp = new LinearLayout.LayoutParams(dp(22), dp(22));
+            FrameLayout.LayoutParams artLp = new FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER);
             art.setLayoutParams(artLp);
             art.setScaleType(ImageView.ScaleType.CENTER_CROP);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
@@ -4717,13 +4801,16 @@ public class MusicPlaybackService extends Service {
                 art.setImageBitmap(cachedArtworkBitmap);
             }
 
+            artHolder.addView(art);
+            artHolder.addView(compactRing);
+
             TextView lineTv = new TextView(this);
             LinearLayout.LayoutParams lineLp = new LinearLayout.LayoutParams(
                 0,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 1f
             );
-            lineLp.setMarginStart(dp(8));
+            lineLp.setMarginStart(dp(6));
             lineLp.setMarginEnd(dp(8));
             lineTv.setLayoutParams(lineLp);
             lineTv.setTextColor(Color.parseColor("#FFFFFF"));
@@ -4739,7 +4826,7 @@ public class MusicPlaybackService extends Service {
             LinearLayout.LayoutParams eqLp = new LinearLayout.LayoutParams(dp(18), dp(14));
             miniEq.setLayoutParams(eqLp);
 
-            pill.addView(art);
+            pill.addView(artHolder);
             pill.addView(lineTv);
             pill.addView(miniEq);
             pill.setOnClickListener(v -> expandOutsideAppOverlay());
@@ -4842,6 +4929,14 @@ public class MusicPlaybackService extends Service {
             headerRow.addView(metaCol);
             headerRow.addView(eqView);
 
+            IslandLinearProgressView expProgress = new IslandLinearProgressView(this);
+            LinearLayout.LayoutParams expProgressLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(3)
+            );
+            expProgressLp.topMargin = dp(10);
+            expProgress.setLayoutParams(expProgressLp);
+
             LinearLayout controlPill = new LinearLayout(this);
             controlPill.setOrientation(LinearLayout.HORIZONTAL);
             controlPill.setGravity(Gravity.CENTER_VERTICAL);
@@ -4850,7 +4945,7 @@ public class MusicPlaybackService extends Service {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             );
-            controlLp.topMargin = dp(12);
+            controlLp.topMargin = dp(10);
             controlPill.setLayoutParams(controlLp);
 
             GradientDrawable controlBg = new GradientDrawable();
@@ -4955,6 +5050,7 @@ public class MusicPlaybackService extends Service {
             lyricsBox.addView(nextLyricTv);
 
             card.addView(headerRow);
+            card.addView(expProgress);
             card.addView(controlPill);
             card.addView(lyricsBox);
 
@@ -5006,6 +5102,7 @@ public class MusicPlaybackService extends Service {
             islandRootLp = lp;
             overlayPillView = pill;
             overlayArtView = art;
+            overlayProgressRing = compactRing;
             overlayLineView = lineTv;
             overlayEqView = miniEq;
 
@@ -5014,6 +5111,7 @@ public class MusicPlaybackService extends Service {
             expandedTitleView = titleTv;
             expandedArtistView = artistTv;
             expandedEqView = eqView;
+            expandedProgressView = expProgress;
             expandedDeviceView = deviceTv;
             expandedPlayBtn = playBtn;
             expandedNextBtn = nextBtn;
@@ -5377,6 +5475,7 @@ public class MusicPlaybackService extends Service {
                 islandRootLp = null;
                 overlayPillView = null;
                 overlayArtView = null;
+                overlayProgressRing = null;
                 overlayLineView = null;
                 overlayEqView = null;
                 expandedCardView = null;
@@ -5384,6 +5483,7 @@ public class MusicPlaybackService extends Service {
                 expandedTitleView = null;
                 expandedArtistView = null;
                 expandedEqView = null;
+                expandedProgressView = null;
                 expandedDeviceView = null;
                 expandedPlayBtn = null;
                 expandedNextBtn = null;
@@ -5719,6 +5819,94 @@ public class MusicPlaybackService extends Service {
         protected void onDetachedFromWindow() {
             stopAndResetAnimators();
             super.onDetachedFromWindow();
+        }
+    }
+
+    private final class IslandRingProgressView extends View {
+        private final Paint trackPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint arcPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF arcBounds = new RectF();
+        private float progress = 0.0f;
+
+        IslandRingProgressView(Context context) {
+            super(context);
+            float strokePx = Math.max(2f, dp(2));
+            trackPaint.setStyle(Paint.Style.STROKE);
+            trackPaint.setStrokeWidth(strokePx);
+            trackPaint.setColor(Color.parseColor("#2EFFFFFF"));
+
+            arcPaint.setStyle(Paint.Style.STROKE);
+            arcPaint.setStrokeWidth(strokePx);
+            arcPaint.setStrokeCap(Paint.Cap.ROUND);
+            arcPaint.setColor(Color.parseColor("#FFFFFFFF"));
+        }
+
+        void setProgress(float nextProgress) {
+            float clamped = Float.isNaN(nextProgress)
+                ? 0.0f
+                : Math.max(0.0f, Math.min(1.0f, nextProgress));
+            if (Math.abs(clamped - this.progress) < 0.002f && !(clamped == 0.0f && this.progress != 0.0f)) {
+                return;
+            }
+            this.progress = clamped;
+            invalidate();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            int w = getWidth();
+            int h = getHeight();
+            if (w <= 0 || h <= 0) return;
+            float inset = trackPaint.getStrokeWidth() * 0.5f + 0.5f;
+            arcBounds.set(inset, inset, w - inset, h - inset);
+            canvas.drawOval(arcBounds, trackPaint);
+            if (progress > 0.001f) {
+                canvas.drawArc(arcBounds, -90.0f, 360.0f * progress, false, arcPaint);
+            }
+        }
+    }
+
+    private final class IslandLinearProgressView extends View {
+        private final Paint trackPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF drawRect = new RectF();
+        private float progress = 0.0f;
+
+        IslandLinearProgressView(Context context) {
+            super(context);
+            trackPaint.setStyle(Paint.Style.FILL);
+            trackPaint.setColor(Color.parseColor("#26FFFFFF"));
+
+            fillPaint.setStyle(Paint.Style.FILL);
+            fillPaint.setColor(Color.parseColor("#FFFFFFFF"));
+        }
+
+        void setProgress(float nextProgress) {
+            float clamped = Float.isNaN(nextProgress)
+                ? 0.0f
+                : Math.max(0.0f, Math.min(1.0f, nextProgress));
+            if (Math.abs(clamped - this.progress) < 0.002f && !(clamped == 0.0f && this.progress != 0.0f)) {
+                return;
+            }
+            this.progress = clamped;
+            invalidate();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            int w = getWidth();
+            int h = getHeight();
+            if (w <= 0 || h <= 0) return;
+            float radius = h * 0.5f;
+            drawRect.set(0f, 0f, (float) w, (float) h);
+            canvas.drawRoundRect(drawRect, radius, radius, trackPaint);
+            if (progress > 0.001f) {
+                float fillW = Math.max((float) h, w * progress);
+                drawRect.set(0f, 0f, Math.min((float) w, fillW), (float) h);
+                canvas.drawRoundRect(drawRect, radius, radius, fillPaint);
+            }
         }
     }
 

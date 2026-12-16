@@ -1247,12 +1247,27 @@ export default function App() {
           event.state !== 'IDLE' &&
           event.state !== 'ENDED' &&
           event.state !== 'ERROR');
+      const evtDurSec =
+        typeof event.durationSec === 'number' && event.durationSec > 1
+          ? event.durationSec
+          : typeof event.durationMs === 'number' && event.durationMs > 1000
+          ? event.durationMs / 1000
+          : 0;
+      if (evtDurSec > 0) {
+        engineDurationRef.current = evtDurSec;
+      }
       if (isPlayingReady) {
         engineIsLoadingRef.current = false;
         engineIsPlayingRef.current = true;
         setEngineState((prev) => {
           const nextTime = guardLocked ? posSec : Math.max(prev.currentTime, posSec);
-          if (!prev.isLoading && prev.isPlaying && Math.abs(prev.currentTime - nextTime) < 0.05) {
+          const nextDur = evtDurSec > 0 ? evtDurSec : prev.duration;
+          if (
+            !prev.isLoading &&
+            prev.isPlaying &&
+            Math.abs(prev.currentTime - nextTime) < 0.05 &&
+            prev.duration === nextDur
+          ) {
             return prev;
           }
           return {
@@ -1260,6 +1275,7 @@ export default function App() {
             isLoading: false,
             isPlaying: true,
             currentTime: nextTime,
+            ...(nextDur > 0 ? { duration: nextDur } : {}),
           };
         });
       }
@@ -1421,10 +1437,22 @@ export default function App() {
         }
       }
       const nowMs = Date.now();
+      const activeTrackMeta = currentTrackRef.current as
+        | (Track & { durationSec?: number })
+        | null;
+      const fallbackTrackDur =
+        activeTrackMeta?.durationSec ||
+        activeTrackMeta?.officialDuration ||
+        activeTrackMeta?.duration ||
+        0;
+      const resolvedProgressDuration = duration > 0 ? duration : fallbackTrackDur;
+      if (resolvedProgressDuration > 0 && engineDurationRef.current <= 0) {
+        engineDurationRef.current = resolvedProgressDuration;
+      }
       const shouldPushLoadingTransition =
         currentTime > 0.05 && engineIsLoadingRef.current && userIntentPlayRef.current !== false;
-      const minPushIntervalMs = fullPlayerOpenRef.current ? 80 : 200;
-      const minPushDeltaSec = fullPlayerOpenRef.current ? 0.15 : 0.5;
+      const minPushIntervalMs = fullPlayerOpenRef.current ? 80 : 120;
+      const minPushDeltaSec = fullPlayerOpenRef.current ? 0.15 : 0.25;
       const shouldPushLiveTime =
         nowMs - lastEngineTimePushAtRef.current >= minPushIntervalMs ||
         Math.abs(currentTime - lastEngineTimePushValRef.current) >= minPushDeltaSec;
@@ -1439,20 +1467,25 @@ export default function App() {
           isLoading: false,
           isPlaying: true,
           currentTime,
-          ...(duration > 0 ? { duration } : {}),
+          ...(resolvedProgressDuration > 0 ? { duration: resolvedProgressDuration } : {}),
         }));
       } else if (shouldPushLiveTime) {
         lastEngineTimePushAtRef.current = nowMs;
         lastEngineTimePushValRef.current = currentTime;
         setEngineState((prev) => {
-          const nextDur = duration > 0 ? duration : prev.duration;
+          const nextDur =
+            duration > 0
+              ? duration
+              : prev.duration > 0
+              ? prev.duration
+              : fallbackTrackDur;
           if (Math.abs(prev.currentTime - currentTime) < 0.05 && prev.duration === nextDur) {
             return prev;
           }
           return {
             ...prev,
             currentTime,
-            ...(duration > 0 ? { duration } : {}),
+            ...(nextDur > 0 ? { duration: nextDur } : {}),
           };
         });
       }
@@ -3930,7 +3963,14 @@ export default function App() {
                     engineState.deviceStatus.eightDActive &&
                     engineState.deviceStatus.twsConnected
                   }
-                  duration={engineState.duration}
+                  duration={
+                    engineState.duration > 0
+                      ? engineState.duration
+                      : ((currentTrack as Track & { durationSec?: number }).durationSec ||
+                          currentTrack.officialDuration ||
+                          currentTrack.duration ||
+                          0)
+                  }
                   glowColor={activeGlowColor}
                   onExpand={() => setFullPlayerOpen(true)}
                   onTogglePlay={handleTogglePlay}
