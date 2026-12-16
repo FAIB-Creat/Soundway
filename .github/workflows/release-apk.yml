@@ -34,6 +34,9 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
+      - name: Set up Gradle & Dependency Cache
+        uses: gradle/actions/setup-gradle@v4
+
       - name: Configure Android SDK licenses & SDK 34
         run: |
           set +o pipefail
