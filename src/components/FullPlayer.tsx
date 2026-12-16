@@ -27,22 +27,17 @@ import {
   buildLineWordTimings,
   computeExactEnhancedWordProgress,
   distributePlainLyricsAcrossDuration,
-  evaluateLyricsTimeline,
   fetchTrackLyrics,
   getCachedLyrics,
   getCachedTranslation,
   isIndonesianLyricsOrTrack,
+  normalizeSyncedLyricLines,
   readLyricSyncOffsetSec,
   shiftLyricsByIntroSkip,
   translateLyricsToIndonesian,
   type LyricsResult,
   type LyricsTranslationResult,
 } from '../services/lyricsService';
-import {
-  getAuthoritativePositionMs,
-  getLocalMonotonicClockState,
-  isNativeAndroidPlatform,
-} from '../services/nativePlaybackBridge';
 import { resolveCoverDisplayUrl, subscribeCoverBlobReady } from '../services/musicCatalog';
 import type {
   AudioDeviceStatus,
@@ -714,17 +709,9 @@ export function FullPlayer({
 
   const lyricsScrollRef = useRef<HTMLDivElement | null>(null);
   const lyricLineRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const lineWordSpanRefs = useRef<Array<Array<HTMLSpanElement | null>>>([]);
-  const lineWholeSpanRefs = useRef<Array<HTMLSpanElement | null>>([]);
   const userScrollingUntilRef = useRef(0);
   const relockTimerRef = useRef<number | null>(null);
   const needsInstantJumpRef = useRef(true);
-  const prevPaintedLineRef = useRef<number>(-1);
-
-  const [activeLyricIndex, setActiveLyricIndex] = useState<number>(-1);
-  const activeLyricIndexRef = useRef<number>(-1);
-  const [isLyricGap, setIsLyricGap] = useState<boolean>(false);
-  const isLyricGapRef = useRef<boolean>(false);
 
   useEffect(() => {
     try {
@@ -735,32 +722,17 @@ export function FullPlayer({
   }, [translateIdEnabled]);
 
   const expectedDurationRef = useRef<number>(duration > 20 ? duration : track.duration);
-  const latestCurrentTimeRef = useRef(currentTime);
-  const lastTimeSyncAtRef = useRef<number>(Date.now());
   const lyricSeekGuardRef = useRef<{ targetSec: number; expiresAt: number } | null>(null);
-  const [liveTimeSec, setLiveTimeSec] = useState<number>(() => Math.max(0, currentTime || 0));
+  const [lyricClockSec, setLyricClockSec] = useState<number>(() => Math.max(0, currentTime || 0));
+  const lastSyncRef = useRef<{ baseSec: number; atMs: number }>({
+    baseSec: Math.max(0, currentTime || 0),
+    atMs: typeof performance !== 'undefined' ? performance.now() : Date.now(),
+  });
+  const monotonicSecRef = useRef<number>(Math.max(0, currentTime || 0));
+  const prevTrackIdRef = useRef<string>(track.id);
   const [lyricOffsetSec, setLyricOffsetSec] = useState<number>(() =>
     readLyricSyncOffsetSec(track)
   );
-
-  {
-    const guard = lyricSeekGuardRef.current;
-    if (guard && Date.now() < guard.expiresAt) {
-      if (Math.abs(currentTime - guard.targetSec) <= 2.5) {
-        lyricSeekGuardRef.current = null;
-        if (Math.abs(currentTime - latestCurrentTimeRef.current) > 0.001) {
-          latestCurrentTimeRef.current = currentTime;
-          lastTimeSyncAtRef.current = Date.now();
-        }
-      }
-    } else {
-      lyricSeekGuardRef.current = null;
-      if (Math.abs(currentTime - latestCurrentTimeRef.current) > 0.001) {
-        latestCurrentTimeRef.current = currentTime;
-        lastTimeSyncAtRef.current = Date.now();
-      }
-    }
-  }
 
   useEffect(() => {
     setLyricOffsetSec(readLyricSyncOffsetSec(track));
@@ -777,19 +749,10 @@ export function FullPlayer({
 
   useEffect(() => {
     lyricLineRefs.current = [];
-    lineWordSpanRefs.current = [];
-    lineWholeSpanRefs.current = [];
     userScrollingUntilRef.current = 0;
     needsInstantJumpRef.current = true;
-    prevPaintedLineRef.current = -1;
-    activeLyricIndexRef.current = -1;
-    isLyricGapRef.current = false;
     lyricSeekGuardRef.current = null;
-    latestCurrentTimeRef.current = Math.max(0, currentTime || 0);
-    lastTimeSyncAtRef.current = Date.now();
-    setLiveTimeSec(Math.max(0, currentTime || 0));
-    setActiveLyricIndex(-1);
-    setIsLyricGap(false);
+    monotonicSecRef.current = 0;
     setLyricsLoading(false);
     setTranslationLoading(false);
     setLyricsData(getCachedLyrics(track.title, track.artist));
@@ -800,19 +763,56 @@ export function FullPlayer({
   }, [track.id, track.title, track.artist]);
 
   useEffect(() => {
-    const guard = lyricSeekGuardRef.current;
-    if (guard && Date.now() < guard.expiresAt) {
-      if (Math.abs(currentTime - guard.targetSec) > 2.5) {
-        return;
-      }
+    const safePropTime = Number.isFinite(currentTime) ? Math.max(0, currentTime) : 0;
+    if (prevTrackIdRef.current !== track.id) {
+      prevTrackIdRef.current = track.id;
+      monotonicSecRef.current = 0;
       lyricSeekGuardRef.current = null;
-    } else {
-      lyricSeekGuardRef.current = null;
+      lastSyncRef.current = { baseSec: safePropTime, atMs: performance.now() };
+      monotonicSecRef.current = safePropTime;
+      setLyricClockSec(safePropTime);
+      return;
     }
-    setLiveTimeSec(Math.max(0, currentTime || 0));
-  }, [currentTime]);
 
-  const syncWordSweepRef = useRef<(() => void) | null>(null);
+    const guard = lyricSeekGuardRef.current;
+    if (guard) {
+      if (Date.now() < guard.expiresAt) {
+        if (Math.abs(safePropTime - guard.targetSec) > 2.5) {
+          return;
+        }
+        lyricSeekGuardRef.current = null;
+      } else {
+        lyricSeekGuardRef.current = null;
+      }
+    }
+
+    const isSeekJump = Math.abs(safePropTime - monotonicSecRef.current) > 1.2;
+    if (isSeekJump) {
+      monotonicSecRef.current = safePropTime;
+      userScrollingUntilRef.current = 0;
+    } else {
+      monotonicSecRef.current = Math.max(monotonicSecRef.current, safePropTime);
+    }
+
+    const syncedSec = monotonicSecRef.current;
+    lastSyncRef.current = { baseSec: syncedSec, atMs: performance.now() };
+    setLyricClockSec(syncedSec);
+  }, [currentTime, track.id]);
+
+  useEffect(() => {
+    if (!isPlaying) return;
+    const rate = effect === 'sped_up' ? 1.22 : effect === 'slowed_reverb' ? 0.85 : 1;
+    const intervalId = window.setInterval(() => {
+      const elapsed =
+        Math.min(0.45, Math.max(0, (performance.now() - lastSyncRef.current.atMs) / 1000)) *
+        rate;
+      const extrapolated = lastSyncRef.current.baseSec + Math.min(0.45, elapsed);
+      const monotonicNext = Math.max(monotonicSecRef.current, extrapolated);
+      monotonicSecRef.current = monotonicNext;
+      setLyricClockSec(monotonicNext);
+    }, 50);
+    return () => window.clearInterval(intervalId);
+  }, [isPlaying, effect]);
 
   useEffect(() => {
     if (!lyricsOpen) return;
@@ -830,7 +830,7 @@ export function FullPlayer({
       (!expectedDur ||
         expectedDur <= 20 ||
         !cached.matchedDuration ||
-        Math.abs(cached.matchedDuration - expectedDur) <= 3)
+        Math.abs(cached.matchedDuration - expectedDur) <= 15)
     ) {
       const aligned =
         expectedDur > 20 ? alignLyricsToAudioDuration(cached, expectedDur) : cached;
@@ -865,7 +865,7 @@ export function FullPlayer({
 
   const activeSyncedLines = useMemo(() => {
     if (lyricsData?.syncedLines && lyricsData.syncedLines.length > 0) {
-      return lyricsData.syncedLines;
+      return normalizeSyncedLyricLines(lyricsData.syncedLines, safeDuration);
     }
     if (lyricsData?.plainLyrics) {
       return distributePlainLyricsAcrossDuration(lyricsData.plainLyrics, safeDuration);
@@ -923,294 +923,20 @@ export function FullPlayer({
     });
   }, [activeSyncedLines, duration, track.duration]);
 
-  const effectiveTimeSec = Math.max(0, liveTimeSec + lyricOffsetSec);
-  const liveTimeline = useMemo(
-    () =>
-      activeSyncedLines.length > 0
-        ? evaluateLyricsTimeline(activeSyncedLines, effectiveTimeSec, safeDuration)
-        : { mode: 'line' as const, activeIndex: -1 },
-    [activeSyncedLines, effectiveTimeSec, safeDuration]
-  );
-  const currentActiveLineIndex = liveTimeline.activeIndex;
-  const currentIsLyricGap = liveTimeline.mode !== 'line';
-
-  // 60fps Hardware Clock Sync & Direct DOM --p Sweep
-  useEffect(() => {
-    const lines = activeSyncedLines;
-    if (!lyricsOpen || lines.length === 0) {
-      syncWordSweepRef.current = null;
-      return;
+  const effectiveTime = Math.max(0, lyricClockSec + lyricOffsetSec);
+  let activeLineIndex = -1;
+  for (let i = activeSyncedLines.length - 1; i >= 0; i--) {
+    if (activeSyncedLines[i].time <= effectiveTime + 0.12) {
+      activeLineIndex = i;
+      break;
     }
-
-    let rafId = 0;
-    let anchorRawTime = -1;
-    let anchorPerfAt = performance.now();
-    let lastDirectRawTime = -1;
-    let lastLiveTime = 0;
-    let lastReactTimePushAt = 0;
-
-    const clearLineSpans = (lineIdx: number) => {
-      if (lineIdx < 0) return;
-      const spans = lineWordSpanRefs.current[lineIdx];
-      if (spans) {
-        for (let i = 0; i < spans.length; i++) {
-          const s = spans[i];
-          if (!s) continue;
-          if (s.dataset.p !== '0%') {
-            s.style.setProperty('--p', '0%');
-            s.dataset.p = '0%';
-          }
-        }
-      }
-      const wholeEl = lineWholeSpanRefs.current[lineIdx];
-      if (wholeEl && wholeEl.style.textShadow) {
-        wholeEl.style.textShadow = '';
-      }
-    };
-
-    const isNativeAndroid = isNativeAndroidPlatform();
-
-    const runFrame = () => {
-      if (document.visibilityState === 'hidden') return;
-      const audioEl = soundclubEngine.getActiveAudioElement();
-      const clock = soundclubEngine.getLiveLyricsClock();
-      const nativeClock = getLocalMonotonicClockState();
-      const hardwareLatency = isNativeAndroid ? 0 : soundclubEngine.getHardwareOutputLatency();
-      const now = performance.now();
-
-      const htmlPausedOrBuffering = Boolean(audioEl && (audioEl.paused || audioEl.readyState < 3));
-      const frozen =
-        !isPlaying ||
-        (!isNativeAndroid && (!clock.isPlaying || clock.isBuffering || htmlPausedOrBuffering));
-
-      const authMs = isNativeAndroid ? nativeClock.positionMs : getAuthoritativePositionMs();
-      const propTime = Number.isFinite(latestCurrentTimeRef.current)
-        ? Math.max(0, latestCurrentTimeRef.current)
-        : 0;
-      const elapsedSincePropSync = isPlaying
-        ? Math.min(0.30, Math.max(0, (Date.now() - lastTimeSyncAtRef.current) / 1000))
-        : 0;
-      const propInterpolated = propTime + elapsedSincePropSync;
-
-      let directRawTime: number;
-      if (isNativeAndroid) {
-        const nativeSec = authMs > 0 ? Math.max(0, authMs / 1000) : 0;
-        const clockSec = clock.time > 0 ? Math.max(0, clock.time) : 0;
-        if (nativeSec > 0) {
-          directRawTime =
-            Math.abs(propInterpolated - nativeSec) <= 0.4
-              ? Math.max(nativeSec, propInterpolated)
-              : nativeSec;
-        } else if (clockSec > 0) {
-          directRawTime = clockSec;
-        } else {
-          directRawTime = propInterpolated;
-        }
-      } else {
-        const elTime =
-          audioEl && Number.isFinite(audioEl.currentTime)
-            ? Math.max(0, audioEl.currentTime - hardwareLatency)
-            : 0;
-        directRawTime =
-          elTime > 0
-            ? elTime
-            : Math.max(0, authMs > 0 ? authMs / 1000 : clock.time || propInterpolated);
-      }
-
-      const jumpDelta =
-        lastDirectRawTime >= 0 ? Math.abs(directRawTime - lastDirectRawTime) : 1;
-
-      if (frozen || anchorRawTime < 0 || jumpDelta > 0.25) {
-        anchorRawTime = directRawTime;
-        anchorPerfAt = now;
-        lastLiveTime = directRawTime;
-      } else if (Math.abs(directRawTime - anchorRawTime) > 0.002) {
-        anchorRawTime = directRawTime;
-        anchorPerfAt = now;
-      }
-      lastDirectRawTime = directRawTime;
-
-      const rate = isNativeAndroid
-        ? nativeClock.speed || clock.playbackRate || 1
-        : clock.playbackRate || 1;
-      const deltaSec = !frozen
-        ? Math.min(0.15, Math.max(0, (now - anchorPerfAt) / 1000)) * rate
-        : 0;
-      const rawInterpolated = Math.max(0, anchorRawTime + deltaSec);
-      const liveTime =
-        frozen || jumpDelta > 0.25
-          ? rawInterpolated
-          : rawInterpolated < lastLiveTime && lastLiveTime - rawInterpolated < 0.045
-          ? lastLiveTime
-          : rawInterpolated;
-      lastLiveTime = liveTime;
-
-      if (now - lastReactTimePushAt >= 48) {
-        lastReactTimePushAt = now;
-        setLiveTimeSec(liveTime);
-      }
-
-      const audioDur =
-        audioEl && Number.isFinite(audioEl.duration) && audioEl.duration > 20 ? audioEl.duration : 0;
-      const measuredEngineDur = audioDur || (duration > 20 ? duration : 0);
-      const totalDur = measuredEngineDur || track.duration;
-      const calibratedTime = Math.max(0, liveTime + lyricOffsetSec);
-
-      const timeline = evaluateLyricsTimeline(lines, calibratedTime, totalDur);
-
-      if (timeline.activeIndex !== activeLyricIndexRef.current) {
-        activeLyricIndexRef.current = timeline.activeIndex;
-        setActiveLyricIndex(timeline.activeIndex);
-      }
-
-      const nextIsGap = timeline.mode !== 'line';
-      if (nextIsGap !== isLyricGapRef.current) {
-        isLyricGapRef.current = nextIsGap;
-        setIsLyricGap(nextIsGap);
-      }
-
-      if (
-        prevPaintedLineRef.current >= 0 &&
-        prevPaintedLineRef.current !== timeline.activeIndex
-      ) {
-        clearLineSpans(prevPaintedLineRef.current);
-      }
-
-      const meta = timeline.activeIndex >= 0 ? wordMetaPerLine[timeline.activeIndex] : undefined;
-      if (meta && meta.words.length > 0 && timeline.mode === 'line') {
-        prevPaintedLineRef.current = timeline.activeIndex;
-        const activeSpans = lineWordSpanRefs.current[timeline.activeIndex];
-        if (activeSpans) {
-          const wordCount = meta.words.length;
-          const activeLineObj = lines[timeline.activeIndex];
-          const nextLineObj = lines[timeline.activeIndex + 1];
-          const lineStartSec = activeLineObj ? activeLineObj.time : 0;
-          const lineEndSec = nextLineObj
-            ? Math.max(lineStartSec + 0.35, nextLineObj.time)
-            : Math.max(lineStartSec + 0.35, totalDur > lineStartSec ? totalDur : lineStartSec + 4);
-          const fallbackLineProg = Math.max(
-            0,
-            Math.min(1, (calibratedTime - lineStartSec) / Math.max(0.35, lineEndSec - lineStartSec))
-          );
-
-          for (let wPos = 0; wPos < wordCount; wPos++) {
-            const span = activeSpans[wPos];
-            if (!span) continue;
-            const wSlot = meta.words[wPos];
-            let wordProg =
-              typeof wSlot.exactStartTime === 'number' && typeof wSlot.exactEndTime === 'number'
-                ? computeExactEnhancedWordProgress(wSlot, calibratedTime)
-                : Math.max(0, Math.min(1, fallbackLineProg * wordCount - wPos));
-            if (!Number.isFinite(wordProg)) wordProg = 0;
-            const pctStr = `${(Math.max(0, Math.min(1, wordProg)) * 100).toFixed(1)}%`;
-            if (span.dataset.p !== pctStr) {
-              span.style.setProperty('--p', pctStr);
-              span.dataset.p = pctStr;
-            }
-          }
-        }
-      } else if (timeline.activeIndex >= 0 && timeline.mode === 'line') {
-        prevPaintedLineRef.current = timeline.activeIndex;
-        const wholeEl = lineWholeSpanRefs.current[timeline.activeIndex];
-        if (wholeEl && !wholeEl.style.textShadow) {
-          wholeEl.style.textShadow = '0 0 10px rgba(255,255,255,0.22)';
-        }
-      } else if (timeline.mode !== 'line' && timeline.activeIndex >= 0) {
-        const wholeEl = lineWholeSpanRefs.current[timeline.activeIndex];
-        if (wholeEl && wholeEl.style.textShadow) {
-          wholeEl.style.textShadow = '';
-        }
-      } else if (timeline.mode !== 'line') {
-        prevPaintedLineRef.current = -1;
-      }
-    };
-
-    syncWordSweepRef.current = runFrame;
-
-    const tick = () => {
-      try {
-        runFrame();
-      } catch {
-        // keep loop alive across transient DOM errors
-      }
-      if (document.visibilityState !== 'hidden' && isPlaying && lyricsOpen) {
-        rafId = requestAnimationFrame(tick);
-      } else {
-        rafId = 0;
-      }
-    };
-
-    const handleVis = () => {
-      if (document.visibilityState !== 'hidden' && isPlaying && lyricsOpen && !rafId) {
-        rafId = requestAnimationFrame(tick);
-      } else if ((document.visibilityState === 'hidden' || !isPlaying || !lyricsOpen) && rafId) {
-        cancelAnimationFrame(rafId);
-        rafId = 0;
-      }
-    };
-
-    const unsubProgress = soundclubEngine.subscribeProgress(({ currentTime: nextTime }) => {
-      if (Number.isFinite(nextTime) && nextTime >= 0) {
-        latestCurrentTimeRef.current = nextTime;
-        lastTimeSyncAtRef.current = Date.now();
-        setLiveTimeSec(nextTime);
-      }
-      try {
-        runFrame();
-      } catch {
-        // ignore transient errors
-      }
-    });
-
-    const intervalId =
-      isPlaying && lyricsOpen
-        ? window.setInterval(() => {
-            if (document.visibilityState === 'hidden') return;
-            try {
-              runFrame();
-            } catch {
-              // ignore transient errors
-            }
-          }, 50)
-        : null;
-
-    document.addEventListener('visibilitychange', handleVis);
-    if (document.visibilityState !== 'hidden' && isPlaying && lyricsOpen) {
-      rafId = requestAnimationFrame(tick);
-    } else {
-      runFrame();
-    }
-    return () => {
-      syncWordSweepRef.current = null;
-      document.removeEventListener('visibilitychange', handleVis);
-      unsubProgress();
-      if (intervalId !== null) window.clearInterval(intervalId);
-      if (rafId) cancelAnimationFrame(rafId);
-    };
-  }, [
-    lyricsOpen,
-    isPlaying,
-    activeSyncedLines,
-    lyricsData?.matchedDuration,
-    lyricsData?.wordTimeline,
-    wordMetaPerLine,
-    lyricOffsetSec,
-    duration,
-    track.id,
-    track.duration,
-  ]);
-
-  useLayoutEffect(() => {
-    if (!lyricsOpen) return;
-    syncWordSweepRef.current?.();
-  }, [currentActiveLineIndex, currentIsLyricGap, lyricsOpen, activeSyncedLines]);
+  }
 
   const scrollToActiveLyric = useCallback(
     (behavior: 'auto' | 'smooth') => {
       if (!lyricsOpen) return;
       const container = lyricsScrollRef.current;
-      const targetIdx = currentActiveLineIndex >= 0 ? currentActiveLineIndex : activeLyricIndex;
-      const targetEl = targetIdx >= 0 ? lyricLineRefs.current[targetIdx] : null;
+      const targetEl = activeLineIndex >= 0 ? lyricLineRefs.current[activeLineIndex] : null;
       if (!container || !targetEl) return;
       if (behavior === 'smooth' && Date.now() < userScrollingUntilRef.current) return;
 
@@ -1223,7 +949,7 @@ export function FullPlayer({
       );
       container.scrollTo({ top: targetTop, behavior });
     },
-    [currentActiveLineIndex, activeLyricIndex, lyricsOpen]
+    [activeLineIndex, lyricsOpen]
   );
 
   const registerUserLyricScroll = useCallback(() => {
@@ -1233,10 +959,9 @@ export function FullPlayer({
     }
     relockTimerRef.current = window.setTimeout(() => {
       relockTimerRef.current = null;
-      if (Date.now() >= userScrollingUntilRef.current) {
-        scrollToActiveLyric('smooth');
-      }
-    }, 2050);
+      userScrollingUntilRef.current = 0;
+      scrollToActiveLyric('smooth');
+    }, 2000);
   }, [scrollToActiveLyric]);
 
   useEffect(() => {
@@ -1247,31 +972,28 @@ export function FullPlayer({
     };
   }, []);
 
-  // Instant jump right after mount / reopen / lyrics loaded
   useLayoutEffect(() => {
     if (!lyricsOpen || lyricsLoading) return;
-    const effectiveIdx = currentActiveLineIndex >= 0 ? currentActiveLineIndex : activeLyricIndex;
-    if (effectiveIdx < 0) return;
+    if (activeSyncedLines.length === 0) return;
     if (!needsInstantJumpRef.current) return;
+    if (activeLineIndex < 0) {
+      needsInstantJumpRef.current = false;
+      return;
+    }
     const raf1 = requestAnimationFrame(() => {
-      const raf2 = requestAnimationFrame(() => {
-        scrollToActiveLyric('auto');
-        needsInstantJumpRef.current = false;
-      });
-      return () => cancelAnimationFrame(raf2);
+      scrollToActiveLyric('auto');
+      needsInstantJumpRef.current = false;
     });
     return () => cancelAnimationFrame(raf1);
-  }, [lyricsOpen, lyricsLoading, activeSyncedLines, currentActiveLineIndex, activeLyricIndex, scrollToActiveLyric]);
+  }, [lyricsOpen, lyricsLoading, activeSyncedLines.length, activeLineIndex, scrollToActiveLyric]);
 
-  // Smooth native auto-scroll on lyric line progression
   useEffect(() => {
     if (!lyricsOpen || lyricsLoading) return;
-    const effectiveIdx = currentActiveLineIndex >= 0 ? currentActiveLineIndex : activeLyricIndex;
-    if (effectiveIdx < 0) return;
+    if (activeLineIndex < 0) return;
     if (needsInstantJumpRef.current) return;
     if (Date.now() < userScrollingUntilRef.current) return;
     scrollToActiveLyric('smooth');
-  }, [currentActiveLineIndex, activeLyricIndex, lyricsOpen, lyricsLoading, translationData, scrollToActiveLyric]);
+  }, [activeLineIndex, lyricsOpen, lyricsLoading, translationData, scrollToActiveLyric]);
 
   const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -1451,13 +1173,7 @@ export function FullPlayer({
                           className="space-y-3.5 py-14"
                         >
                       {activeSyncedLines.map((line, idx) => {
-                        const effectiveIdx = currentActiveLineIndex >= 0 ? currentActiveLineIndex : activeLyricIndex;
-                        const effectiveGap = currentActiveLineIndex >= 0 ? currentIsLyricGap : isLyricGap;
-                        const isLineActive = idx === effectiveIdx;
-                        const isSingingLine = isLineActive && !effectiveGap;
-                        if (!lineWordSpanRefs.current[idx]) {
-                          lineWordSpanRefs.current[idx] = [];
-                        }
+                        const isLineActive = idx === activeLineIndex;
                         const trText =
                           translateIdEnabled &&
                           translationData?.sourceLang !== 'id' &&
@@ -1487,33 +1203,36 @@ export function FullPlayer({
                             : 'text-sm';
 
                         const distance =
-                          effectiveIdx >= 0 ? Math.abs(idx - effectiveIdx) : 99;
-                        const targetScale = isSingingLine
+                          activeLineIndex >= 0 ? Math.abs(idx - activeLineIndex) : 99;
+                        const targetScale = isLineActive
                           ? 1.03
-                          : isLineActive && effectiveGap
-                          ? 0.98
                           : distance === 1
                           ? 0.985
                           : distance === 2
                           ? 0.97
                           : 0.96;
-                        const dofCls = isSingingLine
+                        const dofCls = isLineActive
                           ? `${activeSizeCls} font-bold text-white opacity-100 leading-snug`
-                          : isLineActive && effectiveGap
-                          ? `${inactiveSizeCls} font-semibold text-white/45 leading-snug`
                           : distance === 1
                           ? `${inactiveSizeCls} font-medium text-white/42 hover:text-white/85`
                           : distance === 2
                           ? `${inactiveSizeCls} font-medium text-white/24 hover:text-white/85`
                           : `${inactiveSizeCls} font-medium text-white/14 hover:text-white/85`;
 
+                        const lineStart = line.time;
                         const nextLineObj = activeSyncedLines[idx + 1];
-                        const lineEndSec = nextLineObj
-                          ? Math.max(line.time + 0.35, nextLineObj.time)
-                          : Math.max(line.time + 0.35, safeDuration > line.time ? safeDuration : line.time + 4);
-                        const liveLineProg = Math.max(
+                        const lineEnd = nextLineObj
+                          ? Math.max(lineStart + 0.4, nextLineObj.time)
+                          : Math.max(
+                              lineStart + 0.4,
+                              safeDuration > lineStart ? safeDuration : lineStart + 4
+                            );
+                        const lineProgress = Math.max(
                           0,
-                          Math.min(1, (effectiveTimeSec - line.time) / Math.max(0.35, lineEndSec - line.time))
+                          Math.min(
+                            1,
+                            (effectiveTime - lineStart) / Math.max(0.4, lineEnd - lineStart)
+                          )
                         );
 
                         return (
@@ -1531,17 +1250,23 @@ export function FullPlayer({
                               }
                             }}
                             type="button"
+                            data-lyric-index={idx}
+                            data-lyric-active={isLineActive ? 'true' : 'false'}
                             onClick={() => {
-                              const maxSeek = safeDuration > 1 ? safeDuration - 0.5 : safeDuration || 10000;
+                              const maxSeek =
+                                safeDuration > 1 ? safeDuration - 0.5 : safeDuration || 10000;
                               const targetSec = Math.max(0, Math.min(maxSeek, line.time));
                               lyricSeekGuardRef.current = {
                                 targetSec,
                                 expiresAt: Date.now() + 950,
                               };
-                              latestCurrentTimeRef.current = targetSec;
-                              lastTimeSyncAtRef.current = Date.now();
+                              monotonicSecRef.current = targetSec;
+                              lastSyncRef.current = {
+                                baseSec: targetSec,
+                                atMs: performance.now(),
+                              };
                               userScrollingUntilRef.current = 0;
-                              setLiveTimeSec(targetSec);
+                              setLyricClockSec(targetSec);
                               onSeek(targetSec);
                             }}
                             style={{
@@ -1556,40 +1281,35 @@ export function FullPlayer({
                             className={`block w-full text-left origin-left cursor-pointer ${dofCls}`}
                           >
                             {meta && meta.words.length > 0 ? (
-                              <span
-                                style={{ transitionProperty: 'opacity', transitionDuration: '280ms' }}
-                                className={`block leading-snug ${
-                                  isLineActive && effectiveGap ? 'opacity-45' : 'opacity-100'
-                                }`}
-                              >
+                              <span className="block leading-snug opacity-100">
                                 {meta.tokens.map((tok, tIdx) => {
                                   if (tok.trim().length === 0) {
                                     return <span key={tIdx}>{tok}</span>;
                                   }
                                   const wIdx = wordSlotCounter++;
                                   const wSlot = meta.words[wIdx];
-                                  let initialWordProg = 0;
-                                  if (isSingingLine && wSlot) {
-                                    initialWordProg =
-                                      typeof wSlot.exactStartTime === 'number' && typeof wSlot.exactEndTime === 'number'
-                                        ? computeExactEnhancedWordProgress(wSlot, effectiveTimeSec)
-                                        : Math.max(0, Math.min(1, liveLineProg * meta.words.length - wIdx));
-                                  } else if (effectiveIdx > idx) {
-                                    initialWordProg = 1;
+                                  let wordProg = 0;
+                                  if (isLineActive && wSlot) {
+                                    wordProg =
+                                      meta.hasEnhancedTimestamps &&
+                                      typeof wSlot.exactStartTime === 'number' &&
+                                      typeof wSlot.exactEndTime === 'number'
+                                        ? computeExactEnhancedWordProgress(wSlot, effectiveTime)
+                                        : Math.max(
+                                            0,
+                                            Math.min(1, lineProgress * meta.words.length - wIdx)
+                                          );
+                                  } else if (activeLineIndex > idx) {
+                                    wordProg = 1;
                                   }
-                                  const initialPct = `${(Math.max(0, Math.min(1, initialWordProg)) * 100).toFixed(1)}%`;
+                                  const wordPct = `${(Math.max(0, Math.min(1, wordProg)) * 100).toFixed(1)}%`;
                                   return (
                                     <span
                                       key={tIdx}
-                                      ref={(el) => {
-                                        if (!lineWordSpanRefs.current[idx]) {
-                                          lineWordSpanRefs.current[idx] = [];
-                                        }
-                                        lineWordSpanRefs.current[idx][wIdx] = el;
-                                      }}
+                                      data-word-progress={wordProg.toFixed(3)}
                                       className="inline-block"
                                       style={{
-                                        ['--p' as string]: initialPct,
+                                        ['--p' as string]: wordPct,
                                         backgroundImage:
                                           'linear-gradient(90deg, #FFFFFF var(--p, 0%), rgba(255,255,255,0.42) var(--p, 0%))',
                                         WebkitBackgroundClip: 'text',
@@ -1605,10 +1325,12 @@ export function FullPlayer({
                               </span>
                             ) : (
                               <span
-                                ref={(el) => {
-                                  lineWholeSpanRefs.current[idx] = el;
-                                }}
                                 className="block leading-snug"
+                                style={
+                                  isLineActive
+                                    ? { textShadow: '0 0 10px rgba(255,255,255,0.22)' }
+                                    : undefined
+                                }
                               >
                                 {line.text}
                               </span>

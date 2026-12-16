@@ -612,6 +612,10 @@ export default function App() {
   }, [selectedEra]);
 
   const [fullPlayerOpen, setFullPlayerOpen] = useState(false);
+  const fullPlayerOpenRef = useRef(fullPlayerOpen);
+  useEffect(() => {
+    fullPlayerOpenRef.current = fullPlayerOpen;
+  }, [fullPlayerOpen]);
   const [trackTransitionDir, setTrackTransitionDir] = useState<1 | -1>(1);
 
   const masterVolumeRef = useRef<number>(readStoredMasterVolume());
@@ -1419,9 +1423,11 @@ export default function App() {
       const nowMs = Date.now();
       const shouldPushLoadingTransition =
         currentTime > 0.05 && engineIsLoadingRef.current && userIntentPlayRef.current !== false;
+      const minPushIntervalMs = fullPlayerOpenRef.current ? 80 : 200;
+      const minPushDeltaSec = fullPlayerOpenRef.current ? 0.15 : 0.5;
       const shouldPushLiveTime =
-        nowMs - lastEngineTimePushAtRef.current >= 200 ||
-        Math.abs(currentTime - lastEngineTimePushValRef.current) >= 0.5;
+        nowMs - lastEngineTimePushAtRef.current >= minPushIntervalMs ||
+        Math.abs(currentTime - lastEngineTimePushValRef.current) >= minPushDeltaSec;
 
       if (shouldPushLoadingTransition) {
         engineIsLoadingRef.current = false;
