@@ -206,7 +206,7 @@ public class MusicPlaybackService extends Service {
     }
 
     public interface FreshStreamRequestListener {
-        void onRequestFreshStream(
+        void onFreshStreamRequested(
             long sessionId,
             String trackId,
             String title,
