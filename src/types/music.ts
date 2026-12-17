@@ -64,6 +64,14 @@ export interface Track {
   formatMode?: SmartFormatMode;
   energyLevel?: number;
   moodTag?: string;
+  jiosaavnId?: string;
+  deezerRank?: number;
+  deezerTopPosition?: number;
+  sourceCount?: number;
+  primaryArtist?: string;
+  featuredArtists?: string[];
+  isGoldViralTier?: boolean;
+  tierSource?: string;
 }
 
 export interface PlaylistTrackItem {

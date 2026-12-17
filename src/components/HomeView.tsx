@@ -20,6 +20,21 @@ import { formatTrackCardDuration, getEffectLabel } from '../utils/musicHelpers';
 
 const UI_EASE = [0.22, 1, 0.36, 1] as const;
 
+export function formatHomeDisplayTitle(title: string): string {
+  const raw = (title || '').trim();
+  if (!raw) return raw;
+  const cleaned = raw
+    .replace(
+      /\s*[\(\[]\s*(?:from\s+["“']?[^)\]]+["”']?|official\s*(?:music\s*)?(?:video|audio|lyric\s*video|visualizer|mv)|lyric\s*video|lyrics?|lirik|audio|visualizer|hd|hq)\s*[\)\]]/gi,
+      ''
+    )
+    .replace(/\s*[\(\[]\s*(?:feat\.?|ft\.?|featuring)\s+[^)\]]+[\)\]]/gi, '')
+    .replace(/\s+(?:feat\.?|ft\.?|featuring)\s+.+$/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned || raw;
+}
+
 function InstantCoverImage({
   src,
   alt,
@@ -154,22 +169,39 @@ export const HomeView = memo(function HomeView({
     const usedIds = new Set<string>();
     const usedCoreTitles = new Set<string>();
 
-    const quickCandidates = filterDistinctHomeTracks(activeMoodTracks, usedIds, usedCoreTitles, 5);
-    const quickLaunch = quickCandidates.slice(0, 4);
-    const heroCandidate = quickCandidates[4] || null;
+    const quickLaunch = filterDistinctHomeTracks(activeMoodTracks, usedIds, usedCoreTitles, 4, {
+      preferUniquePrimaryArtist: true,
+      strictUniquePrimaryArtist: true,
+      excludeBlacklistedHome: true,
+      moodTab: selectedMood,
+    });
+    const heroCandidate =
+      filterDistinctHomeTracks(activeMoodTracks, usedIds, usedCoreTitles, 1, {
+        excludeBlacklistedHome: true,
+        moodTab: selectedMood,
+      })[0] || null;
 
     const forYou = personalizedShelves?.enabled
       ? filterDistinctHomeTracks(
           personalizedShelves.topShelfTracks || [],
           usedIds,
           usedCoreTitles,
-          8
+          8,
+          { excludeBlacklistedHome: true }
         )
       : [];
 
-    const ytTrending = filterDistinctHomeTracks(youtubeTrendingTracks, usedIds, usedCoreTitles, 10);
-    const topHits = filterDistinctHomeTracks(crossPlatformHitTracks, usedIds, usedCoreTitles, 10);
-    const era = filterDistinctHomeTracks(eraTracks, usedIds, usedCoreTitles, 8);
+    const ytTrending = filterDistinctHomeTracks(youtubeTrendingTracks, usedIds, usedCoreTitles, 10, {
+      excludeBlacklistedHome: true,
+      moodTab: selectedMood,
+    });
+    const topHits = filterDistinctHomeTracks(crossPlatformHitTracks, usedIds, usedCoreTitles, 10, {
+      excludeBlacklistedHome: true,
+      moodTab: selectedMood,
+    });
+    const era = filterDistinctHomeTracks(eraTracks, usedIds, usedCoreTitles, 8, {
+      excludeBlacklistedHome: true,
+    });
 
     const featured = heroCandidate || ytTrending[0] || quickLaunch[0] || null;
     const fQueue = featured ? [featured, ...quickLaunch, ...ytTrending] : quickLaunch;
@@ -186,6 +218,7 @@ export const HomeView = memo(function HomeView({
   }, [
     personalizedShelves,
     activeMoodTracks,
+    selectedMood,
     youtubeTrendingTracks,
     crossPlatformHitTracks,
     eraTracks,
@@ -369,7 +402,7 @@ export const HomeView = memo(function HomeView({
                             isCurrent ? 'text-[#FFFFFF]' : 'text-[#F4F4F5]'
                           }`}
                         >
-                          {track.title}
+                          {formatHomeDisplayTitle(track.title)}
                         </p>
                         <p className="text-[11px] text-[#71717A] truncate leading-tight mt-0.5">
                           {track.artist}
@@ -433,7 +466,7 @@ export const HomeView = memo(function HomeView({
                         {selectedMood === 'Viral TikTok' ? 'Pilihan Utama' : selectedMood}
                       </span>
                       <p className="text-[16px] font-bold tracking-[-0.025em] text-[#F4F4F5] truncate leading-snug">
-                        {featuredTrack.title}
+                        {formatHomeDisplayTitle(featuredTrack.title)}
                       </p>
                       {(() => {
                         const cardDur = formatTrackCardDuration(featuredTrack.duration);
@@ -500,7 +533,7 @@ export const HomeView = memo(function HomeView({
               />
               <div className="min-w-0 flex-1">
                 <p className="text-base font-semibold tracking-[-0.02em] text-[#F4F4F5] truncate">
-                  {currentTrack.title}
+                  {formatHomeDisplayTitle(currentTrack.title)}
                 </p>
                 <p className="text-sm text-[#A1A1AA] truncate mt-0.5">{currentTrack.artist}</p>
                 <p className="text-xs text-[#71717A] mt-1">Ketuk untuk buka layar penuh</p>
@@ -595,7 +628,7 @@ export const HomeView = memo(function HomeView({
                         isCurrent ? 'text-[#FFFFFF]' : 'text-[#F4F4F5]'
                       }`}
                     >
-                      {track.title}
+                      {formatHomeDisplayTitle(track.title)}
                     </p>
                     <p className="text-[11px] text-[#71717A] truncate mt-0.5">{track.artist}</p>
                   </button>
@@ -669,7 +702,7 @@ export const HomeView = memo(function HomeView({
                             isCurrent ? 'text-[#FFFFFF]' : 'text-[#F4F4F5]'
                           }`}
                         >
-                          {track.title}
+                          {formatHomeDisplayTitle(track.title)}
                         </p>
                       </div>
                       <p className="text-xs text-[#71717A] truncate mt-0.5">{track.artist}</p>
@@ -773,7 +806,7 @@ export const HomeView = memo(function HomeView({
                             isCurrent ? 'text-[#FFFFFF]' : 'text-[#F4F4F5]'
                           }`}
                         >
-                          {track.title}
+                          {formatHomeDisplayTitle(track.title)}
                         </p>
                       </div>
                       <p className="text-xs text-[#71717A] truncate mt-0.5">{track.artist}</p>
@@ -900,7 +933,7 @@ export const HomeView = memo(function HomeView({
                             isCurrent ? 'text-[#FFFFFF]' : 'text-[#F4F4F5]'
                           }`}
                         >
-                          {track.title}
+                          {formatHomeDisplayTitle(track.title)}
                         </p>
                       </div>
                       <p className="text-xs text-[#71717A] truncate mt-0.5">{track.artist}</p>

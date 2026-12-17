@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion, useDragControls } from 'motion/react';
 import {
   AudioLines,
@@ -14,6 +14,13 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import {
+  getDynamicIslandStatus,
+  openOverlayPermissionSettings,
+  registerNativeAppActiveListener,
+  setDynamicIslandEnabled,
+  type DynamicIslandStatus,
+} from '../services/nativePlaybackBridge';
 import type {
   CapsuleDisplayMode,
   LyricsTextSize,
@@ -52,6 +59,8 @@ interface PlayerSettingsSheetProps {
   isNativeAndroid?: boolean;
   overlayPermissionGranted?: boolean;
   onRequestOverlayPermission?: () => void;
+  dynamicIslandStatus?: DynamicIslandStatus | null;
+  onDynamicIslandStatusChange?: (status: DynamicIslandStatus) => void;
   islandOffsetDp?: number;
   onChangeIslandOffsetDp?: (offsetDp: number) => void;
   sleepTimer: ActiveSleepTimerInfo | null;
@@ -126,6 +135,8 @@ export function PlayerSettingsSheet({
   isNativeAndroid = false,
   overlayPermissionGranted = false,
   onRequestOverlayPermission,
+  dynamicIslandStatus = null,
+  onDynamicIslandStatusChange,
   islandOffsetDp = 13,
   onChangeIslandOffsetDp,
   sleepTimer,
@@ -133,13 +144,54 @@ export function PlayerSettingsSheet({
   onCancelSleepTimer,
 }: PlayerSettingsSheetProps) {
   const [activeTab, setActiveTab] = useState<'settings' | 'sleep'>(initialTab);
+  const [localIslandStatus, setLocalIslandStatus] = useState<DynamicIslandStatus | null>(
+    dynamicIslandStatus
+  );
+  const [isTogglingIsland, setIsTogglingIsland] = useState(false);
   const dragControls = useDragControls();
+
+  useEffect(() => {
+    if (dynamicIslandStatus) {
+      setLocalIslandStatus(dynamicIslandStatus);
+    }
+  }, [dynamicIslandStatus]);
+
+  const refreshIslandStatus = useCallback(async () => {
+    try {
+      const next = await getDynamicIslandStatus();
+      setLocalIslandStatus(next);
+      onDynamicIslandStatusChange?.(next);
+    } catch {
+      // ignore bridge errors
+    }
+  }, [onDynamicIslandStatusChange]);
 
   useEffect(() => {
     if (open) {
       setActiveTab(initialTab);
+      void refreshIslandStatus();
     }
-  }, [open, initialTab]);
+  }, [open, initialTab, refreshIslandStatus]);
+
+  useEffect(() => {
+    if (!open) return;
+    const handleResumeRefresh = () => {
+      void refreshIslandStatus();
+    };
+    const handleVisibilityRefresh = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshIslandStatus();
+      }
+    };
+    window.addEventListener('soundway:resume', handleResumeRefresh);
+    document.addEventListener('visibilitychange', handleVisibilityRefresh);
+    const unsubAppActive = registerNativeAppActiveListener(handleResumeRefresh);
+    return () => {
+      window.removeEventListener('soundway:resume', handleResumeRefresh);
+      document.removeEventListener('visibilitychange', handleVisibilityRefresh);
+      unsubAppActive();
+    };
+  }, [open, refreshIslandStatus]);
 
   useEffect(() => {
     if (!open) return;
@@ -174,6 +226,49 @@ export function PlayerSettingsSheet({
     return Math.max(0, Math.min(1, sleepTimer.remainingMs / sleepTimer.totalMs));
   }, [sleepTimer]);
   const ringDashOffset = ringCircumference * (1 - timerProgress);
+
+  const effectiveIslandStatus = localIslandStatus || dynamicIslandStatus;
+  const effectiveCanDrawOverlays = effectiveIslandStatus
+    ? effectiveIslandStatus.canDrawOverlays
+    : overlayPermissionGranted;
+  const effectiveUserEnabled = effectiveIslandStatus
+    ? effectiveIslandStatus.userExplicitlySet
+      ? effectiveIslandStatus.userEnabled
+      : !effectiveIslandStatus.hasNativeSystemIsland && effectiveCanDrawOverlays
+    : overlayPermissionGranted;
+  const detectedSystemLabel = effectiveIslandStatus?.detectedSystemName?.trim() || 'Sistem';
+  const dynamicIslandSubtitle = effectiveUserEnabled
+    ? effectiveCanDrawOverlays
+      ? 'Aktif'
+      : 'Perlu izin tampil di atas aplikasi'
+    : effectiveIslandStatus?.hasNativeSystemIsland
+    ? `Dynamic Island bawaan HP terdeteksi (${detectedSystemLabel})`
+    : 'Mati';
+
+  const handleToggleDynamicIsland = useCallback(async () => {
+    if (isTogglingIsland) return;
+    setIsTogglingIsland(true);
+    try {
+      const nextEnabled = !effectiveUserEnabled;
+      const res = await setDynamicIslandEnabled(nextEnabled);
+      if (nextEnabled && (res.needsPermission || !res.canDrawOverlays)) {
+        if (isNativeAndroid) {
+          await openOverlayPermissionSettings();
+        } else {
+          onRequestOverlayPermission?.();
+        }
+      }
+      await refreshIslandStatus();
+    } finally {
+      setIsTogglingIsland(false);
+    }
+  }, [
+    effectiveUserEnabled,
+    isNativeAndroid,
+    isTogglingIsland,
+    onRequestOverlayPermission,
+    refreshIslandStatus,
+  ]);
 
   return (
     <AnimatePresence>
@@ -526,32 +621,61 @@ export function PlayerSettingsSheet({
                       })}
                     </div>
 
-                    {isNativeAndroid && onRequestOverlayPermission && (
-                      <div className="rounded-xl bg-[#15151B] px-3.5 py-3 flex items-center justify-between gap-3">
-                        <div className="min-w-0">
-                          <p className="text-xs font-semibold text-[#F4F4F5]">
-                            Dynamic Island di Luar Aplikasi
-                          </p>
+                    <div className="rounded-xl bg-[#15151B] px-3.5 py-3 flex items-center justify-between gap-3">
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-semibold text-[#F4F4F5]">
+                          Dynamic Island
+                        </p>
+                        {effectiveUserEnabled && !effectiveCanDrawOverlays ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (isNativeAndroid) {
+                                void openOverlayPermissionSettings().then(() =>
+                                  refreshIslandStatus()
+                                );
+                              } else {
+                                onRequestOverlayPermission?.();
+                              }
+                            }}
+                            className="text-left text-[11px] text-[#F4F4F5] underline underline-offset-2 mt-0.5 leading-snug"
+                          >
+                            {dynamicIslandSubtitle}
+                          </button>
+                        ) : (
                           <p className="text-[11px] text-[#A1A1AA] mt-0.5 leading-snug">
-                            {overlayPermissionGranted
-                              ? 'Izin overlay aktif · Tampil di atas aplikasi lain'
-                              : 'Tampilkan lirik & kontrol musik saat membuka aplikasi lain'}
+                            {dynamicIslandSubtitle}
                           </p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={onRequestOverlayPermission}
-                          disabled={overlayPermissionGranted}
-                          className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold shrink-0 transition-colors ${
-                            overlayPermissionGranted
-                              ? 'bg-[#1C1C24] text-[#F4F4F5]'
-                              : 'bg-[#FFFFFF] text-[#000000] hover:bg-[#F4F4F5] active:scale-[0.96]'
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={effectiveUserEnabled}
+                        aria-label="Dynamic Island"
+                        disabled={isTogglingIsland}
+                        onClick={() => void handleToggleDynamicIsland()}
+                        className="min-w-[48px] min-h-[44px] flex items-center justify-end shrink-0"
+                      >
+                        <span
+                          className={`relative block w-12 h-7 rounded-full transition-colors duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                            effectiveUserEnabled ? 'bg-[#F4F4F5]' : 'bg-white/[0.12]'
                           }`}
                         >
-                          {overlayPermissionGranted ? 'Aktif' : 'Aktifkan Dynamic Island'}
-                        </button>
-                      </div>
-                    )}
+                          <span
+                            style={{
+                              transform: effectiveUserEnabled
+                                ? 'translate3d(20px, 0, 0)'
+                                : 'translate3d(0, 0, 0)',
+                              willChange: 'transform',
+                            }}
+                            className={`absolute top-1 left-1 block w-5 h-5 rounded-full transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                              effectiveUserEnabled ? 'bg-[#000000]' : 'bg-[#F4F4F5]'
+                            }`}
+                          />
+                        </span>
+                      </button>
+                    </div>
 
                     {onChangeIslandOffsetDp && (
                       <div className="rounded-xl bg-[#15151B] px-3.5 py-3.5 space-y-2.5">

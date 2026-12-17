@@ -18,6 +18,7 @@ import {
   filterUnplayedTracks,
   getCachedPlayableTrack,
   HOME_SNAPSHOT_STORAGE_KEY,
+  isBlacklistedForViralHome,
   isCleanQualityTrack,
   LATIN_CATALOG_VERSION_KEY,
   LIVE_HOME_FOREGROUND_STALE_MS,
@@ -39,6 +40,7 @@ import {
   saveHomeSnapshotToStorage,
   searchAllCatalogs,
   toNotificationThumbnailUrl,
+  validateHomeFeedHealth,
   VIRAL_DATA_VERSION_STORAGE_KEY,
   withGuaranteedTrackArtworks,
   type HomeEraId,
@@ -101,12 +103,15 @@ import {
 import {
   canDrawOverlayPermission,
   getActiveTrackState,
+  getDynamicIslandStatus,
   getNativeIslandCapability,
   hotSwapNativeActiveTrackStream,
   isNativeAndroidPlatform,
+  markDynamicIslandPromptShown,
   markNativeTransitionDirection,
   markUserToggleAction,
   moveNativeAppToBackground,
+  openOverlayPermissionSettings,
   publishPlaybackProgress,
   refreshMeteredNetworkStatus,
   registerAuthoritativePositionProvider,
@@ -117,7 +122,7 @@ import {
   registerNativeQueueRefillRequestListener,
   registerNativeScreenStateListener,
   registerNativeTrackChangedListener,
-  requestOverlayPermission,
+  setDynamicIslandEnabled,
   setNativePlaybackSpeed,
   setNextTrack,
   setUpNextQueue,
@@ -130,6 +135,7 @@ import {
   syncNativeLyricLine,
   syncNativePlaybackState,
   updateNativeMetadata,
+  type DynamicIslandStatus,
   type NativeIslandCapability,
   type NativeQueueRefillEvent,
   type NativeRequestFreshStreamEvent,
@@ -371,8 +377,14 @@ export default function App() {
     if (liveMood && liveMood.length > 0) {
       return liveMood;
     }
-    if (INITIAL_HOME_SNAPSHOT?.homeTracks && INITIAL_HOME_SNAPSHOT.homeTracks.length > 0) {
-      return INITIAL_HOME_SNAPSHOT.homeTracks;
+    const cleanSnapshotHome = (INITIAL_HOME_SNAPSHOT?.homeTracks || []).filter(
+      (t) => !isBlacklistedForViralHome(t, moodKey)
+    );
+    if (
+      cleanSnapshotHome.length >= 15 &&
+      (moodKey !== 'Viral TikTok' || validateHomeFeedHealth({ viralTracks: cleanSnapshotHome }))
+    ) {
+      return cleanSnapshotHome;
     }
     return withGuaranteedTrackArtworks(
       STARTER_TRACKS_BY_MOOD[moodKey] || STARTER_TRACKS_BY_MOOD['Viral TikTok'] || []
@@ -513,6 +525,8 @@ export default function App() {
       purgeStaleSearchCatalogCaches();
       purgeLegacyStreamCaches();
       purgeLegacyAudioResolverCaches();
+      localStorage.removeItem('soundway_live_home_v1');
+      localStorage.removeItem('soundway_multi_charts_v1');
 
       for (const [legacyKey, nextKey] of LEGACY_USER_KEY_MIGRATIONS) {
         if (localStorage.getItem(nextKey) === null) {
@@ -540,7 +554,10 @@ export default function App() {
         CAPSULE_MODE_STORAGE_KEY,
         CAPSULE_CORNER_STORAGE_KEY,
         CAPSULE_OFFSET_Y_STORAGE_KEY,
-        'soundway_overlay_prompt_dismissed_v1',
+        'soundway_di_prompt_shown_v1',
+        'soundway_di_user_enabled_v1',
+        'soundway_di_user_explicit_v1',
+        'soundway_lyrics_cache_v3',
         VIRAL_DATA_VERSION_STORAGE_KEY,
         LATIN_CATALOG_VERSION_KEY,
         ARTWORK_CACHE_STORAGE_KEY,
@@ -613,6 +630,21 @@ export default function App() {
   const applyLiveHomeSnapshot = useCallback(
     (snapshot: LiveHomeSnapshot | null) => {
       if (!snapshot) return;
+      if (
+        !validateHomeFeedHealth({
+          viralTracks: snapshot.moodTracks['Viral TikTok'],
+          moodTracks: snapshot.moodTracks,
+        })
+      ) {
+        return;
+      }
+      if (
+        snapshot.isFallback &&
+        liveHomeSnapshotRef.current &&
+        !liveHomeSnapshotRef.current.isFallback
+      ) {
+        return;
+      }
       liveHomeSnapshotRef.current = snapshot;
       if (snapshot.chartSignature && snapshot.chartSignature === lastLiveHomeSigRef.current) {
         return;
@@ -917,6 +949,7 @@ export default function App() {
 
   const isNativeAndroid = useMemo(() => isNativeAndroidPlatform(), []);
   const [nativeIslandCap, setNativeIslandCap] = useState<NativeIslandCapability | null>(null);
+  const [dynamicIslandStatus, setDynamicIslandStatus] = useState<DynamicIslandStatus | null>(null);
   const [overlayPermissionGranted, setOverlayPermissionGranted] = useState(false);
   const [overlayPromptOpen, setOverlayPromptOpen] = useState(false);
   const overlayPromptShownRef = useRef(false);
@@ -933,11 +966,8 @@ export default function App() {
       lastBackHandledAtRef.current = now;
 
       if (overlayPromptOpen) {
-        try {
-          localStorage.setItem('soundway_overlay_prompt_dismissed_v1', '1');
-        } catch {
-          // ignore
-        }
+        overlayPromptShownRef.current = true;
+        void markDynamicIslandPromptShown();
         setOverlayPromptOpen(false);
         return;
       }
@@ -999,68 +1029,69 @@ export default function App() {
 
   const pipWindowRef = useRef<Window | null>(null);
 
-  const maybePromptOverlayPermission = useCallback(
-    (forceShow = false) => {
+  const refreshOverlayCapability = useCallback(
+    async (allowOneTimePrompt = false) => {
       if (!isNativeAndroid) return;
-      void canDrawOverlayPermission().then((granted) => {
-        setOverlayPermissionGranted(granted);
-        if (granted) {
-          setOverlayPromptOpen(false);
-          return;
+      try {
+        const [cap, status, overlayGranted] = await Promise.all([
+          getNativeIslandCapability().catch(() => null),
+          getDynamicIslandStatus().catch(() => null),
+          canDrawOverlayPermission().catch(() => false),
+        ]);
+        if (cap) {
+          setNativeIslandCap(cap);
         }
-        if (forceShow) {
-          setOverlayPromptOpen(true);
-          return;
-        }
-        if (overlayPromptShownRef.current) return;
-        try {
-          if (localStorage.getItem('soundway_overlay_prompt_dismissed_v1') === '1') {
-            return;
+        if (status) {
+          setDynamicIslandStatus(status);
+          const effectiveGranted = Boolean(status.canDrawOverlays || overlayGranted);
+          setOverlayPermissionGranted(effectiveGranted);
+          if (effectiveGranted || status.hasNativeSystemIsland || !status.shouldPromptOverlay) {
+            if (effectiveGranted || status.hasNativeSystemIsland) {
+              setOverlayPromptOpen(false);
+            }
+          } else if (allowOneTimePrompt && !overlayPromptShownRef.current) {
+            overlayPromptShownRef.current = true;
+            setOverlayPromptOpen(true);
+            void markDynamicIslandPromptShown();
           }
-        } catch {
-          // ignore storage errors
+        } else {
+          setOverlayPermissionGranted(Boolean(cap?.canDrawOverlay || overlayGranted));
         }
-        overlayPromptShownRef.current = true;
-        setOverlayPromptOpen(true);
-      });
+      } catch {
+        // ignore bridge errors
+      }
     },
     [isNativeAndroid]
   );
 
-  const refreshOverlayCapability = useCallback(() => {
-    if (!isNativeAndroid) return;
-    void getNativeIslandCapability().then((cap) => {
-      if (cap) {
-        setNativeIslandCap(cap);
-        setOverlayPermissionGranted(Boolean(cap.canDrawOverlay));
-        if (cap.canDrawOverlay) setOverlayPromptOpen(false);
-      }
-    });
-    void canDrawOverlayPermission().then((granted) => {
-      setOverlayPermissionGranted(granted);
-      if (granted) setOverlayPromptOpen(false);
-    });
-  }, [isNativeAndroid]);
-
   useEffect(() => {
-    refreshOverlayCapability();
+    void refreshOverlayCapability(true);
+    const handleResumeRefresh = () => {
+      void refreshOverlayCapability(false);
+    };
     const handleVis = () => {
       if (document.visibilityState === 'visible') {
-        refreshOverlayCapability();
+        void refreshOverlayCapability(false);
       }
     };
     document.addEventListener('visibilitychange', handleVis);
-    return () => document.removeEventListener('visibilitychange', handleVis);
+    window.addEventListener('soundway:resume', handleResumeRefresh);
+    const unsubAppActive = registerNativeAppActiveListener(handleResumeRefresh);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVis);
+      window.removeEventListener('soundway:resume', handleResumeRefresh);
+      unsubAppActive();
+    };
   }, [refreshOverlayCapability]);
 
   const baseCapsuleCapability = useMemo(() => detectSystemCapsuleCapability(), []);
   const capsuleCapability = useMemo(() => {
-    if (!nativeIslandCap) return baseCapsuleCapability;
+    if (!nativeIslandCap && !dynamicIslandStatus) return baseCapsuleCapability;
     return {
       ...baseCapsuleCapability,
-      hasNativeSystemCapsule: false,
+      hasNativeSystemCapsule: Boolean(dynamicIslandStatus?.hasNativeSystemIsland),
     };
-  }, [baseCapsuleCapability, nativeIslandCap]);
+  }, [baseCapsuleCapability, nativeIslandCap, dynamicIslandStatus]);
   const documentPipSupported = useMemo(() => isDocumentPipSupported(), []);
   const effectiveCapsule = useMemo(
     () => resolveEffectiveCapsuleMode(capsuleDisplayMode, capsuleCapability),
@@ -1150,20 +1181,37 @@ export default function App() {
     });
   }, [showAudioToast]);
 
-  const handleSelectEffect = useCallback((eff: SoundEffectMode) => {
-    engineEffectRef.current = eff;
-    soundclubEngine.setEffect(eff);
-    const targetRate = eff === 'sped_up' ? 1.22 : eff === 'slowed_reverb' ? 0.85 : 1.0;
-    setNativePlaybackSpeed(targetRate);
-    const audioEl = soundclubEngine.getActiveAudioElement();
-    if (audioEl) {
-      try {
-        audioEl.playbackRate = targetRate;
-      } catch {
-        // ignore audio element rate errors
-      }
-    }
+  const dispatchLyricClockSnap = useCallback((posSec: number, eff: SoundEffectMode) => {
+    const rate = eff === 'sped_up' ? 1.22 : eff === 'slowed_reverb' ? 0.85 : 1.0;
+    window.dispatchEvent(
+      new CustomEvent('soundway:lyric-clock-snap', {
+        detail: {
+          posSec: Math.max(0, Number.isFinite(posSec) ? posSec : 0),
+          playbackRate: rate,
+          audioMode: eff,
+        },
+      })
+    );
   }, []);
+
+  const handleSelectEffect = useCallback(
+    (eff: SoundEffectMode) => {
+      engineEffectRef.current = eff;
+      soundclubEngine.setEffect(eff);
+      const targetRate = eff === 'sped_up' ? 1.22 : eff === 'slowed_reverb' ? 0.85 : 1.0;
+      setNativePlaybackSpeed(targetRate, eff);
+      const audioEl = soundclubEngine.getActiveAudioElement();
+      if (audioEl) {
+        try {
+          audioEl.playbackRate = targetRate;
+        } catch {
+          // ignore audio element rate errors
+        }
+      }
+      dispatchLyricClockSnap(soundclubEngine.getLiveLyricsClock().time, eff);
+    },
+    [dispatchLyricClockSnap]
+  );
 
   const handleSelectSleepTimer = useCallback(
     (preset: SleepTimerPreset) => {
@@ -1294,6 +1342,8 @@ export default function App() {
   const playAbortControllerRef = useRef<AbortController | null>(null);
   const lyricsAbortControllerRef = useRef<AbortController | null>(null);
   const searchAbortControllerRef = useRef<AbortController | null>(null);
+  const searchDebounceTimerRef = useRef<number | null>(null);
+  const lastExecutedSearchKeyRef = useRef<string>('');
   const homeSnapshotTimerRef = useRef<number | null>(null);
   const pendingHomeSnapshotRef = useRef<Parameters<typeof saveHomeSnapshotToStorage>[0] | null>(
     null
@@ -1331,6 +1381,9 @@ export default function App() {
       }
       if (audioToastTimerRef.current !== null) {
         window.clearTimeout(audioToastTimerRef.current);
+      }
+      if (searchDebounceTimerRef.current !== null) {
+        window.clearTimeout(searchDebounceTimerRef.current);
       }
       flushHomeSnapshotWrite();
       flushTasteProfileWrites();
@@ -1615,43 +1668,47 @@ export default function App() {
   const lastEngineTimePushAtRef = useRef(0);
   const lastEngineTimePushValRef = useRef(-1);
 
-  const handleSeekTo = useCallback((rawTargetSec: number) => {
-    const curTrack = currentTrackRef.current;
-    const dur =
-      engineDurationRef.current > 1
-        ? engineDurationRef.current
-        : curTrack?.officialDuration && curTrack.officialDuration > 1
-        ? curTrack.officialDuration
-        : curTrack?.duration && curTrack.duration > 1
-        ? curTrack.duration
-        : 0;
-    const safeRaw = Number.isFinite(rawTargetSec) ? Math.max(0, rawTargetSec) : 0;
-    const targetSec = dur > 1 ? Math.max(0, Math.min(dur - 0.5, safeRaw)) : safeRaw;
+  const handleSeekTo = useCallback(
+    (rawTargetSec: number) => {
+      const curTrack = currentTrackRef.current;
+      const dur =
+        engineDurationRef.current > 1
+          ? engineDurationRef.current
+          : curTrack?.officialDuration && curTrack.officialDuration > 1
+          ? curTrack.officialDuration
+          : curTrack?.duration && curTrack.duration > 1
+          ? curTrack.duration
+          : 0;
+      const safeRaw = Number.isFinite(rawTargetSec) ? Math.max(0, rawTargetSec) : 0;
+      const targetSec = dur > 1 ? Math.max(0, Math.min(dur - 0.5, safeRaw)) : safeRaw;
 
-    seekGuardRef.current = {
-      targetSec,
-      expiresAt: Date.now() + 1000,
-    };
-    lastEngineTimePushAtRef.current = Date.now();
-    lastEngineTimePushValRef.current = targetSec;
-    if (curTrack && playSessionRef.current.trackId === curTrack.id) {
-      playSessionRef.current.maxSec = Math.max(playSessionRef.current.maxSec, targetSec);
-    }
-    setEngineState((prev) => ({
-      ...prev,
-      currentTime: targetSec,
-    }));
-    soundclubEngine.seekTo(targetSec);
-    if (dur > 0) {
-      const effectiveRate =
-        engineEffectRef.current === 'sped_up'
-          ? 1.22
-          : engineEffectRef.current === 'slowed_reverb'
-          ? 0.85
-          : 1;
-      syncMediaSessionPosition(dur, targetSec, effectiveRate);
-    }
-  }, []);
+      seekGuardRef.current = {
+        targetSec,
+        expiresAt: Date.now() + 1000,
+      };
+      lastEngineTimePushAtRef.current = Date.now();
+      lastEngineTimePushValRef.current = targetSec;
+      if (curTrack && playSessionRef.current.trackId === curTrack.id) {
+        playSessionRef.current.maxSec = Math.max(playSessionRef.current.maxSec, targetSec);
+      }
+      setEngineState((prev) => ({
+        ...prev,
+        currentTime: targetSec,
+      }));
+      soundclubEngine.seekTo(targetSec);
+      dispatchLyricClockSnap(targetSec, engineEffectRef.current);
+      if (dur > 0) {
+        const effectiveRate =
+          engineEffectRef.current === 'sped_up'
+            ? 1.22
+            : engineEffectRef.current === 'slowed_reverb'
+            ? 0.85
+            : 1;
+        syncMediaSessionPosition(dur, targetSec, effectiveRate);
+      }
+    },
+    [dispatchLyricClockSnap]
+  );
 
   const handleToggleSmartHook = useCallback(() => {
     const next = !engineState.smartHookActive;
@@ -1670,8 +1727,9 @@ export default function App() {
       );
       return;
     }
+    dispatchLyricClockSnap(soundclubEngine.getLiveLyricsClock().time, engineEffectRef.current);
     showAudioToast('Mode Putar Reff Saja dimatikan');
-  }, [engineState.smartHookActive, handleSeekTo, showAudioToast]);
+  }, [dispatchLyricClockSnap, engineState.smartHookActive, handleSeekTo, showAudioToast]);
 
   useEffect(() => {
     return soundclubEngine.subscribeProgress((progress) => {
@@ -2230,7 +2288,12 @@ export default function App() {
         isLoading: true,
         isPlaying: true,
       }));
-      const rawImmediateLyrics = getCachedLyrics(track.title, track.artist);
+      const rawImmediateLyrics = getCachedLyrics(
+        track.title,
+        track.artist,
+        track.id,
+        track.officialDuration || track.duration
+      );
       const immediateCachedLyrics =
         rawImmediateLyrics && initialIntroSkipSec > 0.25
           ? shiftLyricsByIntroSkip(rawImmediateLyrics, initialIntroSkipSec)
@@ -2283,7 +2346,12 @@ export default function App() {
           return;
         }
 
-        const rawCachedLyrics = getCachedLyrics(track.title, track.artist);
+        const rawCachedLyrics = getCachedLyrics(
+          track.title,
+          track.artist,
+          track.id,
+          track.officialDuration || track.duration
+        );
         const cachedLyrics =
           immediateCachedLyrics ||
           (rawCachedLyrics && initialIntroSkipSec > 0.25
@@ -2309,7 +2377,8 @@ export default function App() {
             track.artist,
             lyricsController.signal,
             track.officialDuration || track.duration,
-            initialIntroSkipSec
+            initialIntroSkipSec,
+            { trackId: track.id }
           )
             .then((res) => {
               if (
@@ -2676,19 +2745,13 @@ export default function App() {
         }
       }
 
-      if (effectiveCapsule.showFloatingCapsule) {
-        maybePromptOverlayPermission(false);
-      }
-
       startLockedTrackPlayback(track, effectOverride, isRapidTap ? 120 : 0, {
         transitionMode: 'manual',
         direction: 1,
       });
     },
     [
-      effectiveCapsule.showFloatingCapsule,
       engineState.autoDjMixActive,
-      maybePromptOverlayPermission,
       scheduleQueueHydrationDebounced,
       startLockedTrackPlayback,
       syncQueue,
@@ -2719,13 +2782,22 @@ export default function App() {
       }
 
       const firstNext = upcomingTracks[0];
-      if (firstNext && !getCachedLyrics(firstNext.title, firstNext.artist)) {
+      if (
+        firstNext &&
+        !getCachedLyrics(
+          firstNext.title,
+          firstNext.artist,
+          firstNext.id,
+          firstNext.officialDuration || firstNext.duration
+        )
+      ) {
         void fetchTrackLyrics(
           firstNext.title,
           firstNext.artist,
           signal,
           firstNext.officialDuration || firstNext.duration,
-          extractIntroSkipSec(firstNext.skipSegments)
+          extractIntroSkipSec(firstNext.skipSegments),
+          { trackId: firstNext.id }
         ).catch(() => {});
       }
 
@@ -2938,12 +3010,19 @@ export default function App() {
         topUpQueueTailInBackground(current, queueContextIdRef.current);
       }
     }
+    dispatchLyricClockSnap(soundclubEngine.getLiveLyricsClock().time, engineEffectRef.current);
     showAudioToast(
       next
         ? 'Mix Lagu aktif · 15 lagu seirama disiapkan'
         : 'Mode Mix Lagu dimatikan'
     );
-  }, [engineState.autoDjMixActive, showAudioToast, syncQueue, topUpQueueTailInBackground]);
+  }, [
+    dispatchLyricClockSnap,
+    engineState.autoDjMixActive,
+    showAudioToast,
+    syncQueue,
+    topUpQueueTailInBackground,
+  ]);
 
   const handleNextTrack = useCallback(
     (fromAutoEnded = false) => {
@@ -3675,7 +3754,12 @@ export default function App() {
       activeMatchedLyricDurationRef.current = undefined;
       setActiveTrackLyrics([]);
       setActiveMatchedLyricDuration(undefined);
-      const cachedLyric = getCachedLyrics(hydratedTrack.title, hydratedTrack.artist);
+      const cachedLyric = getCachedLyrics(
+        hydratedTrack.title,
+        hydratedTrack.artist,
+        hydratedTrack.id,
+        durSec > 20 ? durSec : hydratedTrack.officialDuration || hydratedTrack.duration
+      );
       if (cachedLyric) {
         const shifted = shiftLyricsByIntroSkip(
           cachedLyric,
@@ -3699,8 +3783,9 @@ export default function App() {
           hydratedTrack.title,
           hydratedTrack.artist,
           lyricsController.signal,
-          durSec > 20 ? durSec : undefined,
-          extractIntroSkipSec(hydratedTrack.skipSegments)
+          durSec > 20 ? durSec : hydratedTrack.officialDuration || hydratedTrack.duration,
+          extractIntroSkipSec(hydratedTrack.skipSegments),
+          { trackId: hydratedTrack.id }
         )
           .then((res) => {
             if (
@@ -4382,16 +4467,13 @@ export default function App() {
       const nextResolved = resolveEffectiveCapsuleMode(mode, capsuleCapability);
       if (mode === 'notification_only') {
         showAudioToast('Mode bersih aktif · Hanya Panel Notifikasi & Lock Screen');
+      } else if (mode === 'always_mini') {
+        showAudioToast('Kapsul Mini Soundway aktif beserta lirik');
       } else {
-        maybePromptOverlayPermission(true);
-        if (mode === 'always_mini') {
-          showAudioToast('Kapsul Mini Soundway aktif beserta lirik');
-        } else {
-          showAudioToast(nextResolved.reasonLabel);
-        }
+        showAudioToast(nextResolved.reasonLabel);
       }
     },
-    [capsuleCapability, maybePromptOverlayPermission, showAudioToast]
+    [capsuleCapability, showAudioToast]
   );
 
   const handleDismissCapsuleTemporary = useCallback(() => {
@@ -4399,40 +4481,94 @@ export default function App() {
     showAudioToast('Kapsul disembunyikan sementara · Lagu tetap berputar');
   }, [showAudioToast]);
 
-  const handleSearchSubmit = useCallback(async (term: string) => {
-    const clean = term.trim();
-    if (!clean) return;
-    searchAbortControllerRef.current?.abort();
-    const controller = new AbortController();
-    searchAbortControllerRef.current = controller;
+  const executeCatalogSearch = useCallback(
+    async (term: string, options?: { recordHistory?: boolean; force?: boolean }) => {
+      const clean = term.trim();
+      if (!clean) return;
+      const normalizedKey = clean.toLowerCase();
+      if (options?.recordHistory) {
+        setSearchHistory((prev) => addSearchHistoryItem(prev, clean));
+      }
+      if (!options?.force && lastExecutedSearchKeyRef.current === normalizedKey) {
+        return;
+      }
 
-    setSearchHistory((prev) => addSearchHistoryItem(prev, clean));
-    setIsSearching(true);
-    setHasSearched(true);
-    try {
-      const tracks = await searchAllCatalogs(clean);
-      if (!controller.signal.aborted) {
-        setSearchResults(tracks);
+      searchAbortControllerRef.current?.abort();
+      const controller = new AbortController();
+      searchAbortControllerRef.current = controller;
+      lastExecutedSearchKeyRef.current = normalizedKey;
+
+      setIsSearching(true);
+      setHasSearched(true);
+      try {
+        const tracks = await searchAllCatalogs(clean, { signal: controller.signal });
+        if (!controller.signal.aborted) {
+          setSearchResults(tracks);
+        }
+      } catch (err) {
+        const isAbort = err instanceof DOMException && err.name === 'AbortError';
+        if (lastExecutedSearchKeyRef.current === normalizedKey) {
+          lastExecutedSearchKeyRef.current = '';
+        }
+        if (!isAbort && !controller.signal.aborted) {
+          setSearchResults([]);
+        }
+      } finally {
+        if (searchAbortControllerRef.current === controller) {
+          setIsSearching(false);
+        }
       }
-    } catch {
-      if (!controller.signal.aborted) {
-        setSearchResults([]);
+    },
+    []
+  );
+
+  const handleSearchSubmit = useCallback(
+    async (term: string) => {
+      if (searchDebounceTimerRef.current !== null) {
+        window.clearTimeout(searchDebounceTimerRef.current);
+        searchDebounceTimerRef.current = null;
       }
-    } finally {
-      if (searchAbortControllerRef.current === controller) {
-        setIsSearching(false);
-      }
-    }
-  }, []);
+      await executeCatalogSearch(term, { recordHistory: true, force: true });
+    },
+    [executeCatalogSearch]
+  );
 
   const handleClearSearch = useCallback(() => {
+    if (searchDebounceTimerRef.current !== null) {
+      window.clearTimeout(searchDebounceTimerRef.current);
+      searchDebounceTimerRef.current = null;
+    }
     searchAbortControllerRef.current?.abort();
     searchAbortControllerRef.current = null;
+    lastExecutedSearchKeyRef.current = '';
     setSearchQuery('');
     setSearchResults([]);
     setHasSearched(false);
     setIsSearching(false);
   }, []);
+
+  useEffect(() => {
+    if (searchDebounceTimerRef.current !== null) {
+      window.clearTimeout(searchDebounceTimerRef.current);
+      searchDebounceTimerRef.current = null;
+    }
+    if (activeTab !== 'cari') return;
+    const clean = searchQuery.trim();
+    if (clean.length < 2) return;
+    if (lastExecutedSearchKeyRef.current === clean.toLowerCase()) return;
+
+    searchDebounceTimerRef.current = window.setTimeout(() => {
+      searchDebounceTimerRef.current = null;
+      void executeCatalogSearch(clean, { recordHistory: false });
+    }, 250);
+
+    return () => {
+      if (searchDebounceTimerRef.current !== null) {
+        window.clearTimeout(searchDebounceTimerRef.current);
+        searchDebounceTimerRef.current = null;
+      }
+    };
+  }, [activeTab, executeCatalogSearch, searchQuery]);
 
   const handleCreatePlaylist = useCallback((name: string) => {
     const created = createPlaylistEntry(name);
@@ -4825,7 +4961,17 @@ export default function App() {
               onRestoreCapsule={() => setCapsuleDismissedTemp(false)}
               isNativeAndroid={isNativeAndroid}
               overlayPermissionGranted={overlayPermissionGranted}
-              onRequestOverlayPermission={() => void requestOverlayPermission()}
+              onRequestOverlayPermission={() => {
+                void openOverlayPermissionSettings().then(() => refreshOverlayCapability(false));
+              }}
+              dynamicIslandStatus={dynamicIslandStatus}
+              onDynamicIslandStatusChange={(st) => {
+                setDynamicIslandStatus(st);
+                setOverlayPermissionGranted(st.canDrawOverlays);
+                if (st.canDrawOverlays || st.hasNativeSystemIsland) {
+                  setOverlayPromptOpen(false);
+                }
+              }}
               islandOffsetDp={islandOffsetDp}
               onChangeIslandOffsetDp={setIslandOffsetDp}
               sleepTimer={
@@ -4891,7 +5037,9 @@ export default function App() {
 
         {/* Android Dynamic Island Overlay Permission Prompt */}
         <AnimatePresence>
-          {overlayPromptOpen && !overlayPermissionGranted && (
+          {overlayPromptOpen &&
+            !overlayPermissionGranted &&
+            !dynamicIslandStatus?.hasNativeSystemIsland && (
             <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
@@ -4899,11 +5047,7 @@ export default function App() {
               transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
               onClick={() => {
                 overlayPromptShownRef.current = true;
-                try {
-                  localStorage.setItem('soundway_overlay_prompt_dismissed_v1', '1');
-                } catch {
-                  // ignore
-                }
+                void markDynamicIslandPromptShown();
                 setOverlayPromptOpen(false);
               }}
               className="fixed inset-0 z-[85] bg-black/75 flex items-end sm:items-center justify-center p-4"
@@ -4936,11 +5080,7 @@ export default function App() {
                     type="button"
                     onClick={() => {
                       overlayPromptShownRef.current = true;
-                      try {
-                        localStorage.setItem('soundway_overlay_prompt_dismissed_v1', '1');
-                      } catch {
-                        // ignore
-                      }
+                      void markDynamicIslandPromptShown();
                       setOverlayPromptOpen(false);
                     }}
                     className="min-h-[42px] px-4 rounded-xl bg-[#121216] border border-white/[0.08] text-xs font-semibold text-[#D4D4D8] hover:bg-[#1A1A22] active:scale-[0.97] transition-[transform,background-color]"
@@ -4952,7 +5092,10 @@ export default function App() {
                     onClick={() => {
                       overlayPromptShownRef.current = true;
                       setOverlayPromptOpen(false);
-                      void requestOverlayPermission();
+                      void markDynamicIslandPromptShown();
+                      void setDynamicIslandEnabled(true).then(() =>
+                        openOverlayPermissionSettings()
+                      );
                     }}
                     className="min-h-[42px] px-4 rounded-xl bg-[#F4F4F5] text-xs font-semibold text-[#000000] hover:bg-white active:scale-[0.97] transition-transform"
                   >

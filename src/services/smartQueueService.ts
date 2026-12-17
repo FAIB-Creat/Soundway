@@ -1483,7 +1483,7 @@ export function classifyTrackDNA(track: Track): TrackDNA {
     }
   }
 
-  let subGenre: SmartQueueSubGenre = track.subGenre || 'western_pop';
+  let subGenre: SmartQueueSubGenre = (track.subGenre as SmartQueueSubGenre) || 'western_pop';
   if (languageBucket === 'dj_edm_jj') {
     subGenre = 'jedag_jedug_edm';
   } else if (languageBucket === 'japan') {

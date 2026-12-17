@@ -1,4 +1,4 @@
-import { memo, useState, type CSSProperties } from 'react';
+import { memo, useEffect, useRef, useState, type CSSProperties } from 'react';
 import {
   ChevronLeft,
   Heart,
@@ -72,8 +72,17 @@ export const SearchView = memo(function SearchView({
   onSaveTrackToPlaylist,
   hasTopCapsule = false,
 }: SearchViewProps) {
+  const INITIAL_VISIBLE_COUNT = 25;
+  const VISIBLE_STEP = 25;
+
   const [focused, setFocused] = useState(false);
   const [activeGenreTitle, setActiveGenreTitle] = useState<string | null>(null);
+  const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE_COUNT);
+  const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setVisibleCount(INITIAL_VISIBLE_COUNT);
+  }, [results]);
 
   const viralTracks = incomingViralTracks.slice(0, 6);
 
@@ -98,7 +107,25 @@ export const SearchView = memo(function SearchView({
 
   const showingResults = isSearching || hasSearched;
   const topMatch = results.length > 0 ? results[0] : null;
-  const secondaryResults = results.length > 1 ? results.slice(1) : [];
+  const secondaryLimit = Math.max(0, visibleCount - 1);
+  const secondaryResults = results.length > 1 ? results.slice(1, 1 + secondaryLimit) : [];
+  const remainingCount = Math.max(0, results.length - (1 + secondaryResults.length));
+
+  useEffect(() => {
+    if (remainingCount <= 0) return;
+    const node = loadMoreSentinelRef.current;
+    if (!node || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisibleCount((prev) => Math.min(results.length, prev + VISIBLE_STEP));
+        }
+      },
+      { rootMargin: '240px 0px' }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [remainingCount, results.length]);
 
   return (
     <div className="space-y-5">
@@ -216,6 +243,7 @@ export const SearchView = memo(function SearchView({
                     alt={topMatch.title}
                     className="w-14 h-14 rounded-lg shrink-0"
                     iconSize={20}
+                    sizePx={256}
                   />
                   <div className="min-w-0 flex-1">
                     <span
@@ -224,7 +252,7 @@ export const SearchView = memo(function SearchView({
                     >
                       Teratas
                     </span>
-                    <p className="text-[15px] font-bold tracking-[-0.02em] text-[#F4F4F5] truncate mt-0.5">
+                    <p className="text-[15px] font-bold tracking-[-0.02em] text-[#F4F4F5] line-clamp-2 leading-snug mt-0.5">
                       {topMatch.title}
                     </p>
                     {(() => {
@@ -246,44 +274,46 @@ export const SearchView = memo(function SearchView({
                   </div>
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => onToggleLike(topMatch)}
-                  aria-label={
-                    isLiked
-                      ? `Hapus ${topMatch.title} dari lagu disukai`
-                      : `Sukai ${topMatch.title}`
-                  }
-                  className={`min-w-[38px] min-h-[38px] rounded-full flex items-center justify-center shrink-0 active:scale-[0.96] ${
-                    isLiked ? 'text-rose-400' : 'text-[#71717A] hover:text-[#F4F4F5]'
-                  }`}
-                >
-                  <Heart size={17} fill={isLiked ? 'currentColor' : 'none'} />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onSaveTrackToPlaylist(topMatch)}
-                  aria-label={`Simpan ${topMatch.title} ke playlist`}
-                  className="min-w-[38px] min-h-[38px] rounded-full flex items-center justify-center text-[#A1A1AA] hover:text-[#F4F4F5] shrink-0 active:scale-[0.96]"
-                >
-                  <Plus size={18} />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => (isCurrent ? onTogglePlay() : onPlayTrack(topMatch, []))}
-                  aria-label={
-                    isCurrent && isPlaying ? `Jeda ${topMatch.title}` : `Putar ${topMatch.title}`
-                  }
-                  className="w-10 h-10 rounded-full bg-[#FFFFFF] text-[#000000] flex items-center justify-center shrink-0 active:scale-[0.96] transition-transform"
-                >
-                  {isCurrent && isLoading ? (
-                    <Loader2 size={15} className="animate-spin" />
-                  ) : isCurrent && isPlaying ? (
-                    <Pause size={15} fill="currentColor" />
-                  ) : (
-                    <Play size={15} fill="currentColor" className="ml-0.5" />
-                  )}
-                </button>
+                <div className="flex items-center gap-0.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => onToggleLike(topMatch)}
+                    aria-label={
+                      isLiked
+                        ? `Hapus ${topMatch.title} dari lagu disukai`
+                        : `Sukai ${topMatch.title}`
+                    }
+                    className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 active:scale-[0.96] ${
+                      isLiked ? 'text-rose-400' : 'text-[#71717A] hover:text-[#F4F4F5]'
+                    }`}
+                  >
+                    <Heart size={16} fill={isLiked ? 'currentColor' : 'none'} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onSaveTrackToPlaylist(topMatch)}
+                    aria-label={`Simpan ${topMatch.title} ke playlist`}
+                    className="w-9 h-9 rounded-full flex items-center justify-center text-[#A1A1AA] hover:text-[#F4F4F5] shrink-0 active:scale-[0.96]"
+                  >
+                    <Plus size={17} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => (isCurrent ? onTogglePlay() : onPlayTrack(topMatch, []))}
+                    aria-label={
+                      isCurrent && isPlaying ? `Jeda ${topMatch.title}` : `Putar ${topMatch.title}`
+                    }
+                    className="w-10 h-10 ml-0.5 rounded-full bg-[#FFFFFF] text-[#000000] flex items-center justify-center shrink-0 active:scale-[0.96] transition-transform"
+                  >
+                    {isCurrent && isLoading ? (
+                      <Loader2 size={15} className="animate-spin" />
+                    ) : isCurrent && isPlaying ? (
+                      <Pause size={15} fill="currentColor" />
+                    ) : (
+                      <Play size={15} fill="currentColor" className="ml-0.5" />
+                    )}
+                  </button>
+                </div>
               </div>
             );
           })()}
@@ -320,6 +350,7 @@ export const SearchView = memo(function SearchView({
                         alt={track.title}
                         className="w-12 h-12 rounded-lg shrink-0"
                         iconSize={17}
+                        sizePx={256}
                       />
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5 min-w-0">
@@ -400,6 +431,20 @@ export const SearchView = memo(function SearchView({
                   </div>
                 );
               })}
+            </div>
+          )}
+
+          {remainingCount > 0 && (
+            <div ref={loadMoreSentinelRef} className="pt-2 pb-1 flex justify-center">
+              <button
+                type="button"
+                onClick={() =>
+                  setVisibleCount((prev) => Math.min(results.length, prev + VISIBLE_STEP))
+                }
+                className="w-full min-h-[44px] rounded-xl bg-[#141418] hover:bg-[#1C1C22] text-xs font-semibold text-[#E4E4E7] active:scale-[0.98] transition-[transform,background-color] duration-150 tabular-nums"
+              >
+                Muat lebih banyak ({remainingCount} lagu lagi)
+              </button>
             </div>
           )}
         </section>
@@ -522,6 +567,7 @@ export const SearchView = memo(function SearchView({
                           alt={track.title}
                           className="w-12 h-12 rounded-lg shrink-0"
                           iconSize={18}
+                          sizePx={256}
                         />
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-1.5 min-w-0">

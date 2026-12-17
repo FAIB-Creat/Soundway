@@ -1342,7 +1342,10 @@ class SoundclubAudioEngine {
 
   private applyPlaybackRateToElement(): void {
     if (this.activeBackend === 'native_android') {
-      setNativePlaybackSpeed(getPlaybackRateForEffect(this.state.effect) * this.tempoBlendFactor);
+      setNativePlaybackSpeed(
+        getPlaybackRateForEffect(this.state.effect) * this.tempoBlendFactor,
+        this.state.effect
+      );
       return;
     }
     const slotA = this.channels.A;
@@ -2268,6 +2271,7 @@ class SoundclubAudioEngine {
   public getLiveLyricsClock(): {
     time: number;
     playbackRate: number;
+    audioMode: SoundEffectMode;
     isPlaying: boolean;
     isBuffering: boolean;
     outputLatency: number;
@@ -2290,6 +2294,7 @@ class SoundclubAudioEngine {
         return {
           time: compensatedTime,
           playbackRate: slot.el.playbackRate || rate,
+          audioMode: this.state.effect,
           isPlaying,
           isBuffering,
           outputLatency,
@@ -2305,6 +2310,7 @@ class SoundclubAudioEngine {
         return {
           time: Math.max(0, (Number.isFinite(t) && t >= 0 ? t : this.state.currentTime) - outputLatency),
           playbackRate: rate,
+          audioMode: this.state.effect,
           isPlaying: this.state.isPlaying && !isBuffering,
           isBuffering,
           outputLatency,
@@ -2326,6 +2332,7 @@ class SoundclubAudioEngine {
       return {
         time: Math.max(0, liveTime),
         playbackRate: rate,
+        audioMode: this.state.effect,
         isPlaying,
         isBuffering: this.state.isLoading,
         outputLatency: 0,
@@ -2334,6 +2341,7 @@ class SoundclubAudioEngine {
     return {
       time: Math.max(0, this.state.currentTime - outputLatency),
       playbackRate: rate,
+      audioMode: this.state.effect,
       isPlaying: this.state.isPlaying && !this.state.isLoading,
       isBuffering: this.state.isLoading,
       outputLatency,
@@ -3564,6 +3572,7 @@ class SoundclubAudioEngine {
                 positionSec: 0,
                 durationSec: this.state.duration,
                 playbackSpeed: getPlaybackRateForEffect(this.state.effect),
+                audioMode: this.state.effect,
                 volume: this.getMasterVolumeScale(),
               }).catch((playErr: unknown) => {
                 const playErrMsg =
@@ -3687,6 +3696,7 @@ class SoundclubAudioEngine {
             positionSec: initialIntroSkipSec,
             durationSec: this.state.duration,
             playbackSpeed: getPlaybackRateForEffect(this.state.effect) * this.tempoBlendFactor,
+            audioMode: this.state.effect,
             volume: this.getMasterVolumeScale(),
             playSessionId: this.activePlaySessionId || token,
           });

@@ -31,6 +31,9 @@ export interface NativePlaybackStateEvent {
   playSessionId?: number;
   sessionId?: number;
   emittedAtMs?: number;
+  emittedAtElapsedMs?: number;
+  playbackRate?: number;
+  audioMode?: string;
   error?: string;
 }
 
@@ -130,6 +133,7 @@ export interface NativePlaybackSyncPayload {
   positionMs: number;
   durationMs: number;
   playbackSpeed: number;
+  audioMode?: string;
   lyricLine?: string;
   nextLyricLine?: string;
   lyricWord?: string;
@@ -161,6 +165,9 @@ export interface NativeTakeoverSnapshot {
   isPrepared?: boolean;
   isBuffering?: boolean;
   emittedAtMs?: number;
+  emittedAtElapsedMs?: number;
+  playbackRate?: number;
+  audioMode?: string;
   positionMs: number;
   durationMs: number;
   durationSec?: number;
@@ -183,6 +190,16 @@ export interface NativeIslandCapability {
   hasNativeIsland: boolean;
   hasDisplayCutout?: boolean;
   canDrawOverlay: boolean;
+}
+
+export interface DynamicIslandStatus {
+  hasNativeSystemIsland: boolean;
+  detectedSystemName: string;
+  canDrawOverlays: boolean;
+  userEnabled: boolean;
+  userExplicitlySet: boolean;
+  promptShown: boolean;
+  shouldPromptOverlay: boolean;
 }
 
 interface MusicPlaybackPluginInterface {
@@ -241,6 +258,7 @@ interface MusicPlaybackPluginInterface {
     durationMs?: number;
     durationSec?: number;
     playbackSpeed?: number;
+    audioMode?: string;
     volume?: number;
     playSessionId?: number;
     sessionId?: number;
@@ -264,7 +282,7 @@ interface MusicPlaybackPluginInterface {
   seekTo(options: { positionMs: number }): Promise<void>;
   stop(): Promise<void>;
   setVolume(options: { volume: number }): Promise<void>;
-  setPlaybackSpeed(options: { speed: number }): Promise<void>;
+  setPlaybackSpeed(options: { speed: number; audioMode?: string }): Promise<void>;
   setLyricLine(options: { lyric: string; nextLyric?: string; lyricWord?: string }): Promise<void>;
   setIslandOffsetY(options: { offsetDp: number }): Promise<void>;
   setIslandBounds(options: {
@@ -283,6 +301,20 @@ interface MusicPlaybackPluginInterface {
   canDrawOverlays(): Promise<{ granted: boolean }>;
   requestOverlayPermission(): Promise<{ granted?: boolean } | void>;
   setCapsuleMode(options: { mode: string }): Promise<void>;
+  getDynamicIslandStatus(): Promise<DynamicIslandStatus>;
+  setDynamicIslandEnabled(options: { enabled: boolean }): Promise<{
+    enabled: boolean;
+    userExplicitlySet: boolean;
+    canDrawOverlays: boolean;
+    needsPermission: boolean;
+  }>;
+  markDynamicIslandPromptShown(): Promise<{ ok: boolean }>;
+  openOverlayPermissionSettings(): Promise<{ opened: boolean; canDrawOverlays: boolean }>;
+  httpGetText(options: { url: string; headers?: Record<string, string> }): Promise<{
+    status: number;
+    text?: string;
+    body?: string;
+  }>;
   moveToBackground(): Promise<void>;
   isMeteredNetwork(): Promise<{ metered: boolean }>;
   addListener(
@@ -511,6 +543,7 @@ let sessionDurationSec = 0;
 let sessionPositionSec = 0;
 let sessionVolume = 1.0;
 let sessionPlaybackSpeed = 1;
+let sessionAudioMode = 'original';
 let fallbackAudioEl: HTMLAudioElement | null = null;
 let fallbackHlsInstance: Hls | null = null;
 let htmlAudioUnlocked = false;
@@ -520,13 +553,15 @@ let anchorPerfMs = 0;
 let lastAuthoritativeNativePlaying = false;
 let lastAuthoritativeNativeBuffering = false;
 let lastAuthoritativeNativeSpeed = 1;
+let lastAuthoritativeAudioMode = 'original';
 let externalAuthoritativePositionProviderMs: (() => number) | null = null;
 
 export function stampLocalMonotonicClock(
   posMs: number,
   playing: boolean,
   speed?: number,
-  buffering = false
+  buffering = false,
+  audioMode?: string
 ): void {
   const perfNow = typeof performance !== 'undefined' ? performance.now() : Date.now();
   anchorPositionMs = Math.max(0, Math.round(posMs || 0));
@@ -536,6 +571,9 @@ export function stampLocalMonotonicClock(
   if (typeof speed === 'number' && Number.isFinite(speed) && speed > 0) {
     lastAuthoritativeNativeSpeed = speed;
   }
+  if (typeof audioMode === 'string' && audioMode.trim()) {
+    lastAuthoritativeAudioMode = audioMode.trim();
+  }
 }
 
 export function getLocalMonotonicClockState(): {
@@ -543,6 +581,7 @@ export function getLocalMonotonicClockState(): {
   isPlaying: boolean;
   isBuffering: boolean;
   speed: number;
+  audioMode: string;
 } {
   const positionMs = getAuthoritativePositionMs();
   return {
@@ -550,6 +589,7 @@ export function getLocalMonotonicClockState(): {
     isPlaying: lastAuthoritativeNativePlaying,
     isBuffering: lastAuthoritativeNativeBuffering,
     speed: lastAuthoritativeNativeSpeed || sessionPlaybackSpeed || 1,
+    audioMode: lastAuthoritativeAudioMode || sessionAudioMode || 'original',
   };
 }
 
@@ -1076,6 +1116,16 @@ function ensureNativeListenerAttached(): void {
         : 0;
     const durSec = normalizeBridgeDurationSec(event.durationSec, event.durationMs, sessionDurationSec);
     const durMs = Math.round(durSec * 1000);
+    const eventRate =
+      typeof event.playbackRate === 'number' && Number.isFinite(event.playbackRate) && event.playbackRate > 0.25
+        ? event.playbackRate
+        : sessionPlaybackSpeed;
+    const eventAudioMode =
+      typeof event.audioMode === 'string' && event.audioMode.trim()
+        ? event.audioMode.trim()
+        : sessionAudioMode;
+    sessionPlaybackSpeed = eventRate;
+    sessionAudioMode = eventAudioMode;
     const resolvedPrepared = event.isPrepared;
 
     let posMs = rawPosMs;
@@ -1219,7 +1269,7 @@ function ensureNativeListenerAttached(): void {
         nativeConfirmedPlaying = true;
         lockedEngine = 'native';
       }
-      stampLocalMonotonicClock(posMs, true, sessionPlaybackSpeed, false);
+      stampLocalMonotonicClock(posMs, true, sessionPlaybackSpeed, false, sessionAudioMode);
       publishPlaybackProgress(posMs / 1000, durSec, evtTrackId || activeTrackId);
 
       const nowMs = Date.now();
@@ -1240,6 +1290,8 @@ function ensureNativeListenerAttached(): void {
           positionMs: posMs,
           durationMs: durMs,
           durationSec: durSec,
+          playbackRate: sessionPlaybackSpeed,
+          audioMode: sessionAudioMode,
         });
       }
       return;
@@ -1486,9 +1538,19 @@ function ensureNativeListenerAttached(): void {
     const durMs = Math.round(durSec * 1000);
     const playing = typeof event.isPlaying === 'boolean' ? event.isPlaying : lastAuthoritativeNativePlaying;
     const buffering = Boolean(event.isBuffering);
+    const eventRate =
+      typeof event.playbackRate === 'number' && Number.isFinite(event.playbackRate) && event.playbackRate > 0.25
+        ? event.playbackRate
+        : sessionPlaybackSpeed;
+    const eventAudioMode =
+      typeof event.audioMode === 'string' && event.audioMode.trim()
+        ? event.audioMode.trim()
+        : sessionAudioMode;
+    sessionPlaybackSpeed = eventRate;
+    sessionAudioMode = eventAudioMode;
     sessionPositionSec = posMs / 1000;
     nativeBaselinePosMs = posMs;
-    stampLocalMonotonicClock(posMs, playing, sessionPlaybackSpeed, buffering);
+    stampLocalMonotonicClock(posMs, playing, sessionPlaybackSpeed, buffering, sessionAudioMode);
     publishPlaybackProgress(posMs / 1000, durSec, evtTrackId || activeTrackId);
     emitPlaybackStateEvent({
       ...event,
@@ -1499,6 +1561,8 @@ function ensureNativeListenerAttached(): void {
       positionMs: posMs,
       durationMs: durMs,
       durationSec: durSec,
+      playbackRate: sessionPlaybackSpeed,
+      audioMode: sessionAudioMode,
     });
   };
 
@@ -2225,6 +2289,7 @@ async function startNativeCandidateAt(seq: number, idx: number): Promise<void> {
       durationMs: sanitizeBridgeInt(sessionDurationSec * 1000, 0),
       durationSec: sessionDurationSec,
       playbackSpeed: sanitizeBridgeSpeed(sessionPlaybackSpeed),
+      audioMode: sessionAudioMode || 'original',
       volume: sanitizeBridgeVolume(sessionVolume),
       playSessionId: sanitizeBridgeInt(expectedSessionId, 0),
       sessionId: sanitizeBridgeInt(expectedSessionId, 0),
@@ -2526,6 +2591,7 @@ export async function playNativeStream(options: {
   positionSec?: number;
   durationSec?: number;
   playbackSpeed?: number;
+  audioMode?: string;
   volume?: number;
   playSessionId?: number;
   nextTrack?: Track | null;
@@ -2567,6 +2633,10 @@ export async function playNativeStream(options: {
   sessionPositionSec = sanitizeBridgeInt((options.positionSec || 0) * 1000, 0) / 1000;
   nativeBaselinePosMs = sanitizeBridgeInt(sessionPositionSec * 1000, 0);
   sessionPlaybackSpeed = sanitizeBridgeSpeed(options.playbackSpeed);
+  sessionAudioMode =
+    typeof options.audioMode === 'string' && options.audioMode.trim()
+      ? options.audioMode.trim()
+      : 'original';
   sessionVolume = sanitizeBridgeVolume(options.volume);
   sessionDefaultHeaders = sanitizeBridgeHeaders(options.headers);
   sessionHeadersByUrl = options.headersByUrl || {};
@@ -2722,13 +2792,17 @@ export function setNativeVolume(volume: number): void {
   void MusicPlayback.setVolume({ volume: sessionVolume }).catch(() => {});
 }
 
-export function setNativePlaybackSpeed(speed: number): void {
+export function setNativePlaybackSpeed(speed: number, audioMode?: string): void {
   sessionPlaybackSpeed = sanitizeBridgeSpeed(speed);
+  if (typeof audioMode === 'string' && audioMode.trim()) {
+    sessionAudioMode = audioMode.trim();
+  }
   stampLocalMonotonicClock(
     getAuthoritativePositionMs(),
     lastAuthoritativeNativePlaying,
     sessionPlaybackSpeed,
-    lastAuthoritativeNativeBuffering
+    lastAuthoritativeNativeBuffering,
+    sessionAudioMode
   );
   if (activeEngine === 'html5' && fallbackAudioEl) {
     try {
@@ -2739,7 +2813,10 @@ export function setNativePlaybackSpeed(speed: number): void {
     if (!isNativeAndroidPlatform()) return;
   }
   if (!isNativeAndroidPlatform()) return;
-  void MusicPlayback.setPlaybackSpeed({ speed: sessionPlaybackSpeed }).catch(() => {});
+  void MusicPlayback.setPlaybackSpeed({
+    speed: sessionPlaybackSpeed,
+    audioMode: sessionAudioMode,
+  }).catch(() => {});
 }
 
 export function syncNativeLyricLine(lyric: string, nextLyric = '', lyricWord = ''): void {
@@ -2847,6 +2924,162 @@ export async function requestOverlayPermission(): Promise<void> {
 export function syncNativeCapsuleMode(mode: string): void {
   if (!isNativeAndroidPlatform()) return;
   void MusicPlayback.setCapsuleMode({ mode: sanitizeBridgeText(mode, 'auto') }).catch(() => {});
+}
+
+const LOCAL_DI_PROMPT_SHOWN_KEY = 'soundway_di_prompt_shown_v1';
+const LOCAL_DI_USER_ENABLED_KEY = 'soundway_di_user_enabled_v1';
+const LOCAL_DI_USER_EXPLICIT_KEY = 'soundway_di_user_explicit_v1';
+
+export function evaluateShouldPromptDynamicIsland(status: {
+  hasNativeSystemIsland: boolean;
+  canDrawOverlays: boolean;
+  promptShown: boolean;
+  userExplicitlySet: boolean;
+}): boolean {
+  return (
+    !status.hasNativeSystemIsland &&
+    !status.canDrawOverlays &&
+    !status.promptShown &&
+    !status.userExplicitlySet
+  );
+}
+
+export async function getDynamicIslandStatus(): Promise<DynamicIslandStatus> {
+  if (isNativeAndroidPlatform()) {
+    try {
+      const res = await MusicPlayback.getDynamicIslandStatus();
+      return {
+        hasNativeSystemIsland: Boolean(res?.hasNativeSystemIsland),
+        detectedSystemName: sanitizeBridgeText(res?.detectedSystemName, '', 80),
+        canDrawOverlays: Boolean(res?.canDrawOverlays),
+        userEnabled: Boolean(res?.userEnabled),
+        userExplicitlySet: Boolean(res?.userExplicitlySet),
+        promptShown: Boolean(res?.promptShown),
+        shouldPromptOverlay: evaluateShouldPromptDynamicIsland({
+          hasNativeSystemIsland: Boolean(res?.hasNativeSystemIsland),
+          canDrawOverlays: Boolean(res?.canDrawOverlays),
+          promptShown: Boolean(res?.promptShown),
+          userExplicitlySet: Boolean(res?.userExplicitlySet),
+        }),
+      };
+    } catch {
+      // fall through to local mirror
+    }
+  }
+  let userEnabled = false;
+  let userExplicitlySet = false;
+  let promptShown = false;
+  try {
+    userEnabled = localStorage.getItem(LOCAL_DI_USER_ENABLED_KEY) === 'true';
+    userExplicitlySet = localStorage.getItem(LOCAL_DI_USER_EXPLICIT_KEY) === 'true';
+    promptShown = localStorage.getItem(LOCAL_DI_PROMPT_SHOWN_KEY) === 'true';
+  } catch {
+    // ignore storage errors
+  }
+  return {
+    hasNativeSystemIsland: false,
+    detectedSystemName: '',
+    canDrawOverlays: false,
+    userEnabled,
+    userExplicitlySet,
+    promptShown,
+    shouldPromptOverlay: false,
+  };
+}
+
+export async function setDynamicIslandEnabled(enabled: boolean): Promise<{
+  enabled: boolean;
+  userExplicitlySet: boolean;
+  canDrawOverlays: boolean;
+  needsPermission: boolean;
+}> {
+  try {
+    localStorage.setItem(LOCAL_DI_USER_ENABLED_KEY, enabled ? 'true' : 'false');
+    localStorage.setItem(LOCAL_DI_USER_EXPLICIT_KEY, 'true');
+  } catch {
+    // ignore storage errors
+  }
+  if (isNativeAndroidPlatform()) {
+    try {
+      const res = await MusicPlayback.setDynamicIslandEnabled({ enabled });
+      return {
+        enabled: Boolean(res?.enabled ?? enabled),
+        userExplicitlySet: true,
+        canDrawOverlays: Boolean(res?.canDrawOverlays),
+        needsPermission: Boolean(res?.needsPermission),
+      };
+    } catch {
+      // fallback
+    }
+  }
+  return {
+    enabled,
+    userExplicitlySet: true,
+    canDrawOverlays: false,
+    needsPermission: false,
+  };
+}
+
+export async function markDynamicIslandPromptShown(): Promise<void> {
+  try {
+    localStorage.setItem(LOCAL_DI_PROMPT_SHOWN_KEY, 'true');
+  } catch {
+    // ignore
+  }
+  if (!isNativeAndroidPlatform()) return;
+  try {
+    await MusicPlayback.markDynamicIslandPromptShown();
+  } catch {
+    // ignore
+  }
+}
+
+export async function openOverlayPermissionSettings(): Promise<{
+  opened: boolean;
+  canDrawOverlays: boolean;
+}> {
+  try {
+    localStorage.setItem(LOCAL_DI_PROMPT_SHOWN_KEY, 'true');
+  } catch {
+    // ignore
+  }
+  if (!isNativeAndroidPlatform()) {
+    return { opened: false, canDrawOverlays: false };
+  }
+  try {
+    const res = await MusicPlayback.openOverlayPermissionSettings();
+    return {
+      opened: Boolean(res?.opened ?? true),
+      canDrawOverlays: Boolean(res?.canDrawOverlays),
+    };
+  } catch {
+    try {
+      await MusicPlayback.requestOverlayPermission();
+      return { opened: true, canDrawOverlays: false };
+    } catch {
+      return { opened: false, canDrawOverlays: false };
+    }
+  }
+}
+
+export async function fetchTextViaNativePlugin(
+  url: string,
+  headers?: Record<string, string>
+): Promise<{ status: number; text: string } | null> {
+  if (!isNativeAndroidPlatform()) return null;
+  if (!url || !/^https?:\/\//i.test(url)) return null;
+  if (typeof document !== 'undefined' && document.hidden) return null;
+  try {
+    const res = await MusicPlayback.httpGetText({
+      url,
+      ...(headers ? { headers } : {}),
+    });
+    const text = typeof res?.text === 'string' ? res.text : typeof res?.body === 'string' ? res.body : '';
+    const status = typeof res?.status === 'number' ? res.status : text ? 200 : 0;
+    return { status, text };
+  } catch {
+    return null;
+  }
 }
 
 export function moveNativeAppToBackground(): void {
@@ -3034,6 +3267,7 @@ export function syncNativePlaybackState(
     positionMs: posMs,
     durationMs: durMs,
     playbackSpeed: speed,
+    audioMode: sessionAudioMode || 'original',
     ...(options.lyricLine !== undefined ? { lyricLine: cleanLyric } : {}),
     ...(options.nextLyricLine !== undefined ? { nextLyricLine: cleanNextLyric } : {}),
     ...(options.lyricWord !== undefined ? { lyricWord: cleanLyricWord } : {}),

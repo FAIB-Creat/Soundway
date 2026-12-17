@@ -32,6 +32,7 @@ export interface ResolvedAudioStream {
 
 export interface ResolveAudioOptions {
   trackId?: string;
+  jiosaavnId?: string;
   expectedTitle?: string;
   expectedArtist?: string;
   expectedDurationSec?: number | null;
@@ -463,18 +464,34 @@ export function doesResolvedStreamMatchIdentity(
       if (!allMatched) return false;
     }
   }
-  const expArtist = normalizeMatchPlain(
-    extractPrimaryArtist(expected.expectedArtist) || expected.expectedArtist || ''
-  );
-  const resArtist = normalizeMatchPlain(
-    extractPrimaryArtist(stream.resolvedArtist) || stream.resolvedArtist || ''
-  );
-  if (expArtist && resArtist && expArtist !== resArtist) {
-    if (!resArtist.includes(expArtist) && !expArtist.includes(resArtist)) {
-      const expTokens = expArtist.split(' ').filter((t) => t.length >= 2);
-      const resWords = new Set(resArtist.split(' ').filter(Boolean));
-      const someMatched = expTokens.some((tok) => resWords.has(tok));
-      if (!someMatched) return false;
+  const expGroups = extractArtistGroupsNormalized(expected.expectedArtist);
+  const resGroups = extractArtistGroupsNormalized(stream.resolvedArtist);
+  if (expGroups.length > 0 && resGroups.length > 0) {
+    const anyGroupOverlap = expGroups.some((eg) => {
+      const egJoined = eg.join('');
+      return resGroups.some((rg) => {
+        const rgJoined = rg.join('');
+        if (egJoined && rgJoined && (egJoined === rgJoined || egJoined.includes(rgJoined) || rgJoined.includes(egJoined))) {
+          return true;
+        }
+        return eg.some((tok) => tok.length >= 2 && rg.includes(tok));
+      });
+    });
+    if (!anyGroupOverlap) return false;
+  } else {
+    const expArtist = normalizeMatchPlain(
+      extractPrimaryArtist(expected.expectedArtist) || expected.expectedArtist || ''
+    );
+    const resArtist = normalizeMatchPlain(
+      extractPrimaryArtist(stream.resolvedArtist) || stream.resolvedArtist || ''
+    );
+    if (expArtist && resArtist && expArtist !== resArtist) {
+      if (!resArtist.includes(expArtist) && !expArtist.includes(resArtist)) {
+        const expTokens = expArtist.split(' ').filter((t) => t.length >= 2);
+        const resWords = new Set(resArtist.split(' ').filter(Boolean));
+        const someMatched = expTokens.some((tok) => resWords.has(tok));
+        if (!someMatched) return false;
+      }
     }
   }
   return true;
@@ -2923,7 +2940,11 @@ async function resolveFromJioSaavn(
     const searchQuery = buildPrimarySearchQuery(opts?.expectedTitle, opts?.expectedArtist, query);
     if (!searchQuery || opts?.signal?.aborted) return null;
 
+    const cleanJioId = (opts?.jiosaavnId || '').trim();
     const endpoints = [
+      ...(cleanJioId
+        ? [`https://saavn.sumit.co/api/songs/${encodeURIComponent(cleanJioId)}`]
+        : []),
       `https://saavn.sumit.co/api/search/songs?query=${encodeURIComponent(searchQuery)}&limit=5`,
       `https://jiosaavn-api-privatecvc2.vercel.app/search/songs?query=${encodeURIComponent(searchQuery)}`,
     ];
@@ -2937,7 +2958,7 @@ async function resolveFromJioSaavn(
       downloadUrl?: Array<{ quality?: string; url?: string; link?: string }>;
     };
     type SaavnResponse = {
-      data?: { results?: SaavnSongItem[] };
+      data?: SaavnSongItem[] | { results?: SaavnSongItem[] };
       results?: SaavnSongItem[];
     };
 
@@ -2955,7 +2976,9 @@ async function resolveFromJioSaavn(
 
     for (const r of responses) {
       if (r.status !== 'fulfilled' || !r.value) continue;
-      const list = Array.isArray(r.value.data?.results)
+      const list = Array.isArray(r.value.data)
+        ? r.value.data
+        : Array.isArray(r.value.data?.results)
         ? r.value.data.results
         : Array.isArray(r.value.results)
         ? r.value.results
@@ -3461,6 +3484,7 @@ export async function resolveAudioStreamMultiSource(
 
 export interface ResolveTrackInput {
   id?: string;
+  jiosaavnId?: string;
   title?: string;
   artist?: string;
   youtubeVideoId?: string;
@@ -3498,6 +3522,7 @@ export async function resolveAudioStream(
       const dur = titleOrTrack.officialDuration || titleOrTrack.duration || null;
       return await resolveAudioStreamMultiSource(query, titleOrTrack.youtubeVideoId, {
         trackId: titleOrTrack.id,
+        ...(titleOrTrack.jiosaavnId ? { jiosaavnId: titleOrTrack.jiosaavnId } : {}),
         expectedTitle: title,
         expectedArtist: artist,
         expectedDurationSec: dur,

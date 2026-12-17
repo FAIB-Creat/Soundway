@@ -271,14 +271,15 @@ export function MiniPlayer({
     ? computedProgress
     : fallbackProgress;
 
+  const lyricsRefDuration = track.officialDuration || track.duration || undefined;
   const [lyricsData, setLyricsData] = useState<LyricsResult | null>(() =>
-    getCachedLyrics(track.title, track.artist)
+    getCachedLyrics(track.title, track.artist, track.id, lyricsRefDuration)
   );
   const [activeLyricLine, setActiveLyricLine] = useState<string>('');
   const [showArtistSlice, setShowArtistSlice] = useState<boolean>(false);
 
   useEffect(() => {
-    const cached = getCachedLyrics(track.title, track.artist);
+    const cached = getCachedLyrics(track.title, track.artist, track.id, lyricsRefDuration);
     setLyricsData(cached);
     setActiveLyricLine('');
     setShowArtistSlice(false);
@@ -287,7 +288,9 @@ export function MiniPlayer({
     if (typeof document !== 'undefined' && document.hidden && !isPlaying) return;
 
     const controller = new AbortController();
-    fetchTrackLyrics(track.title, track.artist, controller.signal, track.duration)
+    fetchTrackLyrics(track.title, track.artist, controller.signal, lyricsRefDuration, undefined, {
+      trackId: track.id,
+    })
       .then((res) => {
         if (!controller.signal.aborted) {
           setLyricsData(res);
@@ -296,7 +299,7 @@ export function MiniPlayer({
       .catch(() => {});
 
     return () => controller.abort();
-  }, [track.id, track.title, track.artist, track.duration, isPlaying]);
+  }, [track.id, track.title, track.artist, lyricsRefDuration, isPlaying]);
 
   useEffect(() => {
     const lines = lyricsData?.syncedLines;

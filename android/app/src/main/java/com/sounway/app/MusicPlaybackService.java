@@ -158,6 +158,7 @@ public class MusicPlaybackService extends Service {
     public static final String EXTRA_POSITION_MS = "positionMs";
     public static final String EXTRA_DURATION_MS = "durationMs";
     public static final String EXTRA_SPEED = "playbackSpeed";
+    public static final String EXTRA_AUDIO_MODE = "audioMode";
     public static final String EXTRA_VOLUME = "volume";
     public static final String EXTRA_LYRIC_LINE = "lyricLine";
     public static final String EXTRA_NEXT_LYRIC_LINE = "nextLyricLine";
@@ -203,6 +204,178 @@ public class MusicPlaybackService extends Service {
     private static final String KEY_ISLAND_WIDTH_DP = "island_width_dp";
     private static final String KEY_ISLAND_HEIGHT_DP = "island_height_dp";
 
+    public static final String PREFS_SOUNDWAY_UI = "soundway_prefs";
+    public static final String KEY_DI_PROMPT_SHOWN = "dynamic_island_prompt_shown";
+    public static final String KEY_DI_USER_ENABLED = "dynamic_island_user_enabled";
+    public static final String KEY_DI_USER_EXPLICITLY_SET = "dynamic_island_user_explicitly_set";
+
+    public static final class NativeIslandInfo {
+        public final boolean hasNativeIsland;
+        public final String systemName;
+
+        public NativeIslandInfo(boolean hasNativeIsland, String systemName) {
+            this.hasNativeIsland = hasNativeIsland;
+            this.systemName = systemName != null ? systemName : "";
+        }
+    }
+
+    private static volatile NativeIslandInfo cachedNativeIslandInfo;
+
+    public static NativeIslandInfo detectNativeSystemIsland(@Nullable Context context) {
+        NativeIslandInfo cached = cachedNativeIslandInfo;
+        if (cached != null) {
+            return cached;
+        }
+        NativeIslandInfo detected = computeNativeSystemIsland(context);
+        cachedNativeIslandInfo = detected;
+        return detected;
+    }
+
+    private static NativeIslandInfo computeNativeSystemIsland(@Nullable Context context) {
+        try {
+            if (Build.VERSION.SDK_INT >= 36) {
+                return new NativeIslandInfo(true, "Live Updates Android");
+            }
+            String manufacturer = Build.MANUFACTURER != null ? Build.MANUFACTURER.toLowerCase(Locale.ROOT) : "";
+            String brand = Build.BRAND != null ? Build.BRAND.toLowerCase(Locale.ROOT) : "";
+
+            if (manufacturer.contains("xiaomi") || brand.contains("xiaomi") || brand.contains("redmi") || brand.contains("poco")) {
+                String osName = readSystemProperty("ro.mi.os.version.name");
+                int osCode = parseLeadingInt(readSystemProperty("ro.mi.os.version.code"));
+                int islandSetting = readSystemIntSetting(context, "miui_island_enable", 0);
+                int hyperIslandSetting = readSystemIntSetting(context, "hyper_island_enable", 0);
+                if (osCode >= 1
+                        || osName.toUpperCase(Locale.ROOT).startsWith("OS")
+                        || islandSetting == 1
+                        || hyperIslandSetting == 1) {
+                    return new NativeIslandInfo(true, "HyperOS Island");
+                }
+            }
+
+            if (manufacturer.contains("oppo")
+                    || manufacturer.contains("oneplus")
+                    || manufacturer.contains("realme")
+                    || brand.contains("oppo")
+                    || brand.contains("oneplus")
+                    || brand.contains("realme")) {
+                int oplusVer = parseLeadingInt(readSystemProperty("ro.build.version.oplusrom"));
+                int oppoVer = parseLeadingInt(readSystemProperty("ro.build.version.opporom"));
+                int fluidCloud = readSystemIntSetting(context, "oplus_fluid_cloud", 0);
+                int miniCapsule = readSystemIntSetting(context, "mini_capsule_switch", 0);
+                int fluidSwitch = readSystemIntSetting(context, "fluid_cloud_switch", 0);
+                if (oplusVer >= 14 || oppoVer >= 14 || fluidCloud == 1 || miniCapsule == 1 || fluidSwitch == 1) {
+                    return new NativeIslandInfo(true, "Fluid Cloud / Mini Capsule");
+                }
+            }
+
+            if (manufacturer.contains("vivo") || brand.contains("vivo") || brand.contains("iqoo")) {
+                String osVer = readSystemProperty("ro.vivo.os.version");
+                String prodVer = readSystemProperty("ro.vivo.product.version");
+                int osNum = parseLeadingInt(osVer);
+                int prodNum = parseLeadingInt(prodVer);
+                int originSetting = readSystemIntSetting(context, "origin_island_enable", 0);
+                String combined = (osVer + " " + prodVer).toLowerCase(Locale.ROOT);
+                boolean isOriginOs4Plus = combined.contains("origin") && (osNum >= 4 || prodNum >= 4);
+                boolean isFuntouch15Plus = Build.VERSION.SDK_INT >= 35 && (osNum >= 15 || prodNum >= 15);
+                if (originSetting == 1 || isOriginOs4Plus || isFuntouch15Plus) {
+                    return new NativeIslandInfo(true, "Origin / Atomic Island");
+                }
+            }
+
+            if (manufacturer.contains("honor") || brand.contains("honor")) {
+                int magicVer = parseLeadingInt(readSystemProperty("ro.build.version.magic"));
+                if (magicVer >= 8) {
+                    return new NativeIslandInfo(true, "Magic Capsule");
+                }
+            }
+
+            if (manufacturer.contains("huawei") || brand.contains("huawei")) {
+                int harmonyVer = parseLeadingInt(readSystemProperty("hw_sc.build.platform.version"));
+                if (harmonyVer >= 4) {
+                    return new NativeIslandInfo(true, "Live View");
+                }
+            }
+
+            if (manufacturer.contains("samsung")) {
+                int oneUiVer = parseLeadingInt(readSystemProperty("ro.build.version.oneui"));
+                if (oneUiVer >= 70000 || Build.VERSION.SDK_INT >= 35) {
+                    return new NativeIslandInfo(true, "One UI Now Bar");
+                }
+            }
+
+            if (manufacturer.contains("infinix")
+                    || manufacturer.contains("tecno")
+                    || manufacturer.contains("itel")
+                    || manufacturer.contains("transsion")
+                    || brand.contains("infinix")
+                    || brand.contains("tecno")
+                    || brand.contains("itel")) {
+                if (readSystemIntSetting(context, "dynamic_bar", 0) == 1
+                        || readSystemIntSetting(context, "dynamic_port", 0) == 1
+                        || readSystemIntSetting(context, "tran_dynamic_bar", 0) == 1
+                        || readSystemIntSetting(context, "dynamic_bar_switch", 0) == 1
+                        || readSystemIntSetting(context, "dynamic_port_switch", 0) == 1) {
+                    return new NativeIslandInfo(true, "Dynamic Bar");
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return new NativeIslandInfo(false, "");
+    }
+
+    private static String readSystemProperty(String key) {
+        try {
+            Class<?> spClass = Class.forName("android.os.SystemProperties");
+            Object result = spClass.getMethod("get", String.class, String.class).invoke(null, key, "");
+            return result != null ? String.valueOf(result).trim() : "";
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private static int readSystemIntSetting(@Nullable Context context, String key, int fallback) {
+        if (context == null) return fallback;
+        try {
+            return Settings.Global.getInt(context.getContentResolver(), key);
+        } catch (Exception ignored) {
+        }
+        try {
+            return Settings.System.getInt(context.getContentResolver(), key);
+        } catch (Exception ignored) {
+        }
+        try {
+            return Settings.Secure.getInt(context.getContentResolver(), key);
+        } catch (Exception ignored) {
+        }
+        return fallback;
+    }
+
+    private static int parseLeadingInt(@Nullable String raw) {
+        if (raw == null || raw.isEmpty()) return 0;
+        try {
+            StringBuilder digits = new StringBuilder();
+            boolean started = false;
+            for (int i = 0; i < raw.length(); i++) {
+                char ch = raw.charAt(i);
+                if (ch >= '0' && ch <= '9') {
+                    digits.append(ch);
+                    started = true;
+                } else if (started) {
+                    break;
+                }
+            }
+            if (digits.length() == 0) return 0;
+            return Integer.parseInt(digits.toString());
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    public static boolean isServiceActivelyShuttingDown() {
+        MusicPlaybackService svc = activeInstance;
+        return svc != null && svc.isShuttingDown;
+    }
+
     public interface ActionListener {
         void onMediaAction(String action, long seekPositionMs);
     }
@@ -218,6 +391,8 @@ public class MusicPlaybackService extends Service {
             long positionMs,
             long durationMs,
             long emittedAtMs,
+            float playbackRate,
+            String audioMode,
             String streamUrl,
             @Nullable String errorMessage
         );
@@ -237,6 +412,8 @@ public class MusicPlaybackService extends Service {
             boolean isPrepared,
             boolean isBuffering,
             long emittedAtMs,
+            float playbackRate,
+            String audioMode,
             String streamUrl,
             String source,
             boolean userExplicitlyPaused,
@@ -265,6 +442,8 @@ public class MusicPlaybackService extends Service {
             boolean isPrepared,
             boolean isBuffering,
             long emittedAtMs,
+            float playbackRate,
+            String audioMode,
             String streamUrl
         );
     }
@@ -310,6 +489,8 @@ public class MusicPlaybackService extends Service {
         public final long positionMs;
         public final long durationMs;
         public final long emittedAtMs;
+        public final float playbackRate;
+        public final String audioMode;
         public final long sessionId;
         public final String trackId;
         public final String title;
@@ -335,6 +516,8 @@ public class MusicPlaybackService extends Service {
             long positionMs,
             long durationMs,
             long emittedAtMs,
+            float playbackRate,
+            String audioMode,
             long sessionId,
             String trackId,
             String title,
@@ -359,6 +542,8 @@ public class MusicPlaybackService extends Service {
             this.positionMs = positionMs;
             this.durationMs = durationMs;
             this.emittedAtMs = emittedAtMs;
+            this.playbackRate = playbackRate;
+            this.audioMode = audioMode;
             this.sessionId = sessionId;
             this.trackId = trackId;
             this.title = title;
@@ -465,7 +650,7 @@ public class MusicPlaybackService extends Service {
     public static Snapshot getSnapshot() {
         MusicPlaybackService svc = activeInstance;
         if (svc == null) {
-            return new Snapshot("IDLE", false, false, false, false, 0L, 0L, SystemClock.elapsedRealtime(), 0L, "", "", "", "", "", "", "", "", "", "js_bridge", false, "", "[]", "[]");
+            return new Snapshot("IDLE", false, false, false, false, 0L, 0L, SystemClock.elapsedRealtime(), 1.0f, "original", 0L, "", "", "", "", "", "", "", "", "", "js_bridge", false, "", "[]", "[]");
         }
         return svc.buildSnapshot();
     }
@@ -785,6 +970,7 @@ public class MusicPlaybackService extends Service {
     private long lastPositionSyncedAtElapsed = 0L;
     private long currentDurationMs = 0L;
     private float currentSpeed = 1.0f;
+    private volatile String currentAudioMode = "original";
     private float currentVolume = 1.0f;
 
     private String nextTrackId = "";
@@ -1429,7 +1615,12 @@ public class MusicPlaybackService extends Service {
                 }
             } else if (ACTION_SET_SPEED.equals(action)) {
                 float speed = intent.getFloatExtra(EXTRA_SPEED, currentSpeed);
+                String modeExtra = intent.getStringExtra(EXTRA_AUDIO_MODE);
+                if (modeExtra != null && !modeExtra.trim().isEmpty()) {
+                    currentAudioMode = sanitizeServiceText(modeExtra, "original", 48);
+                }
                 applySpeed(speed);
+                emitStateToBridge(isPlaying ? "PLAYING" : (isLoading ? "LOADING" : "PAUSED"), null);
                 if (!hasActivePlaybackSession()) {
                     stopSelf();
                 }
@@ -1779,6 +1970,7 @@ public class MusicPlaybackService extends Service {
         long positionMs = Math.max(0L, intent.getLongExtra(EXTRA_POSITION_MS, 0L));
         long durationMs = Math.max(0L, intent.getLongExtra(EXTRA_DURATION_MS, 0L));
         float speed = intent.getFloatExtra(EXTRA_SPEED, 1.0f);
+        String audioModeExtra = intent.getStringExtra(EXTRA_AUDIO_MODE);
         float vol = intent.getFloatExtra(EXTRA_VOLUME, currentVolume);
         String devLabel = intent.getStringExtra(EXTRA_DEVICE_LABEL);
 
@@ -1870,6 +2062,9 @@ public class MusicPlaybackService extends Service {
             }
             currentDurationMs = durationMs;
             currentSpeed = speed > 0f ? speed : 1.0f;
+            currentAudioMode = (audioModeExtra != null && !audioModeExtra.trim().isEmpty())
+                ? sanitizeServiceText(audioModeExtra, "original", 48)
+                : "original";
             currentVolume = vol > 0.01f ? Math.min(1f, vol) : 1.0f;
             isDucked = false;
             long initialPosMs = positionMs > 0L ? positionMs : pendingSeekMs;
@@ -2119,6 +2314,7 @@ public class MusicPlaybackService extends Service {
         long durationMs = Math.max(0L, intent.getLongExtra(EXTRA_DURATION_MS, 0L));
         float speed = intent.getFloatExtra(EXTRA_SPEED, 1.0f);
         if (speed <= 0f) speed = 1.0f;
+        String audioModeExtra = intent.getStringExtra(EXTRA_AUDIO_MODE);
         String lyricLine = intent.getStringExtra(EXTRA_LYRIC_LINE);
         String nextLyric = intent.getStringExtra(EXTRA_NEXT_LYRIC_LINE);
         String lyricWord = intent.getStringExtra(EXTRA_LYRIC_WORD);
@@ -2219,6 +2415,9 @@ public class MusicPlaybackService extends Service {
                 currentDurationMs = durationMs;
             }
             currentSpeed = speed;
+            if (audioModeExtra != null && !audioModeExtra.trim().isEmpty()) {
+                currentAudioMode = sanitizeServiceText(audioModeExtra, "original", 48);
+            }
         }
         if (isValidStreamUrl(nStream)) {
             nextTrackId = sanitizeServiceText(nTrackId, "", 200);
@@ -5172,6 +5371,8 @@ public class MusicPlaybackService extends Service {
             estimatedPositionMs(),
             resolveEffectiveDurationMs(),
             SystemClock.elapsedRealtime(),
+            currentSpeed > 0.25f ? currentSpeed : 1.0f,
+            currentAudioMode != null && !currentAudioMode.isEmpty() ? currentAudioMode : "original",
             activePlaySessionId,
             activeTrackId,
             currentTitle,
@@ -5200,6 +5401,8 @@ public class MusicPlaybackService extends Service {
             long posOut = (takeoverActive && !nativePlayerPrepared)
                 ? Math.max(0L, lastPositionMs)
                 : estimatedPositionMs();
+            float rateOut = currentSpeed > 0.25f ? currentSpeed : 1.0f;
+            String modeOut = currentAudioMode != null && !currentAudioMode.isEmpty() ? currentAudioMode : "original";
             listener.onPlaybackStateChanged(
                 sessionOut,
                 activeTrackId,
@@ -5210,6 +5413,8 @@ public class MusicPlaybackService extends Service {
                 posOut,
                 resolveEffectiveDurationMs(),
                 emittedAt,
+                rateOut,
+                modeOut,
                 currentStreamUrl,
                 errorMsg
             );
@@ -5222,6 +5427,8 @@ public class MusicPlaybackService extends Service {
         try {
             long emittedAt = SystemClock.elapsedRealtime();
             long sessionOut = activePlaySessionId > 0L ? activePlaySessionId : nativePlayGeneration.get();
+            float rateOut = currentSpeed > 0.25f ? currentSpeed : 1.0f;
+            String modeOut = currentAudioMode != null && !currentAudioMode.isEmpty() ? currentAudioMode : "original";
             listener.onTrackChanged(
                 sessionOut,
                 activeTrackId,
@@ -5235,6 +5442,8 @@ public class MusicPlaybackService extends Service {
                 nativePlayerPrepared,
                 isBuffering || isLoading || waitingForNetwork || isTransitioning,
                 emittedAt,
+                rateOut,
+                modeOut,
                 currentStreamUrl,
                 activeActionSource != null ? activeActionSource : "js_bridge",
                 userExplicitlyPaused,
@@ -5251,6 +5460,8 @@ public class MusicPlaybackService extends Service {
         try {
             long emittedAt = SystemClock.elapsedRealtime();
             long sessionOut = activePlaySessionId > 0L ? activePlaySessionId : nativePlayGeneration.get();
+            float rateOut = currentSpeed > 0.25f ? currentSpeed : 1.0f;
+            String modeOut = currentAudioMode != null && !currentAudioMode.isEmpty() ? currentAudioMode : "original";
             listener.onSeekCompleted(
                 sessionOut,
                 activeTrackId,
@@ -5260,6 +5471,8 @@ public class MusicPlaybackService extends Service {
                 nativePlayerPrepared,
                 isBuffering || isLoading || waitingForNetwork || isTransitioning,
                 emittedAt,
+                rateOut,
+                modeOut,
                 currentStreamUrl
             );
         } catch (Throwable ignored) {}
@@ -5678,12 +5891,18 @@ public class MusicPlaybackService extends Service {
                 );
                 String capsuleMode = prefs.getString(SoundwayBootReceiver.KEY_CAPSULE_MODE, "auto");
                 boolean hiddenByMode = "notification_only".equals(capsuleMode);
+                SharedPreferences uiPrefs = getSharedPreferences(PREFS_SOUNDWAY_UI, Context.MODE_PRIVATE);
+                boolean userExplicitlySet = uiPrefs.getBoolean(KEY_DI_USER_EXPLICITLY_SET, false);
+                boolean userEnabled = uiPrefs.getBoolean(KEY_DI_USER_ENABLED, false);
+                boolean hasNativeIsland = detectNativeSystemIsland(this).hasNativeIsland;
+                boolean disabledByIslandPref = userExplicitlySet ? !userEnabled : hasNativeIsland;
                 boolean overlayPermissionOk = canDrawOverlayPermission();
                 boolean shouldShowOverlay =
                     !appInForeground
                         && !isScreenOff
                         && isPlaying
                         && !hiddenByMode
+                        && !disabledByIslandPref
                         && overlayPermissionOk
                         && !"Soundway".equals(currentTitle);
 

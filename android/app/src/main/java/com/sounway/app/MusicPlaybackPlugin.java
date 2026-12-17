@@ -19,8 +19,18 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.zip.GZIPInputStream;
 
 @CapacitorPlugin(
     name = "MusicPlayback",
@@ -34,10 +44,16 @@ import java.util.Locale;
 public class MusicPlaybackPlugin extends Plugin {
 
     private static final int REQUEST_POST_NOTIFICATIONS_CODE = 46601;
+    private static final int HTTP_GET_TEXT_TIMEOUT_MS = 4500;
     private volatile boolean requestedNotificationPermission = false;
+    private final ExecutorService httpFetchExecutor = Executors.newCachedThreadPool(r -> {
+        Thread t = new Thread(r, "Soundway-LyricsHttp");
+        t.setDaemon(true);
+        return t;
+    });
 
     private final MusicPlaybackService.StateListener serviceStateListener =
-        (sessionId, trackId, stateName, isPlaying, isPrepared, isBuffering, positionMs, durationMs, emittedAtMs, streamUrl, errorMsg) -> {
+        (sessionId, trackId, stateName, isPlaying, isPrepared, isBuffering, positionMs, durationMs, emittedAtMs, playbackRate, audioMode, streamUrl, errorMsg) -> {
             try {
                 JSObject payload = new JSObject();
                 payload.put("sessionId", sessionId);
@@ -51,6 +67,9 @@ public class MusicPlaybackPlugin extends Plugin {
                 payload.put("durationMs", durationMs);
                 payload.put("durationSec", durationMs / 1000.0d);
                 payload.put("emittedAtMs", emittedAtMs);
+                payload.put("emittedAtElapsedMs", emittedAtMs);
+                payload.put("playbackRate", playbackRate > 0.25f ? playbackRate : 1.0f);
+                payload.put("audioMode", audioMode != null && !audioMode.isEmpty() ? audioMode : "original");
                 payload.put("streamUrl", streamUrl != null ? streamUrl : "");
                 if (errorMsg != null && !errorMsg.isEmpty()) {
                     payload.put("error", errorMsg);
@@ -62,7 +81,7 @@ public class MusicPlaybackPlugin extends Plugin {
         };
 
     private final MusicPlaybackService.TrackChangedListener trackChangedListener =
-        (sessionId, trackId, title, artist, album, artworkUrl, positionMs, durationMs, isPlaying, isPrepared, isBuffering, emittedAtMs, streamUrl, source, userExplicitlyPaused, trackJson, upNextQueueJson, playHistoryJson) -> {
+        (sessionId, trackId, title, artist, album, artworkUrl, positionMs, durationMs, isPlaying, isPrepared, isBuffering, emittedAtMs, playbackRate, audioMode, streamUrl, source, userExplicitlyPaused, trackJson, upNextQueueJson, playHistoryJson) -> {
             try {
                 JSObject payload = new JSObject();
                 payload.put("sessionId", sessionId);
@@ -79,6 +98,9 @@ public class MusicPlaybackPlugin extends Plugin {
                 payload.put("isPrepared", isPrepared);
                 payload.put("isBuffering", isBuffering);
                 payload.put("emittedAtMs", emittedAtMs);
+                payload.put("emittedAtElapsedMs", emittedAtMs);
+                payload.put("playbackRate", playbackRate > 0.25f ? playbackRate : 1.0f);
+                payload.put("audioMode", audioMode != null && !audioMode.isEmpty() ? audioMode : "original");
                 payload.put("streamUrl", streamUrl != null ? streamUrl : "");
                 payload.put("source", source != null ? source : "js_bridge");
                 payload.put("userExplicitlyPaused", userExplicitlyPaused);
@@ -115,7 +137,7 @@ public class MusicPlaybackPlugin extends Plugin {
         };
 
     private final MusicPlaybackService.SeekCompletedListener seekCompletedListener =
-        (sessionId, trackId, positionMs, durationMs, isPlaying, isPrepared, isBuffering, emittedAtMs, streamUrl) -> {
+        (sessionId, trackId, positionMs, durationMs, isPlaying, isPrepared, isBuffering, emittedAtMs, playbackRate, audioMode, streamUrl) -> {
             try {
                 JSObject payload = new JSObject();
                 payload.put("sessionId", sessionId);
@@ -128,6 +150,9 @@ public class MusicPlaybackPlugin extends Plugin {
                 payload.put("isPrepared", isPrepared);
                 payload.put("isBuffering", isBuffering);
                 payload.put("emittedAtMs", emittedAtMs);
+                payload.put("emittedAtElapsedMs", emittedAtMs);
+                payload.put("playbackRate", playbackRate > 0.25f ? playbackRate : 1.0f);
+                payload.put("audioMode", audioMode != null && !audioMode.isEmpty() ? audioMode : "original");
                 payload.put("streamUrl", streamUrl != null ? streamUrl : "");
                 notifyListeners("seekCompleted", payload);
             } catch (Throwable ignored) {}
@@ -223,6 +248,9 @@ public class MusicPlaybackPlugin extends Plugin {
             MusicPlaybackService.setScreenStateListener(null);
             MusicPlaybackService.removeActionListener(remoteActionListener);
         } catch (Throwable ignored) {}
+        try {
+            httpFetchExecutor.shutdownNow();
+        } catch (Throwable ignored) {}
         super.handleOnDestroy();
     }
 
@@ -266,6 +294,10 @@ public class MusicPlaybackPlugin extends Plugin {
             intent.putExtra(MusicPlaybackService.EXTRA_DURATION_MS, getLongArg(call, "durationMs", 0L));
             Float speedObj = call.getFloat("playbackSpeed", 1.0f);
             intent.putExtra(MusicPlaybackService.EXTRA_SPEED, speedObj != null ? speedObj : 1.0f);
+            String audioMode = call.getString("audioMode", "");
+            if (audioMode != null && !audioMode.trim().isEmpty()) {
+                intent.putExtra(MusicPlaybackService.EXTRA_AUDIO_MODE, sanitizeText(audioMode, "original", 48));
+            }
             intent.putExtra(MusicPlaybackService.EXTRA_LYRIC_LINE, sanitizeText(call.getString("lyricLine", ""), "", 200));
             intent.putExtra(MusicPlaybackService.EXTRA_NEXT_LYRIC_LINE, sanitizeText(call.getString("nextLyricLine", ""), "", 200));
             intent.putExtra(MusicPlaybackService.EXTRA_LYRIC_WORD, sanitizeText(call.getString("lyricWord", ""), "", 200));
@@ -537,6 +569,8 @@ public class MusicPlaybackPlugin extends Plugin {
             intent.putExtra(MusicPlaybackService.EXTRA_POSITION_MS, getLongArg(call, "positionMs", 0L));
             Float speedObj = call.getFloat("playbackSpeed", 1.0f);
             intent.putExtra(MusicPlaybackService.EXTRA_SPEED, speedObj != null ? speedObj : 1.0f);
+            String audioMode = call.getString("audioMode", "original");
+            intent.putExtra(MusicPlaybackService.EXTRA_AUDIO_MODE, sanitizeText(audioMode, "original", 48));
             Float volObj = call.getFloat("volume", 1.0f);
             intent.putExtra(MusicPlaybackService.EXTRA_VOLUME, volObj != null ? volObj : 1.0f);
             long playSessionId = getLongArg(call, "sessionId", getLongArg(call, "playSessionId", 0L));
@@ -685,9 +719,13 @@ public class MusicPlaybackPlugin extends Plugin {
             Context context = getContext();
             if (context != null) {
                 Float speed = call.getFloat("speed", 1.0f);
+                String audioMode = call.getString("audioMode", "");
                 Intent intent = new Intent(context, MusicPlaybackService.class);
                 intent.setAction(MusicPlaybackService.ACTION_SET_SPEED);
                 intent.putExtra(MusicPlaybackService.EXTRA_SPEED, speed != null ? speed : 1.0f);
+                if (audioMode != null && !audioMode.trim().isEmpty()) {
+                    intent.putExtra(MusicPlaybackService.EXTRA_AUDIO_MODE, sanitizeText(audioMode, "original", 48));
+                }
                 sendIfServiceActive(context, intent);
             }
             call.resolve();
@@ -860,6 +898,9 @@ public class MusicPlaybackPlugin extends Plugin {
         res.put("durationMs", snap.durationMs);
         res.put("durationSec", snap.durationMs / 1000.0d);
         res.put("emittedAtMs", snap.emittedAtMs);
+        res.put("emittedAtElapsedMs", snap.emittedAtMs);
+        res.put("playbackRate", snap.playbackRate > 0.25f ? snap.playbackRate : 1.0f);
+        res.put("audioMode", snap.audioMode != null && !snap.audioMode.isEmpty() ? snap.audioMode : "original");
         res.put("title", snap.title);
         res.put("artist", snap.artist);
         res.put("album", snap.album);
@@ -989,6 +1030,246 @@ public class MusicPlaybackPlugin extends Plugin {
             try {
                 call.reject(e.getMessage() != null ? e.getMessage() : "Plugin error");
             } catch (Throwable ignored) {}
+        }
+    }
+
+    @PluginMethod
+    public void getDynamicIslandStatus(PluginCall call) {
+        try {
+            Context ctx = getActivity() != null ? getActivity() : getContext();
+            MusicPlaybackService.NativeIslandInfo info = MusicPlaybackService.detectNativeSystemIsland(ctx);
+            boolean canDrawOverlays = DeviceIslandDetector.canDrawOverlay(ctx);
+            boolean userEnabled = false;
+            boolean userExplicitlySet = false;
+            boolean promptShown = false;
+            if (ctx != null) {
+                SharedPreferences uiPrefs = ctx.getSharedPreferences(
+                    MusicPlaybackService.PREFS_SOUNDWAY_UI,
+                    Context.MODE_PRIVATE
+                );
+                userEnabled = uiPrefs.getBoolean(MusicPlaybackService.KEY_DI_USER_ENABLED, false);
+                userExplicitlySet = uiPrefs.getBoolean(MusicPlaybackService.KEY_DI_USER_EXPLICITLY_SET, false);
+                promptShown = uiPrefs.getBoolean(MusicPlaybackService.KEY_DI_PROMPT_SHOWN, false);
+            }
+            boolean shouldPromptOverlay =
+                !info.hasNativeIsland
+                    && !canDrawOverlays
+                    && !promptShown
+                    && !userExplicitlySet;
+            JSObject ret = new JSObject();
+            ret.put("hasNativeSystemIsland", info.hasNativeIsland);
+            ret.put("detectedSystemName", info.systemName);
+            ret.put("canDrawOverlays", canDrawOverlays);
+            ret.put("userEnabled", userEnabled);
+            ret.put("userExplicitlySet", userExplicitlySet);
+            ret.put("promptShown", promptShown);
+            ret.put("shouldPromptOverlay", shouldPromptOverlay);
+            call.resolve(ret);
+        } catch (Exception e) {
+            try {
+                call.reject(e.getMessage() != null ? e.getMessage() : "Dynamic Island status error");
+            } catch (Exception ignored) {}
+        }
+    }
+
+    @PluginMethod
+    public void setDynamicIslandEnabled(PluginCall call) {
+        try {
+            Context ctx = getContext() != null ? getContext() : getActivity();
+            boolean enabled = Boolean.TRUE.equals(call.getBoolean("enabled", false));
+            boolean canDrawOverlays = DeviceIslandDetector.canDrawOverlay(ctx);
+            if (ctx != null) {
+                SharedPreferences uiPrefs = ctx.getSharedPreferences(
+                    MusicPlaybackService.PREFS_SOUNDWAY_UI,
+                    Context.MODE_PRIVATE
+                );
+                uiPrefs.edit()
+                    .putBoolean(MusicPlaybackService.KEY_DI_USER_ENABLED, enabled)
+                    .putBoolean(MusicPlaybackService.KEY_DI_USER_EXPLICITLY_SET, true)
+                    .apply();
+                SharedPreferences bootPrefs = ctx.getSharedPreferences(
+                    SoundwayBootReceiver.PREFS_NAME,
+                    Context.MODE_PRIVATE
+                );
+                bootPrefs.edit()
+                    .putBoolean(SoundwayBootReceiver.KEY_ISLAND_ENABLED, enabled)
+                    .putString(SoundwayBootReceiver.KEY_CAPSULE_MODE, enabled ? "auto" : "notification_only")
+                    .apply();
+                Intent intent = new Intent(ctx, MusicPlaybackService.class);
+                intent.setAction(MusicPlaybackService.ACTION_REFRESH_OVERLAY);
+                sendIfServiceActive(ctx, intent);
+            }
+            JSObject ret = new JSObject();
+            ret.put("enabled", enabled);
+            ret.put("userExplicitlySet", true);
+            ret.put("canDrawOverlays", canDrawOverlays);
+            ret.put("needsPermission", enabled && !canDrawOverlays);
+            call.resolve(ret);
+        } catch (Exception e) {
+            try {
+                call.reject(e.getMessage() != null ? e.getMessage() : "Dynamic Island toggle error");
+            } catch (Exception ignored) {}
+        }
+    }
+
+    @PluginMethod
+    public void markDynamicIslandPromptShown(PluginCall call) {
+        try {
+            Context ctx = getContext() != null ? getContext() : getActivity();
+            if (ctx != null) {
+                SharedPreferences uiPrefs = ctx.getSharedPreferences(
+                    MusicPlaybackService.PREFS_SOUNDWAY_UI,
+                    Context.MODE_PRIVATE
+                );
+                uiPrefs.edit()
+                    .putBoolean(MusicPlaybackService.KEY_DI_PROMPT_SHOWN, true)
+                    .apply();
+            }
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            call.resolve(ret);
+        } catch (Exception e) {
+            try {
+                call.reject(e.getMessage() != null ? e.getMessage() : "Prompt state error");
+            } catch (Exception ignored) {}
+        }
+    }
+
+    @PluginMethod
+    public void openOverlayPermissionSettings(PluginCall call) {
+        try {
+            Context ctx = getActivity() != null ? getActivity() : getContext();
+            if (ctx == null) {
+                JSObject ret = new JSObject();
+                ret.put("opened", false);
+                ret.put("canDrawOverlays", false);
+                call.resolve(ret);
+                return;
+            }
+            SharedPreferences uiPrefs = ctx.getSharedPreferences(
+                MusicPlaybackService.PREFS_SOUNDWAY_UI,
+                Context.MODE_PRIVATE
+            );
+            uiPrefs.edit()
+                .putBoolean(MusicPlaybackService.KEY_DI_PROMPT_SHOWN, true)
+                .apply();
+            boolean canDrawOverlays = DeviceIslandDetector.canDrawOverlay(ctx);
+            if (!canDrawOverlays) {
+                try {
+                    Intent intent = new Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:" + ctx.getPackageName())
+                    );
+                    if (getActivity() != null) {
+                        getActivity().startActivity(intent);
+                    } else {
+                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        ctx.startActivity(intent);
+                    }
+                } catch (Exception ignored) {}
+            }
+            JSObject ret = new JSObject();
+            ret.put("opened", true);
+            ret.put("canDrawOverlays", canDrawOverlays);
+            call.resolve(ret);
+        } catch (Exception e) {
+            try {
+                call.reject(e.getMessage() != null ? e.getMessage() : "Overlay settings error");
+            } catch (Exception ignored) {}
+        }
+    }
+
+    @PluginMethod
+    public void httpGetText(PluginCall call) {
+        try {
+            if (getActivity() == null
+                    || getActivity().isFinishing()
+                    || getActivity().isDestroyed()
+                    || MusicPlaybackService.isServiceActivelyShuttingDown()) {
+                call.reject("Foreground only");
+                return;
+            }
+            final String urlStr = call.getString("url", "");
+            if (urlStr == null || (!urlStr.startsWith("https://") && !urlStr.startsWith("http://"))) {
+                call.reject("Invalid URL");
+                return;
+            }
+            final JSObject customHeaders = call.getObject("headers");
+            httpFetchExecutor.execute(() -> {
+                HttpURLConnection conn = null;
+                try {
+                    if (getActivity() == null
+                            || getActivity().isFinishing()
+                            || getActivity().isDestroyed()
+                            || MusicPlaybackService.isServiceActivelyShuttingDown()) {
+                        call.reject("Foreground only");
+                        return;
+                    }
+                    URL url = new URL(urlStr);
+                    conn = (HttpURLConnection) url.openConnection();
+                    conn.setRequestMethod("GET");
+                    conn.setConnectTimeout(HTTP_GET_TEXT_TIMEOUT_MS);
+                    conn.setReadTimeout(HTTP_GET_TEXT_TIMEOUT_MS);
+                    conn.setInstanceFollowRedirects(true);
+                    conn.setUseCaches(false);
+                    conn.setRequestProperty("Accept", "application/json, text/plain, */*");
+                    conn.setRequestProperty("Accept-Encoding", "gzip");
+                    conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36");
+                    if (customHeaders != null) {
+                        Iterator<String> keys = customHeaders.keys();
+                        while (keys.hasNext()) {
+                            String key = keys.next();
+                            if (key == null || key.trim().isEmpty()) continue;
+                            String val = customHeaders.getString(key);
+                            if (val != null) {
+                                conn.setRequestProperty(key.trim(), val);
+                            }
+                        }
+                    }
+
+                    int status = conn.getResponseCode();
+                    InputStream rawStream = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
+                    StringBuilder sb = new StringBuilder();
+                    if (rawStream != null) {
+                        String contentEncoding = conn.getContentEncoding();
+                        boolean isGzip = contentEncoding != null
+                            && contentEncoding.toLowerCase(Locale.ROOT).contains("gzip");
+                        try (InputStream stream = isGzip ? new GZIPInputStream(rawStream) : rawStream;
+                             BufferedReader reader = new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8))) {
+                            char[] buf = new char[4096];
+                            int read;
+                            int totalChars = 0;
+                            while ((read = reader.read(buf)) != -1) {
+                                totalChars += read;
+                                if (totalChars > 1024 * 1024) {
+                                    break;
+                                }
+                                sb.append(buf, 0, read);
+                            }
+                        }
+                    }
+                    String text = sb.toString();
+                    JSObject res = new JSObject();
+                    res.put("status", status);
+                    res.put("text", text);
+                    res.put("body", text);
+                    call.resolve(res);
+                } catch (Exception e) {
+                    try {
+                        call.reject(e.getMessage() != null ? e.getMessage() : "HTTP fetch failed");
+                    } catch (Exception ignored) {}
+                } finally {
+                    if (conn != null) {
+                        try {
+                            conn.disconnect();
+                        } catch (Exception ignored) {}
+                    }
+                }
+            });
+        } catch (Exception e) {
+            try {
+                call.reject(e.getMessage() != null ? e.getMessage() : "HTTP fetch failed");
+            } catch (Exception ignored) {}
         }
     }
 

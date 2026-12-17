@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Disc3 } from 'lucide-react';
+import { optimizeArtworkUrl } from '../services/audioResolver';
 import { resolveCoverDisplayUrl } from '../services/musicCatalog';
 
 interface TrackArtworkProps {
@@ -7,6 +8,7 @@ interface TrackArtworkProps {
   alt: string;
   className?: string;
   iconSize?: number;
+  sizePx?: number;
 }
 
 export function TrackArtwork({
@@ -14,6 +16,7 @@ export function TrackArtwork({
   alt,
   className = '',
   iconSize = 24,
+  sizePx,
 }: TrackArtworkProps) {
   const [failed, setFailed] = useState(false);
 
@@ -21,7 +24,12 @@ export function TrackArtwork({
     setFailed(false);
   }, [src]);
 
-  const resolvedSrc = src ? resolveCoverDisplayUrl(src) : '';
+  const cachedOrRaw = src ? resolveCoverDisplayUrl(src) : '';
+  const resolvedSrc = cachedOrRaw
+    ? sizePx && !cachedOrRaw.startsWith('blob:') && !cachedOrRaw.startsWith('data:')
+      ? optimizeArtworkUrl(cachedOrRaw, sizePx) || cachedOrRaw
+      : cachedOrRaw
+    : '';
 
   if (!resolvedSrc || failed) {
     return (
