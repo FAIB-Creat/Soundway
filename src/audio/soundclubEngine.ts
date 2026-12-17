@@ -3352,6 +3352,65 @@ class SoundclubAudioEngine {
     this.emit();
   }
 
+  public syncExternalNativeTrack(options: {
+    track: Track;
+    sessionId?: number;
+    positionSec?: number;
+    durationSec?: number;
+    isPlaying: boolean;
+    isLoading?: boolean;
+  }): void {
+    if (!isNativeAndroidPlatform()) return;
+    this.activeBackend = 'native_android';
+    this.stopAndClearAllHtml5Audio();
+    const { track } = options;
+    this.currentTrackMeta = track;
+    this.loadedTrackId = track.id;
+    if (typeof options.sessionId === 'number' && options.sessionId > 0) {
+      this.activePlaySessionId = options.sessionId;
+    }
+    this.isFadingOutForEnd = false;
+    this.reconnectAttempts = 0;
+    this.reconnectInFlight = false;
+    this.syncOfficialDurationFromTrack(track);
+    if (typeof options.durationSec === 'number' && options.durationSec > 1) {
+      this.officialDurationSec = options.durationSec;
+    }
+    const nextPos =
+      typeof options.positionSec === 'number' && Number.isFinite(options.positionSec)
+        ? Math.max(0, options.positionSec)
+        : 0;
+    const nextDur =
+      typeof options.durationSec === 'number' && options.durationSec > 0
+        ? options.durationSec
+        : this.officialDurationSec || track.duration || 0;
+    const loading = Boolean(options.isLoading);
+    const playing = Boolean(options.isPlaying);
+    this.userIntentPlay = playing;
+    this.wantsPlay = playing;
+    this.hasStartedPlaybackForToken = !loading && playing;
+    this.state.isLoading = loading;
+    this.state.isPlaying = playing;
+    this.state.currentTime = nextPos;
+    this.state.duration = nextDur;
+    if (playing && !loading) {
+      this.startBackgroundKeepAlive();
+      this.nativeLastTickPerfMs =
+        typeof performance !== 'undefined' ? performance.now() : Date.now();
+      this.startNativeProgressTicker();
+    } else if (!playing) {
+      this.stopBackgroundKeepAlive();
+      this.stopNativeProgressTicker();
+      this.nativeLastTickPerfMs = 0;
+    } else {
+      this.startBackgroundKeepAlive();
+      this.stopNativeProgressTicker();
+      this.nativeLastTickPerfMs = 0;
+    }
+    this.emit();
+    this.emitProgress();
+  }
+
   public async syncFromNativeSnapshot(): Promise<void> {
     if (!isNativeAndroidPlatform() || this.activeBackend !== 'native_android') return;
     const snap = await getNativeTakeoverSnapshot().catch(() => null);

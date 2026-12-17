@@ -99,6 +99,8 @@ interface FullPlayerProps {
   transitionDirection?: 1 | -1;
   isPlaying: boolean;
   isLoading: boolean;
+  isPrepared?: boolean;
+  isBuffering?: boolean;
   currentTime?: number;
   duration: number;
   effect: SoundEffectMode;
@@ -331,15 +333,26 @@ function SmoothLiquidAuroraWave({
   );
 }
 
+function normalizeFullPlayerDurationSec(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
+    return 0;
+  }
+  return raw > 10000 ? raw / 1000 : raw;
+}
+
 function FullPlayerScrubber({
   trackId,
   fallbackDuration,
   initialCurrentTime = 0,
+  isLoading = false,
+  onScrubbingChange,
   onSeek,
 }: {
   trackId: string;
   fallbackDuration: number;
   initialCurrentTime?: number;
+  isLoading?: boolean;
+  onScrubbingChange?: (scrubbing: boolean) => void;
   onSeek: (seconds: number) => void;
 }) {
   const scrubberTrackRef = useRef<HTMLDivElement | null>(null);
@@ -350,10 +363,10 @@ function FullPlayerScrubber({
   const durationTextRef = useRef<HTMLSpanElement | null>(null);
 
   const prevTrackIdRenderRef = useRef(trackId);
-  const nextFallbackDur = fallbackDuration > 0 ? fallbackDuration : 210;
+  const nextFallbackDur = normalizeFullPlayerDurationSec(fallbackDuration) || 210;
   const isRenderTrackReset = prevTrackIdRenderRef.current !== trackId;
 
-  const liveTimeRef = useRef(initialCurrentTime);
+  const liveTimeRef = useRef(isLoading ? 0 : Math.max(0, initialCurrentTime || 0));
   const liveDurationRef = useRef(nextFallbackDur);
   const isScrubbingRef = useRef(false);
   const scrubPreviewRef = useRef<number | null>(null);
@@ -383,9 +396,15 @@ function FullPlayerScrubber({
     const formattedTime = formatDuration(clampedTime);
 
     if (fillBarRef.current) {
+      fillBarRef.current.style.transition =
+        isScrubbingRef.current || clampedTime <= 0.05 ? 'none' : 'transform 240ms linear';
       fillBarRef.current.style.transform = `scaleX(${ratio.toFixed(5)})`;
     }
     if (thumbRef.current) {
+      thumbRef.current.style.transition =
+        isScrubbingRef.current || clampedTime <= 0.05
+          ? 'width 150ms, height 150ms, opacity 150ms'
+          : 'left 240ms linear, width 150ms, height 150ms, opacity 150ms';
       thumbRef.current.style.left = pct;
     }
     if (tooltipRef.current) {
@@ -410,15 +429,18 @@ function FullPlayerScrubber({
     isScrubbingRef.current = false;
     scrubPreviewRef.current = null;
     lastPaintAtRef.current = 0;
-    const nextDur = fallbackDuration > 0 ? fallbackDuration : 210;
+    onScrubbingChange?.(false);
+    const nextDur = normalizeFullPlayerDurationSec(fallbackDuration) || 210;
     liveDurationRef.current = nextDur;
-    const resetPos = Math.max(0, Math.min(nextDur, initialCurrentTime || 0));
+    const resetPos = isLoading
+      ? 0
+      : Math.max(0, Math.min(nextDur, Number.isFinite(initialCurrentTime) ? initialCurrentTime : 0));
     liveTimeRef.current = resetPos;
     paintScrubberDom(resetPos, nextDur);
-  }, [trackId, paintScrubberDom]);
+  }, [trackId, paintScrubberDom, onScrubbingChange]);
 
   useLayoutEffect(() => {
-    const nextDur = fallbackDuration > 0 ? fallbackDuration : 210;
+    const nextDur = normalizeFullPlayerDurationSec(fallbackDuration) || 210;
     liveDurationRef.current = nextDur;
     paintScrubberDom(
       scrubPreviewRef.current !== null
@@ -458,10 +480,11 @@ function FullPlayerScrubber({
       if (!progTrackId && currentTime === 0 && duration === 0 && liveTimeRef.current > 0.5) {
         return;
       }
-      if (duration > 0) liveDurationRef.current = duration;
+      const normDur = normalizeFullPlayerDurationSec(duration);
+      if (normDur > 0) liveDurationRef.current = normDur;
       if (isScrubbingRef.current) return;
       const activeDur = liveDurationRef.current > 0 ? liveDurationRef.current : 210;
-      const clampedIncoming = Math.max(0, Math.min(activeDur, currentTime || 0));
+      const clampedIncoming = Math.max(0, Math.min(activeDur, Number.isFinite(currentTime) ? currentTime : 0));
       const heldTarget = postSeekTargetRef.current;
       if (heldTarget !== null) {
         if (Date.now() < postSeekHoldUntilRef.current) {
@@ -519,6 +542,7 @@ function FullPlayerScrubber({
           isScrubbingRef.current = true;
           scrubPreviewRef.current = targetSec;
           setIsScrubbing(true);
+          onScrubbingChange?.(true);
           paintScrubberDom(targetSec, dur);
         }}
         onPointerMove={(e) => {
@@ -543,6 +567,7 @@ function FullPlayerScrubber({
           isScrubbingRef.current = false;
           scrubPreviewRef.current = null;
           setIsScrubbing(false);
+          onScrubbingChange?.(false);
           liveTimeRef.current = targetSec;
           paintScrubberDom(targetSec, dur);
           onSeek(targetSec);
@@ -551,6 +576,7 @@ function FullPlayerScrubber({
           isScrubbingRef.current = false;
           scrubPreviewRef.current = null;
           setIsScrubbing(false);
+          onScrubbingChange?.(false);
           paintScrubberDom(liveTimeRef.current, liveDurationRef.current);
         }}
         onKeyDown={(e) => {
@@ -680,6 +706,8 @@ export function FullPlayer({
   transitionDirection = 1,
   isPlaying,
   isLoading,
+  isPrepared,
+  isBuffering,
   currentTime = 0,
   duration,
   effect,
@@ -707,12 +735,14 @@ export function FullPlayer({
 }: FullPlayerProps) {
   const showLoadingSpinner = isLoading && !isPlaying && currentTime < 0.05;
   const glowColor = useAdaptiveGlowColor(track.artworkUrl, track.fallbackColor || '#71717A');
-  const trackDurFallback =
-    (track as Track & { durationSec?: number }).durationSec ||
-    track.officialDuration ||
-    track.duration ||
+  const normPropDuration = normalizeFullPlayerDurationSec(duration);
+  const normTrackDuration =
+    normalizeFullPlayerDurationSec((track as Track & { durationSec?: number }).durationSec) ||
+    normalizeFullPlayerDurationSec(track.officialDuration) ||
+    normalizeFullPlayerDurationSec(track.duration) ||
     210;
-  const safeDuration = duration > 0 ? duration : trackDurFallback > 0 ? trackDurFallback : 210;
+  const safeDuration = normPropDuration > 0 ? normPropDuration : normTrackDuration;
+  const [isScrubbingClock, setIsScrubbingClock] = useState(false);
   const [coverScale] = useState(1);
   const [tiltStyle, setTiltStyle] = useState({ rotateX: 0, rotateY: 0 });
 
@@ -849,8 +879,19 @@ export function FullPlayer({
     setLyricClockSec(syncedSec);
   }, [currentTime, track.id, safeDuration]);
 
+  const isClockActive =
+    isPlaying &&
+    !isLoading &&
+    isPrepared !== false &&
+    !isBuffering &&
+    !isScrubbingClock;
+
   useEffect(() => {
-    if (!isPlaying) return;
+    if (!isClockActive) return;
+    lastSyncRef.current = {
+      baseSec: monotonicSecRef.current,
+      atMs: performance.now(),
+    };
     const rate = effect === 'sped_up' ? 1.22 : effect === 'slowed_reverb' ? 0.85 : 1;
     const intervalId = window.setInterval(() => {
       const elapsed =
@@ -863,7 +904,7 @@ export function FullPlayer({
       setLyricClockSec(monotonicNext);
     }, 50);
     return () => window.clearInterval(intervalId);
-  }, [isPlaying, effect, track.id, safeDuration]);
+  }, [isClockActive, effect, track.id, safeDuration]);
 
   useEffect(() => {
     if (!lyricsOpen) return;
@@ -1537,6 +1578,8 @@ export function FullPlayer({
             trackId={track.id}
             fallbackDuration={safeDuration}
             initialCurrentTime={displayCurrentTime}
+            isLoading={isLoading || isPrepared === false}
+            onScrubbingChange={setIsScrubbingClock}
             onSeek={onSeek}
           />
         </div>

@@ -43,34 +43,85 @@ export interface CandidateTasteBreakdown {
 }
 
 const SUBGENRE_LABELS: Record<SmartQueueSubGenre, string> = {
-  jawa_daerah: 'Jawa & Koplo',
-  indo_pop_ballad: 'Pop Indo Galau',
-  indo_upbeat: 'Pop Indo Upbeat',
-  western_ballad: 'Barat Slow & R&B',
-  western_upbeat: 'Barat Pop Hits',
-  asian_pop: 'Asian Pop & K-Pop',
+  indo_galau: 'Pop Indo Galau',
+  indo_pop_upbeat: 'Pop Indo Hits',
+  indo_indie_chill: 'Indie & Chill Indo',
+  indo_rock_2000s: 'Band & Rock Indo 2000an',
+  indo_hiphop_rnb: 'Indo R&B & Hip-Hop',
+  jawa_koplo: 'Jawa & Koplo',
+  timur_pop: 'Pop Timur Hits',
+  jedag_jedug_edm: 'Jedag-Jedug & EDM',
+  western_pop: 'Barat Pop Hits',
+  western_rnb_soul: 'Barat R&B & Soul',
+  western_indie_alt: 'Barat Indie & Alt',
+  western_hiphop: 'Barat Hip-Hop & Rap',
+  western_rock: 'Barat Rock & Band',
+  western_ballad: 'Barat Ballad Slow',
+  kpop: 'K-Pop Hits',
+  jpop: 'J-Pop & Anime',
 };
 
 const SUBGENRE_GENRE_KEYWORDS: Record<SmartQueueSubGenre, string[]> = {
-  jawa_daerah: ['Denny Caknan', 'Guyon Waton', 'Happy Asmara', 'Ndarboy Genk'],
-  indo_pop_ballad: ['Bernadya', 'Mahalini', 'Tulus', 'Juicy Luicy'],
-  indo_upbeat: ['Rizky Febian', 'Sheila On 7', 'Hivi', 'Ran'],
-  western_ballad: ['Adele', 'Lewis Capaldi', 'LANY', 'Keshi'],
-  western_upbeat: ['Bruno Mars', 'Sabrina Carpenter', 'Dua Lipa', 'Coldplay'],
-  asian_pop: ['NewJeans', 'BLACKPINK', 'BTS', 'Fujii Kaze'],
+  indo_galau: ['Bernadya', 'Mahalini', 'Tulus', 'Juicy Luicy'],
+  indo_pop_upbeat: ['Rizky Febian', 'Hivi', 'RAN', 'Maliq & D Essentials'],
+  indo_indie_chill: ['Hindia', 'Nadin Amizah', 'Sal Priadi', 'Fourtwnty'],
+  indo_rock_2000s: ['Sheila On 7', 'Dewa 19', 'Noah', 'Ungu'],
+  indo_hiphop_rnb: ['Rizky Febian', 'Afgan', 'Marion Jola', 'Agnez Mo'],
+  jawa_koplo: ['Denny Caknan', 'Guyon Waton', 'Happy Asmara', 'Ndarboy Genk'],
+  timur_pop: ['Wizz Baker', 'Justy Aldrin', 'Fresly Nikijuluw', 'Toton Caribo'],
+  jedag_jedug_edm: ['Weird Genius', 'Diskoria', 'Alan Walker', 'DJ Remix'],
+  western_pop: ['Bruno Mars', 'Sabrina Carpenter', 'Dua Lipa', 'The Weeknd'],
+  western_rnb_soul: ['SZA', 'Daniel Caesar', 'Frank Ocean', 'Giveon'],
+  western_indie_alt: ['LANY', 'Keshi', 'NIKI', 'Laufey'],
+  western_hiphop: ['Kendrick Lamar', 'Drake', 'Travis Scott', 'Post Malone'],
+  western_rock: ['Coldplay', 'Linkin Park', 'Arctic Monkeys', 'Oasis'],
+  western_ballad: ['Adele', 'Lewis Capaldi', 'Billie Eilish', 'Sam Smith'],
+  kpop: ['NewJeans', 'BLACKPINK', 'BTS', 'aespa'],
+  jpop: ['YOASOBI', 'Fujii Kaze', 'Ado', 'Kenshi Yonezu'],
 };
 
 let memoryFallbackProfile: TasteProfileState | null = null;
 
 function createEmptyLanguageRegionMap(): Record<TasteLanguageRegion, number> {
   return {
-    jawa_daerah: 0,
-    indo_pop_ballad: 0,
-    indo_upbeat: 0,
+    indo_galau: 0,
+    indo_pop_upbeat: 0,
+    indo_indie_chill: 0,
+    indo_rock_2000s: 0,
+    indo_hiphop_rnb: 0,
+    jawa_koplo: 0,
+    timur_pop: 0,
+    jedag_jedug_edm: 0,
+    western_pop: 0,
+    western_rnb_soul: 0,
+    western_indie_alt: 0,
+    western_hiphop: 0,
+    western_rock: 0,
     western_ballad: 0,
-    western_upbeat: 0,
-    asian_pop: 0,
+    kpop: 0,
+    jpop: 0,
   };
+}
+
+const LEGACY_SUBGENRE_MIGRATION: Record<string, SmartQueueSubGenre> = {
+  indo_pop_ballad: 'indo_galau',
+  indo_upbeat: 'indo_pop_upbeat',
+  western_upbeat: 'western_pop',
+  jawa_daerah: 'jawa_koplo',
+  asian_pop: 'kpop',
+};
+
+function migrateSubGenreScores(rawMap: unknown): Record<SmartQueueSubGenre, number> {
+  const out = createEmptyLanguageRegionMap();
+  if (!rawMap || typeof rawMap !== 'object') return out;
+  for (const [key, val] of Object.entries(rawMap as Record<string, unknown>)) {
+    if (typeof val !== 'number' || !Number.isFinite(val) || val === 0) continue;
+    const mappedKey = (LEGACY_SUBGENRE_MIGRATION[key] || key) as SmartQueueSubGenre;
+    if (mappedKey in out) {
+      out[mappedKey] = roundWeight((out[mappedKey] || 0) + val);
+    }
+  }
+  return out;
 }
 
 function createEmptyMoodTempoMap(): Record<SmartMoodTempo, number> {
@@ -164,14 +215,8 @@ function hydrateProfile(raw: unknown): TasteProfileState {
       obj.artistDisplayNames && typeof obj.artistDisplayNames === 'object'
         ? { ...obj.artistDisplayNames }
         : {},
-    languageRegion: {
-      ...createEmptyLanguageRegionMap(),
-      ...(obj.languageRegion && typeof obj.languageRegion === 'object' ? obj.languageRegion : {}),
-    },
-    subGenre: {
-      ...createEmptyLanguageRegionMap(),
-      ...(obj.subGenre && typeof obj.subGenre === 'object' ? obj.subGenre : {}),
-    },
+    languageRegion: migrateSubGenreScores(obj.languageRegion),
+    subGenre: migrateSubGenreScores(obj.subGenre),
     moodTempo: {
       ...createEmptyMoodTempoMap(),
       ...(obj.moodTempo && typeof obj.moodTempo === 'object' ? obj.moodTempo : {}),
@@ -583,9 +628,19 @@ export interface DominantGenreSummary {
 }
 
 export function subGenreToLanguageRegion(subGenre: SmartQueueSubGenre): SmartLanguageRegion {
-  if (subGenre === 'jawa_daerah') return 'jawa_daerah';
-  if (subGenre === 'indo_pop_ballad' || subGenre === 'indo_upbeat') return 'indo';
-  if (subGenre === 'asian_pop') return 'asian';
+  if (subGenre === 'jawa_koplo') return 'jawa_daerah';
+  if (
+    subGenre === 'indo_galau' ||
+    subGenre === 'indo_pop_upbeat' ||
+    subGenre === 'indo_indie_chill' ||
+    subGenre === 'indo_rock_2000s' ||
+    subGenre === 'indo_hiphop_rnb' ||
+    subGenre === 'timur_pop' ||
+    subGenre === 'jedag_jedug_edm'
+  ) {
+    return 'indo';
+  }
+  if (subGenre === 'kpop' || subGenre === 'jpop') return 'asian';
   return 'western';
 }
 
@@ -613,7 +668,7 @@ export function getDominantTasteSummary(
   }
 
   const bestSubGenre = (Object.entries(subGenreScores) as Array<[SmartQueueSubGenre, number]>)
-    .sort((a, b) => b[1] - a[1])[0]?.[0] || 'indo_pop_ballad';
+    .sort((a, b) => b[1] - a[1])[0]?.[0] || 'indo_galau';
 
   const bestMood = (Object.entries(active.moodTempo) as Array<[SmartMoodTempo, number]>)
     .sort((a, b) => b[1] - a[1])[0]?.[0] || 'mid';
@@ -623,7 +678,7 @@ export function getDominantTasteSummary(
     languageRegion: subGenreToLanguageRegion(bestSubGenre),
     moodTempo: bestMood,
     label: getSubGenreLabel(bestSubGenre),
-    keywords: SUBGENRE_GENRE_KEYWORDS[bestSubGenre] || SUBGENRE_GENRE_KEYWORDS.indo_pop_ballad,
+    keywords: SUBGENRE_GENRE_KEYWORDS[bestSubGenre] || SUBGENRE_GENRE_KEYWORDS.indo_galau,
   };
 }
 

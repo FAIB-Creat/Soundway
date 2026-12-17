@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   AnimatePresence,
   motion,
@@ -244,12 +244,19 @@ export function MiniPlayer({
   onNext,
   onPrev,
 }: MiniPlayerProps) {
+  const prevTrackIdRef = useRef<string>(track.id);
+  const isTrackTransitionFrame = prevTrackIdRef.current !== track.id;
+  useLayoutEffect(() => {
+    prevTrackIdRef.current = track.id;
+  }, [track.id]);
+
   const showLoadingSpinner = isLoading && !isPlaying && currentTime < 0.05;
   const modeLabel = getSonicModeLabel(effect, eightDActive);
-  const safeCurrentTime =
+  const rawSafeCurrentTime =
     typeof currentTime === 'number' && Number.isFinite(currentTime) && currentTime > 0
       ? currentTime
       : 0;
+  const safeCurrentTime = isTrackTransitionFrame ? 0 : rawSafeCurrentTime;
   const effectiveDurationSec = resolveEffectiveDurationSec(duration, track, safeCurrentTime);
   const displayTimeSec =
     effectiveDurationSec > 0 ? Math.min(safeCurrentTime, effectiveDurationSec) : safeCurrentTime;
@@ -258,11 +265,17 @@ export function MiniPlayer({
       ? Math.max(0, Math.min(1, displayTimeSec / effectiveDurationSec))
       : 0;
   const fallbackProgress =
-    typeof progressPercent === 'number' && Number.isFinite(progressPercent) && progressPercent > 0
+    !isTrackTransitionFrame &&
+    typeof progressPercent === 'number' &&
+    Number.isFinite(progressPercent) &&
+    progressPercent > 0
       ? Math.max(0, Math.min(1, progressPercent / 100))
       : 0;
-  const progress =
-    safeCurrentTime > 0 || effectiveDurationSec > 0 ? computedProgress : fallbackProgress;
+  const progress = isTrackTransitionFrame
+    ? 0
+    : safeCurrentTime > 0 || effectiveDurationSec > 0
+    ? computedProgress
+    : fallbackProgress;
 
   // Synced lyrics hydration & live ticker alternation
   const [lyricsData, setLyricsData] = useState<LyricsResult | null>(() =>

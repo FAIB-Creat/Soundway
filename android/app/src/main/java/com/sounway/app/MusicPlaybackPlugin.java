@@ -36,7 +36,7 @@ public class MusicPlaybackPlugin extends Plugin {
     private volatile boolean requestedNotificationPermission = false;
 
     private final MusicPlaybackService.StateListener serviceStateListener =
-        (sessionId, trackId, stateName, isPlaying, positionMs, durationMs, streamUrl, errorMsg) -> {
+        (sessionId, trackId, stateName, isPlaying, isPrepared, isBuffering, positionMs, durationMs, emittedAtMs, streamUrl, errorMsg) -> {
             try {
                 JSObject payload = new JSObject();
                 payload.put("sessionId", sessionId);
@@ -44,10 +44,12 @@ public class MusicPlaybackPlugin extends Plugin {
                 payload.put("trackId", trackId != null ? trackId : "");
                 payload.put("state", stateName);
                 payload.put("isPlaying", isPlaying);
-                payload.put("isBuffering", "LOADING".equals(stateName));
+                payload.put("isPrepared", isPrepared);
+                payload.put("isBuffering", isBuffering || "LOADING".equals(stateName));
                 payload.put("positionMs", positionMs);
                 payload.put("durationMs", durationMs);
                 payload.put("durationSec", durationMs / 1000.0d);
+                payload.put("emittedAtMs", emittedAtMs);
                 payload.put("streamUrl", streamUrl != null ? streamUrl : "");
                 if (errorMsg != null && !errorMsg.isEmpty()) {
                     payload.put("error", errorMsg);
@@ -55,6 +57,78 @@ public class MusicPlaybackPlugin extends Plugin {
                 notifyListeners("playbackStateChanged", payload);
                 notifyListeners("playbackState", payload);
                 notifyListeners("timeupdate", payload);
+            } catch (Throwable ignored) {}
+        };
+
+    private final MusicPlaybackService.TrackChangedListener trackChangedListener =
+        (sessionId, trackId, title, artist, album, artworkUrl, positionMs, durationMs, isPlaying, isPrepared, isBuffering, emittedAtMs, streamUrl, source, userExplicitlyPaused, trackJson, upNextQueueJson, playHistoryJson) -> {
+            try {
+                JSObject payload = new JSObject();
+                payload.put("sessionId", sessionId);
+                payload.put("playSessionId", sessionId);
+                payload.put("trackId", trackId != null ? trackId : "");
+                payload.put("title", title != null ? title : "Soundway");
+                payload.put("artist", artist != null ? artist : "Pemutar Musik");
+                payload.put("album", album != null ? album : "Soundway");
+                payload.put("artworkUrl", artworkUrl != null ? artworkUrl : "");
+                payload.put("positionMs", positionMs);
+                payload.put("durationMs", durationMs);
+                payload.put("durationSec", durationMs / 1000.0d);
+                payload.put("isPlaying", isPlaying);
+                payload.put("isPrepared", isPrepared);
+                payload.put("isBuffering", isBuffering);
+                payload.put("emittedAtMs", emittedAtMs);
+                payload.put("streamUrl", streamUrl != null ? streamUrl : "");
+                payload.put("source", source != null ? source : "js_bridge");
+                payload.put("userExplicitlyPaused", userExplicitlyPaused);
+                try {
+                    if (trackJson != null && !trackJson.trim().isEmpty()) {
+                        payload.put("track", new JSObject(trackJson));
+                    }
+                } catch (Throwable ignored) {}
+                try {
+                    payload.put("upNextQueue", new JSArray(upNextQueueJson != null && !upNextQueueJson.isEmpty() ? upNextQueueJson : "[]"));
+                } catch (Throwable ignored) {
+                    payload.put("upNextQueue", new JSArray());
+                }
+                try {
+                    payload.put("playHistoryStack", new JSArray(playHistoryJson != null && !playHistoryJson.isEmpty() ? playHistoryJson : "[]"));
+                } catch (Throwable ignored) {
+                    payload.put("playHistoryStack", new JSArray());
+                }
+                notifyListeners("trackChanged", payload);
+            } catch (Throwable ignored) {}
+        };
+
+    private final MusicPlaybackService.QueueRefillRequestListener queueRefillRequestListener =
+        (sessionId, reason, remainingCount, activeTrackId) -> {
+            try {
+                JSObject payload = new JSObject();
+                payload.put("sessionId", sessionId);
+                payload.put("playSessionId", sessionId);
+                payload.put("reason", reason != null ? reason : "low_queue");
+                payload.put("remainingCount", remainingCount);
+                payload.put("activeTrackId", activeTrackId != null ? activeTrackId : "");
+                notifyListeners("requestQueueRefill", payload);
+            } catch (Throwable ignored) {}
+        };
+
+    private final MusicPlaybackService.SeekCompletedListener seekCompletedListener =
+        (sessionId, trackId, positionMs, durationMs, isPlaying, isPrepared, isBuffering, emittedAtMs, streamUrl) -> {
+            try {
+                JSObject payload = new JSObject();
+                payload.put("sessionId", sessionId);
+                payload.put("playSessionId", sessionId);
+                payload.put("trackId", trackId != null ? trackId : "");
+                payload.put("positionMs", positionMs);
+                payload.put("durationMs", durationMs);
+                payload.put("durationSec", durationMs / 1000.0d);
+                payload.put("isPlaying", isPlaying);
+                payload.put("isPrepared", isPrepared);
+                payload.put("isBuffering", isBuffering);
+                payload.put("emittedAtMs", emittedAtMs);
+                payload.put("streamUrl", streamUrl != null ? streamUrl : "");
+                notifyListeners("seekCompleted", payload);
             } catch (Throwable ignored) {}
         };
 
@@ -74,6 +148,9 @@ public class MusicPlaybackPlugin extends Plugin {
                 payload.put("streamUrl", streamUrl != null ? streamUrl : "");
                 payload.put("positionMs", positionMs);
                 payload.put("isPlaying", isPlaying);
+                payload.put("isPrepared", false);
+                payload.put("isBuffering", true);
+                payload.put("emittedAtMs", android.os.SystemClock.elapsedRealtime());
                 payload.put("isPrevious", isPrevious);
                 notifyListeners("nativeTrackAdvanced", payload);
             } catch (Throwable ignored) {}
@@ -121,6 +198,9 @@ public class MusicPlaybackPlugin extends Plugin {
         try {
             super.load();
             MusicPlaybackService.setStateListener(serviceStateListener);
+            MusicPlaybackService.setTrackChangedListener(trackChangedListener);
+            MusicPlaybackService.setQueueRefillRequestListener(queueRefillRequestListener);
+            MusicPlaybackService.setSeekCompletedListener(seekCompletedListener);
             MusicPlaybackService.setTrackAdvancedListener(trackAdvancedListener);
             MusicPlaybackService.setFreshStreamRequestListener(freshStreamRequestListener);
             MusicPlaybackService.setScreenStateListener(screenStateListener);
@@ -134,6 +214,9 @@ public class MusicPlaybackPlugin extends Plugin {
     protected void handleOnDestroy() {
         try {
             MusicPlaybackService.setStateListener(null);
+            MusicPlaybackService.setTrackChangedListener(null);
+            MusicPlaybackService.setQueueRefillRequestListener(null);
+            MusicPlaybackService.setSeekCompletedListener(null);
             MusicPlaybackService.setTrackAdvancedListener(null);
             MusicPlaybackService.setFreshStreamRequestListener(null);
             MusicPlaybackService.setScreenStateListener(null);
@@ -331,6 +414,65 @@ public class MusicPlaybackPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void setHistoryStack(PluginCall call) {
+        try {
+            Context context = getContext();
+            if (context == null) {
+                call.resolve();
+                return;
+            }
+            JSArray tracksArr = call.getArray("tracks");
+            Intent intent = new Intent(context, MusicPlaybackService.class);
+            intent.setAction(MusicPlaybackService.ACTION_SET_HISTORY_STACK);
+            intent.putExtra(MusicPlaybackService.EXTRA_PLAY_HISTORY, tracksArr != null ? tracksArr.toString() : "[]");
+            sendIfServiceActive(context, intent);
+            call.resolve();
+        } catch (Throwable e) {
+            try {
+                call.reject(e.getMessage() != null ? e.getMessage() : "Plugin error");
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    @PluginMethod
+    public void playNext(PluginCall call) {
+        try {
+            Context context = getContext();
+            if (context != null) {
+                maybeRequestPostNotificationPermission(context);
+                Intent intent = new Intent(context, MusicPlaybackService.class);
+                intent.setAction(MusicPlaybackService.ACTION_NEXT);
+                intent.putExtra(MusicPlaybackService.EXTRA_SOURCE, sanitizeText(call.getString("source", "js_bridge"), "js_bridge", 64));
+                sendIfServiceActive(context, intent);
+            }
+            call.resolve();
+        } catch (Throwable e) {
+            try {
+                call.reject(e.getMessage() != null ? e.getMessage() : "Plugin error");
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    @PluginMethod
+    public void playPrevious(PluginCall call) {
+        try {
+            Context context = getContext();
+            if (context != null) {
+                maybeRequestPostNotificationPermission(context);
+                Intent intent = new Intent(context, MusicPlaybackService.class);
+                intent.setAction(MusicPlaybackService.ACTION_PREV);
+                intent.putExtra(MusicPlaybackService.EXTRA_SOURCE, sanitizeText(call.getString("source", "js_bridge"), "js_bridge", 64));
+                sendIfServiceActive(context, intent);
+            }
+            call.resolve();
+        } catch (Throwable e) {
+            try {
+                call.reject(e.getMessage() != null ? e.getMessage() : "Plugin error");
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    @PluginMethod
     public void play(PluginCall call) {
         try {
             Context context = getContext();
@@ -383,6 +525,7 @@ public class MusicPlaybackPlugin extends Plugin {
             long playSessionId = getLongArg(call, "sessionId", getLongArg(call, "playSessionId", 0L));
             intent.putExtra(MusicPlaybackService.EXTRA_SESSION_ID, playSessionId);
             intent.putExtra(MusicPlaybackService.EXTRA_ENGINE_MODE, "native");
+            intent.putExtra(MusicPlaybackService.EXTRA_SOURCE, sanitizeText(call.getString("source", "js_bridge"), "js_bridge", 64));
             intent.putExtra(MusicPlaybackService.EXTRA_IS_PREVIOUS, Boolean.TRUE.equals(call.getBoolean("isPrevious", false)));
             intent.putExtra(MusicPlaybackService.EXTRA_NEXT_TRACK_ID, sanitizeText(call.getString("nextTrackId", ""), "", 200));
             intent.putExtra(MusicPlaybackService.EXTRA_NEXT_TITLE, sanitizeText(call.getString("nextTitle", ""), "", 200));
@@ -686,9 +829,12 @@ public class MusicPlaybackPlugin extends Plugin {
         res.put("state", snap.stateName);
         res.put("takeoverActive", snap.takeoverActive);
         res.put("isPlaying", snap.isPlaying);
+        res.put("isPrepared", snap.isPrepared);
+        res.put("isBuffering", snap.isBuffering);
         res.put("positionMs", snap.positionMs);
         res.put("durationMs", snap.durationMs);
         res.put("durationSec", snap.durationMs / 1000.0d);
+        res.put("emittedAtMs", snap.emittedAtMs);
         res.put("title", snap.title);
         res.put("artist", snap.artist);
         res.put("album", snap.album);
@@ -697,6 +843,23 @@ public class MusicPlaybackPlugin extends Plugin {
         res.put("lyricLine", snap.lyricLine);
         res.put("nextLyricLine", snap.nextLyricLine);
         res.put("lyricWord", snap.lyricWord);
+        res.put("source", snap.source != null ? snap.source : "js_bridge");
+        res.put("userExplicitlyPaused", snap.userExplicitlyPaused);
+        try {
+            if (snap.trackJson != null && !snap.trackJson.trim().isEmpty()) {
+                res.put("track", new JSObject(snap.trackJson));
+            }
+        } catch (Throwable ignored) {}
+        try {
+            res.put("upNextQueue", new JSArray(snap.upNextQueueJson != null && !snap.upNextQueueJson.isEmpty() ? snap.upNextQueueJson : "[]"));
+        } catch (Throwable ignored) {
+            res.put("upNextQueue", new JSArray());
+        }
+        try {
+            res.put("playHistoryStack", new JSArray(snap.playHistoryJson != null && !snap.playHistoryJson.isEmpty() ? snap.playHistoryJson : "[]"));
+        } catch (Throwable ignored) {
+            res.put("playHistoryStack", new JSArray());
+        }
         return res;
     }
 

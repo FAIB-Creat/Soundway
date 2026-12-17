@@ -3082,3 +3082,46 @@ export async function resolveAudioStream(
     return null;
   }
 }
+
+export function isVerifiedFullLengthVocalTrack(track: {
+  title?: string;
+  artist?: string;
+  streamUrl?: string;
+  duration?: number;
+  officialDuration?: number;
+  category?: string;
+}): boolean {
+  const url = (track.streamUrl || '').trim();
+  if (!url || !/^https?:\/\//i.test(url)) return false;
+  if (isPreviewAudioHostOrUrl(url)) return false;
+  if (!isAudibleStreamCandidate(undefined, url)) return false;
+
+  const durSec = Math.round(track.officialDuration || track.duration || 0);
+  if (durSec > 0 && (durSec < MIN_FULL_TRACK_DURATION_SEC || durSec > MAX_FULL_TRACK_DURATION_SEC)) {
+    return false;
+  }
+
+  if (
+    track.title &&
+    /\b(karaoke|instrumental|minus\s*one|no\s*vocal|off\s*vocal|backing\s*track|tribute\s+to|originally\s+performed\s+by)\b/i.test(
+      `${track.title} ${track.artist || ''}`
+    )
+  ) {
+    return false;
+  }
+
+  if (track.title) {
+    const score = evaluateOfficialArtistAndCover(
+      track.title,
+      track.artist || '',
+      track.title,
+      track.artist,
+      track.category,
+      true
+    );
+    if (score < 0) return false;
+  }
+
+  return true;
+}
+

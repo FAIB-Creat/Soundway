@@ -46,12 +46,15 @@ import {
   fetchCohesiveSmartNextCandidates,
   getUpcomingLookaheadTracks,
   isHitQualityRadioTrack,
+  isTrackInSessionCooldown,
   loadPlayHistoryStack,
   PLAY_HISTORY_STORAGE_KEY,
   pickSmartNextTrack,
   popPlayHistoryTrack,
   pushPlayHistoryTrack,
+  recordSessionEngagement,
   recordSessionSkipPenalty,
+  resetSessionVibe,
   savePlayHistoryStack,
 } from './services/smartQueueService';
 import {
@@ -96,14 +99,15 @@ import {
   markNativeTransitionDirection,
   markUserToggleAction,
   moveNativeAppToBackground,
-  pauseNativeStream,
   publishPlaybackProgress,
   registerAuthoritativePositionProvider,
   registerNativeAppActiveListener,
   registerNativeFreshStreamRequestListener,
   registerNativeMediaActionHandlers,
   registerNativePlaybackStateListener,
+  registerNativeQueueRefillRequestListener,
   registerNativeScreenStateListener,
+  registerNativeTrackChangedListener,
   requestOverlayPermission,
   setNativePlaybackSpeed,
   setNextTrack,
@@ -112,20 +116,25 @@ import {
   stopNativePlaybackImmediateForSwitch,
   stopNativePlaybackService,
   syncNativeCapsuleMode,
+  syncNativeHistoryStack,
   syncNativeIslandOffsetY,
   syncNativeLyricLine,
   syncNativePlaybackState,
   updateNativeMetadata,
   type NativeIslandCapability,
+  type NativeQueueRefillEvent,
   type NativeRequestFreshStreamEvent,
   type NativeTakeoverSnapshot,
   type NativeTrackAdvancedEvent,
+  type NativeTrackChangedEvent,
+  type NativeUpNextQueueItem,
 } from './services/nativePlaybackBridge';
 import {
   DEFAULT_STREAM_MAX_AGE_MS,
   evictStreamCacheUrl,
   extractIntroSkipSec,
   isResolvedStreamStale,
+  isVerifiedFullLengthVocalTrack,
   purgeLegacyAudioResolverCaches,
   resolveAudioStream,
 } from './services/audioResolver';
@@ -412,6 +421,10 @@ export default function App() {
 
   const queueIsCustomPlaylistRef = useRef(false);
   const historyStackRef = useRef<Track[]>(loadPlayHistoryStack());
+  const persistAndSyncPlayHistory = useCallback((stack: Track[]) => {
+    savePlayHistoryStack(stack);
+    syncNativeHistoryStack(stack);
+  }, []);
   const upNextReturnStackRef = useRef<Track[]>([]);
   const lastPrevTapAtRef = useRef<number>(0);
   const seekGuardRef = useRef<{ targetSec: number; expiresAt: number } | null>(null);
@@ -424,7 +437,7 @@ export default function App() {
       recentTrackIdsRef.current = [
         ...recentTrackIdsRef.current.filter((id) => id !== trackId),
         trackId,
-      ].slice(-40);
+      ].slice(-50);
     }
     if (title) {
       const core = extractCoreTitle(title);
@@ -432,7 +445,7 @@ export default function App() {
         recentCoreTitlesRef.current = [
           ...recentCoreTitlesRef.current.filter((t) => t !== core),
           core,
-        ].slice(-40);
+        ].slice(-50);
       }
     }
   }, []);
@@ -442,6 +455,7 @@ export default function App() {
     duration: number;
     started: boolean;
     completed65: boolean;
+    completed75: boolean;
     credited: boolean;
     penalized: boolean;
     earlySkipPenalized: boolean;
@@ -452,6 +466,7 @@ export default function App() {
     duration: 0,
     started: false,
     completed65: false,
+    completed75: false,
     credited: false,
     penalized: false,
     earlySkipPenalized: false,
@@ -642,6 +657,10 @@ export default function App() {
     smartHookActive: false,
     smartHookRemainingSec: null,
   });
+  const [nativePlaybackFlags, setNativePlaybackFlags] = useState<{
+    isPrepared: boolean;
+    isBuffering: boolean;
+  }>({ isPrepared: true, isBuffering: false });
 
   // Search state
   const [searchQuery, setSearchQuery] = useState('');
@@ -1243,6 +1262,41 @@ export default function App() {
         return;
       }
       const rawPosSec = Math.max(0, (event.positionMs || 0) / 1000);
+      const rawDurSec =
+        typeof event.durationSec === 'number' && event.durationSec > 0
+          ? event.durationSec > 10000
+            ? event.durationSec / 1000
+            : event.durationSec
+          : typeof event.durationMs === 'number' && event.durationMs > 1000
+          ? event.durationMs / 1000
+          : 0;
+      const evtDurSec = rawDurSec > 1 ? rawDurSec : 0;
+      if (evtDurSec > 0) {
+        engineDurationRef.current = evtDurSec;
+      }
+
+      if (event.state === 'LOADING' || event.isPrepared === false) {
+        if (rawPosSec <= 0.1) {
+          seekGuardRef.current = null;
+        }
+        engineIsLoadingRef.current = true;
+        engineIsPlayingRef.current = event.isPlaying !== false;
+        setNativePlaybackFlags({
+          isPrepared: false,
+          isBuffering: event.isBuffering !== false,
+        });
+        lastEngineTimePushAtRef.current = Date.now();
+        lastEngineTimePushValRef.current = 0;
+        setEngineState((prev) => ({
+          ...prev,
+          isLoading: true,
+          isPlaying: event.isPlaying !== false,
+          currentTime: 0,
+          ...(evtDurSec > 0 ? { duration: evtDurSec } : {}),
+        }));
+        return;
+      }
+
       const guard = seekGuardRef.current;
       const guardLocked = Boolean(
         guard && Date.now() < guard.expiresAt && Math.abs(rawPosSec - guard.targetSec) > 2.5
@@ -1258,18 +1312,14 @@ export default function App() {
           event.state !== 'IDLE' &&
           event.state !== 'ENDED' &&
           event.state !== 'ERROR');
-      const evtDurSec =
-        typeof event.durationSec === 'number' && event.durationSec > 1
-          ? event.durationSec
-          : typeof event.durationMs === 'number' && event.durationMs > 1000
-          ? event.durationMs / 1000
-          : 0;
-      if (evtDurSec > 0) {
-        engineDurationRef.current = evtDurSec;
-      }
+
       if (isPlayingReady) {
         engineIsLoadingRef.current = false;
         engineIsPlayingRef.current = true;
+        setNativePlaybackFlags({
+          isPrepared: true,
+          isBuffering: Boolean(event.isBuffering),
+        });
         setEngineState((prev) => {
           const nextDur = evtDurSec > 0 ? evtDurSec : prev.duration;
           const clampedPos = nextDur > 0 ? Math.min(posSec, nextDur) : posSec;
@@ -1287,6 +1337,23 @@ export default function App() {
             ...prev,
             isLoading: false,
             isPlaying: true,
+            currentTime: clampedPos,
+            ...(nextDur > 0 ? { duration: nextDur } : {}),
+          };
+        });
+      } else if (event.state === 'PAUSED') {
+        engineIsLoadingRef.current = false;
+        engineIsPlayingRef.current = false;
+        setNativePlaybackFlags({ isPrepared: true, isBuffering: false });
+        setEngineState((prev) => {
+          const nextDur = evtDurSec > 0 ? evtDurSec : prev.duration;
+          const clampedPos = nextDur > 0 ? Math.min(posSec, nextDur) : posSec;
+          lastEngineTimePushAtRef.current = Date.now();
+          lastEngineTimePushValRef.current = clampedPos;
+          return {
+            ...prev,
+            isLoading: false,
+            isPlaying: false,
             currentTime: clampedPos,
             ...(nextDur > 0 ? { duration: nextDur } : {}),
           };
@@ -1541,6 +1608,10 @@ export default function App() {
           tasteProfileRef.current = nextProfile;
           setTasteProfile(nextProfile);
         }
+        if (!session.completed75 && effectiveDur > 20 && session.maxSec / effectiveDur >= 0.75) {
+          session.completed75 = true;
+          recordSessionEngagement(track, 'complete');
+        }
         if (!session.credited && effectiveDur > 20 && session.maxSec / effectiveDur > 0.7) {
           session.credited = true;
           setUserTaste(recordTrackCompletionOrLike(track, engineEffectRef.current, null));
@@ -1644,6 +1715,7 @@ export default function App() {
       tasteProfileRef.current = nextProfile;
       setTasteProfile(nextProfile);
       if (!wasLiked) {
+        recordSessionEngagement(track, 'like');
         setUserTaste(recordTrackCompletionOrLike(track, engineState.effect, null));
       }
     },
@@ -1686,12 +1758,16 @@ export default function App() {
   ]);
 
   const topUpQueueTailInBackground = useCallback(
-    (seedTrack: Track, contextId: number) => {
-      if (queueIsCustomPlaylistRef.current || queueTopUpInFlightRef.current) return;
-      if (typeof document !== 'undefined' && document.hidden) return;
+    (seedTrack: Track, contextId: number, allowWhenHidden = false): Promise<void> => {
+      if (queueIsCustomPlaylistRef.current || queueTopUpInFlightRef.current) {
+        return Promise.resolve();
+      }
+      if (!allowWhenHidden && typeof document !== 'undefined' && document.hidden) {
+        return Promise.resolve();
+      }
       queueTopUpInFlightRef.current = true;
 
-      void Promise.allSettled([
+      return Promise.allSettled([
         fetchCohesiveSmartNextCandidates(
           seedTrack,
           recentTrackIdsRef.current,
@@ -1822,11 +1898,15 @@ export default function App() {
         }
         if (!prevSession.credited && !prevSession.penalized && prevSession.maxSec < 15) {
           prevSession.penalized = true;
-          recordSessionSkipPenalty(prevTrack);
+          const skipResult = recordSessionSkipPenalty(prevTrack, prevSession.maxSec);
           setUserTaste(recordTrackQuickSkip(prevTrack, null));
           const isBurstSkip = Date.now() - lastTrackDispatchAtRef.current < 350;
           if (!isBurstSkip && !queueIsCustomPlaylistRef.current && queueRef.current.length > 1) {
-            const remainingPool = queueRef.current.filter((t) => t.id !== track.id);
+            const cooldownActive =
+              skipResult.artistCooldownTriggered || skipResult.subGenreCooldownTriggered;
+            const remainingPool = queueRef.current.filter(
+              (t) => t.id !== track.id && !(cooldownActive && isTrackInSessionCooldown(t))
+            );
             const reranked = buildCohesiveSmartQueue(
               track,
               remainingPool,
@@ -1838,6 +1918,38 @@ export default function App() {
             currentQueueIndexRef.current = 0;
             syncQueue(reranked);
             void setUpNextQueue([]);
+            if (cooldownActive || reranked.length - 1 < 6) {
+              const pivotCtxId = queueContextIdRef.current;
+              void fetchCohesiveSmartNextCandidates(
+                track,
+                recentTrackIdsRef.current,
+                recentCoreTitlesRef.current,
+                tasteProfileRef.current,
+                skipResult.adjacentSubGenres
+              )
+                .then((freshCands) => {
+                  if (pivotCtxId !== queueContextIdRef.current) return;
+                  if (currentTrackRef.current?.id !== track.id) return;
+                  if (freshCands.length === 0) return;
+                  const curIdx = currentQueueIndexRef.current;
+                  const curUpcoming = queueRef.current.slice(Math.max(1, curIdx + 1));
+                  const nonCooldownUpcoming = curUpcoming.filter(
+                    (t) => !isTrackInSessionCooldown(t)
+                  );
+                  const merged = buildCohesiveSmartQueue(
+                    track,
+                    [...nonCooldownUpcoming, ...freshCands],
+                    recentTrackIdsRef.current,
+                    15,
+                    recentCoreTitlesRef.current,
+                    tasteProfileRef.current
+                  ).slice(1);
+                  if (merged.length > 0) {
+                    syncQueue([track, ...merged]);
+                  }
+                })
+                .catch(() => {});
+            }
           }
         }
       }
@@ -1845,7 +1957,7 @@ export default function App() {
       if (prevTrack && prevTrack.id !== track.id) {
         if ((options?.direction ?? 1) === 1) {
           historyStackRef.current = pushPlayHistoryTrack(historyStackRef.current, prevTrack);
-          savePlayHistoryStack(historyStackRef.current);
+          persistAndSyncPlayHistory(historyStackRef.current);
         }
         playedTrackIdsRef.current.add(prevTrack.id);
         const prevTitleKey = normalizeTitleDedupeKey(prevTrack.title, prevTrack.artist);
@@ -1879,6 +1991,7 @@ export default function App() {
         duration: track.duration || 210,
         started: false,
         completed65: false,
+        completed75: false,
         credited: false,
         penalized: false,
         earlySkipPenalized: false,
@@ -1904,6 +2017,7 @@ export default function App() {
       engineDurationRef.current = optimisticDur;
       engineIsLoadingRef.current = true;
       engineIsPlayingRef.current = true;
+      setNativePlaybackFlags({ isPrepared: false, isBuffering: true });
       setEngineState((prev) => ({
         ...prev,
         currentTime: 0,
@@ -2199,6 +2313,13 @@ export default function App() {
               finalError = playErr;
             }
           }
+          if (
+            requestGen !== playGenerationRef.current ||
+            controller.signal.aborted ||
+            sessionId !== playSessionIdRef.current
+          ) {
+            return;
+          }
           userIntentPlayRef.current = false;
           shouldAutoPlayRef.current = false;
           userActionIntentRef.current = null;
@@ -2211,9 +2332,6 @@ export default function App() {
             isPlaying: false,
             currentTime: 0,
           }));
-          if (isNativeAndroidPlatform()) {
-            pauseNativeStream();
-          }
           const reason =
             finalError instanceof Error
               ? finalError.message
@@ -2310,6 +2428,7 @@ export default function App() {
         currentQueueIndexRef.current = startIdx >= 0 ? startIdx : 0;
         syncQueue(playlistQueue);
       } else {
+        resetSessionVibe(track);
         const seedRegion = detectLanguageRegion(track);
         const starterPool = Object.values(STARTER_TRACKS_BY_MOOD).flat();
         const rawPool = [
@@ -2436,7 +2555,8 @@ export default function App() {
             if (
               signal?.aborted ||
               !resolved?.streamUrl ||
-              !/^https?:\/\//i.test(resolved.streamUrl)
+              !/^https?:\/\//i.test(resolved.streamUrl) ||
+              (!queueIsCustomPlaylistRef.current && !isVerifiedFullLengthVocalTrack(resolved))
             ) {
               continue;
             }
@@ -2882,7 +3002,7 @@ export default function App() {
 
     if (poppedPrev) {
       historyStackRef.current = remainingHistory;
-      savePlayHistoryStack(remainingHistory);
+      persistAndSyncPlayHistory(remainingHistory);
 
       if (cur && cur.id !== poppedPrev.id) {
         if (upNextReturnStackRef.current[0]?.id !== cur.id) {
@@ -2919,7 +3039,7 @@ export default function App() {
     }
 
     historyStackRef.current = remainingHistory;
-    savePlayHistoryStack(remainingHistory);
+    persistAndSyncPlayHistory(remainingHistory);
 
     const step = resolvePrevQueueStep({
       queue: activeQueue,
@@ -2950,7 +3070,13 @@ export default function App() {
   }, [handleNextTrack]);
 
   const reconcileNativeAdvancedTrack = useCallback(
-    async (explicitEvent?: NativeTrackAdvancedEvent | NativeTakeoverSnapshot | null) => {
+    async (
+      explicitEvent?:
+        | NativeTrackAdvancedEvent
+        | NativeTrackChangedEvent
+        | NativeTakeoverSnapshot
+        | null
+    ) => {
       if (!isNativeAndroidPlatform()) return;
       const snapshot = explicitEvent ?? (await getActiveTrackState());
       if (!snapshot) return;
@@ -2958,10 +3084,25 @@ export default function App() {
         return;
       }
 
+      const nativeEvent = snapshot as Partial<NativeTrackChangedEvent>;
+      const eventTrackMeta = nativeEvent.track;
+      const evtSource = (nativeEvent.source || '').trim();
+      const isNativeInitiatedSource =
+        evtSource === 'notification' ||
+        evtSource === 'dynamic_island' ||
+        evtSource === 'media_session' ||
+        evtSource === 'auto_next' ||
+        evtSource === 'skip_recovery';
+
       const cur = currentTrackRef.current;
-      const snapTrackId = (snapshot.trackId || '').trim();
-      const snapTitle = (snapshot.title || '').trim();
-      const snapArtist = (snapshot.artist || '').trim();
+      const snapTrackId = (
+        snapshot.trackId ||
+        eventTrackMeta?.id ||
+        eventTrackMeta?.trackId ||
+        ''
+      ).trim();
+      const snapTitle = (snapshot.title || eventTrackMeta?.title || '').trim();
+      const snapArtist = (snapshot.artist || eventTrackMeta?.artist || '').trim();
       const snapTitleLower = snapTitle.toLowerCase();
       const snapSessionId = Number(snapshot.sessionId || snapshot.playSessionId || 0);
 
@@ -2979,13 +3120,110 @@ export default function App() {
         if (snapSessionId > playSessionIdRef.current) {
           playSessionIdRef.current = snapSessionId;
         }
+        const snapDurFromMs =
+          typeof snapshot.durationMs === 'number' && snapshot.durationMs > 1000
+            ? snapshot.durationMs / 1000
+            : 0;
+        const snapDurFromSec =
+          typeof snapshot.durationSec === 'number' && snapshot.durationSec > 0
+            ? snapshot.durationSec > 10000
+              ? snapshot.durationSec / 1000
+              : snapshot.durationSec
+            : 0;
+        const sameDurSec = snapDurFromSec || snapDurFromMs || engineDurationRef.current || 0;
+        const snapState = 'state' in snapshot ? snapshot.state : undefined;
+        const snapPrepared = snapshot.isPrepared !== false && snapState !== 'LOADING';
+        const snapBuffering = Boolean(snapshot.isBuffering ?? !snapPrepared);
+        const samePosRaw = !snapPrepared ? 0 : Math.max(0, (snapshot.positionMs || 0) / 1000);
+        const samePosSec = sameDurSec > 0 ? Math.min(samePosRaw, sameDurSec) : samePosRaw;
+        const explicitlyPaused = nativeEvent.userExplicitlyPaused === true;
+        const samePlaying =
+          typeof snapshot.isPlaying === 'boolean'
+            ? snapshot.isPlaying
+            : nativeEvent.userExplicitlyPaused === false
+            ? true
+            : explicitlyPaused
+            ? false
+            : engineIsPlayingRef.current;
+
+        if (typeof nativeEvent.userExplicitlyPaused === 'boolean') {
+          userIntentPlayRef.current = !nativeEvent.userExplicitlyPaused;
+          shouldAutoPlayRef.current = !nativeEvent.userExplicitlyPaused;
+          markUserToggleAction(!nativeEvent.userExplicitlyPaused);
+        }
+
+        if (sameDurSec > 0) {
+          engineDurationRef.current = sameDurSec;
+        }
+        engineIsLoadingRef.current = !snapPrepared;
+        engineIsPlayingRef.current = samePlaying;
+        setNativePlaybackFlags({ isPrepared: snapPrepared, isBuffering: snapBuffering });
+        lastEngineTimePushAtRef.current = Date.now();
+        lastEngineTimePushValRef.current = samePosSec;
+        setEngineState((prev) => ({
+          ...prev,
+          isLoading: !snapPrepared,
+          isPlaying: samePlaying,
+          currentTime: samePosSec,
+          ...(sameDurSec > 0 ? { duration: sameDurSec } : {}),
+        }));
+        stampLocalMonotonicClock(
+          Math.round(samePosSec * 1000),
+          samePlaying,
+          1,
+          !snapPrepared
+        );
+        publishPlaybackProgress(samePosSec, sameDurSec, cur?.id);
+        soundclubEngine.syncExternalNativeTrack({
+          track: cur!,
+          sessionId: snapSessionId > 0 ? snapSessionId : playSessionIdRef.current,
+          positionSec: samePosSec,
+          durationSec: sameDurSec,
+          isPlaying: samePlaying,
+          isLoading: !snapPrepared,
+        });
         return;
       }
-      if (snapSessionId > 0 && snapSessionId < playSessionIdRef.current && Date.now() - lastTrackDispatchAtRef.current < 1500) {
+      if (
+        !isNativeInitiatedSource &&
+        snapSessionId > 0 &&
+        snapSessionId < playSessionIdRef.current &&
+        Date.now() - lastTrackDispatchAtRef.current < 1500
+      ) {
+        return;
+      }
+      if (snapSessionId > 0 && snapSessionId < playSessionIdRef.current && cur) {
         return;
       }
 
       const activeQueue = queueRef.current;
+      const mapNativeItemToTrack = (item: NativeUpNextQueueItem): Track => {
+        const existing =
+          activeQueue.find((t) => t.id === item.trackId) ||
+          historyStackRef.current.find((t) => t.id === item.trackId) ||
+          (cur && cur.id === item.trackId ? cur : undefined);
+        const itemDurSec =
+          typeof item.durationSec === 'number' && item.durationSec > 0
+            ? Math.round(item.durationSec)
+            : typeof item.durationMs === 'number' && item.durationMs > 1000
+            ? Math.round(item.durationMs / 1000)
+            : existing?.officialDuration || existing?.duration || 180;
+        return {
+          ...(existing || {}),
+          id: item.trackId || existing?.id || `native_q_${Date.now()}`,
+          title: (item.title || existing?.title || 'Soundway').trim(),
+          artist: (item.artist || existing?.artist || 'Pemutar Musik').trim(),
+          album: (item.album || existing?.album || 'Soundway').trim(),
+          artworkUrl: item.artworkUrl || existing?.artworkUrl || '',
+          streamUrl: item.streamUrl || existing?.streamUrl || '',
+          ...(item.backupUrls?.length ? { fallbackUrls: item.backupUrls } : {}),
+          ...(item.headers ? { streamHeaders: item.headers } : {}),
+          duration: itemDurSec,
+          officialDuration: itemDurSec > 45 ? itemDurSec : existing?.officialDuration,
+          source: existing?.source || cur?.source || 'itunes',
+        };
+      };
+
       let matchedIndex = -1;
       if (snapTrackId) {
         matchedIndex = activeQueue.findIndex((t) => t.id === snapTrackId);
@@ -3007,10 +3245,16 @@ export default function App() {
       const durFromMs =
         typeof snapshot.durationMs === 'number' && snapshot.durationMs > 1000
           ? Math.round(snapshot.durationMs / 1000)
+          : typeof eventTrackMeta?.durationMs === 'number' && eventTrackMeta.durationMs > 1000
+          ? Math.round(eventTrackMeta.durationMs / 1000)
           : 0;
       const durFromSec =
-        typeof snapshot.durationSec === 'number' && snapshot.durationSec > 1
-          ? Math.round(snapshot.durationSec)
+        typeof snapshot.durationSec === 'number' && snapshot.durationSec > 0
+          ? Math.round(
+              snapshot.durationSec > 10000 ? snapshot.durationSec / 1000 : snapshot.durationSec
+            )
+          : typeof eventTrackMeta?.duration === 'number' && eventTrackMeta.duration > 0
+          ? Math.round(eventTrackMeta.duration)
           : 0;
 
       const baseTrack: Track =
@@ -3020,12 +3264,16 @@ export default function App() {
               id: snapTrackId || `native_adv_${Date.now()}`,
               title: snapTitle || 'Soundway',
               artist: snapArtist || 'Pemutar Musik',
-              album: (snapshot.album || 'Soundway').trim() || 'Soundway',
-              artworkUrl: snapshot.artworkUrl || '',
-              streamUrl: snapshot.streamUrl || '',
+              album: (snapshot.album || eventTrackMeta?.album || 'Soundway').trim() || 'Soundway',
+              artworkUrl:
+                snapshot.artworkUrl ||
+                eventTrackMeta?.artworkUrl ||
+                eventTrackMeta?.artwork ||
+                '',
+              streamUrl: snapshot.streamUrl || eventTrackMeta?.streamUrl || '',
               duration: durFromSec || durFromMs || 180,
               officialDuration: durFromSec || durFromMs || undefined,
-              source: cur?.source || 'itunes',
+              source: eventTrackMeta?.source || cur?.source || 'itunes',
             };
 
       const durSec =
@@ -3034,17 +3282,33 @@ export default function App() {
         baseTrack.officialDuration ||
         baseTrack.duration ||
         0;
+      const resolvedArt =
+        baseTrack.artworkUrl ||
+        snapshot.artworkUrl ||
+        eventTrackMeta?.artworkUrl ||
+        eventTrackMeta?.artwork ||
+        '';
+      const resolvedStream = snapshot.streamUrl || eventTrackMeta?.streamUrl || baseTrack.streamUrl;
       const hydratedTrack: Track = {
         ...baseTrack,
-        ...(snapshot.artworkUrl && !baseTrack.artworkUrl ? { artworkUrl: snapshot.artworkUrl } : {}),
-        ...(snapshot.streamUrl ? { streamUrl: snapshot.streamUrl } : {}),
+        ...(resolvedArt ? { artworkUrl: resolvedArt } : {}),
+        ...(resolvedStream ? { streamUrl: resolvedStream } : {}),
         ...(durSec > 45 ? { duration: durSec, officialDuration: durSec } : {}),
       };
 
       const isNativePrevAdvance = Boolean(
-        explicitEvent && 'isPrevious' in explicitEvent && explicitEvent.isPrevious
+        (explicitEvent && 'isPrevious' in explicitEvent && explicitEvent.isPrevious) ||
+          nativeEvent.isPrevious
       );
-      if (cur && cur.id !== hydratedTrack.id) {
+      if (isNativeInitiatedSource && Array.isArray(nativeEvent.playHistoryStack)) {
+        const mappedHistory = nativeEvent.playHistoryStack
+          .filter((item) => item && (item.trackId || item.title))
+          .map(mapNativeItemToTrack);
+        if (mappedHistory.length > 0 || isNativePrevAdvance) {
+          historyStackRef.current = mappedHistory.slice(-50);
+          savePlayHistoryStack(historyStackRef.current);
+        }
+      } else if (cur && cur.id !== hydratedTrack.id) {
         if (isNativePrevAdvance) {
           const stackTop = historyStackRef.current[historyStackRef.current.length - 1];
           if (stackTop && stackTop.id === hydratedTrack.id) {
@@ -3062,6 +3326,9 @@ export default function App() {
           historyStackRef.current = pushPlayHistoryTrack(historyStackRef.current, cur);
           savePlayHistoryStack(historyStackRef.current);
         }
+      }
+
+      if (cur && cur.id !== hydratedTrack.id) {
         playedTrackIdsRef.current.add(cur.id);
         const prevKey = normalizeTitleDedupeKey(cur.title, cur.artist);
         if (prevKey) playedNormalizedTitlesRef.current.add(prevKey);
@@ -3071,7 +3338,19 @@ export default function App() {
       const curKey = normalizeTitleDedupeKey(hydratedTrack.title, hydratedTrack.artist);
       if (curKey) playedNormalizedTitlesRef.current.add(curKey);
 
-      if (isNativePrevAdvance && !queueIsCustomPlaylistRef.current) {
+      if (isNativeInitiatedSource && Array.isArray(nativeEvent.upNextQueue) && nativeEvent.upNextQueue.length > 0) {
+        const nativeUpcoming = nativeEvent.upNextQueue
+          .filter((item) => item && item.trackId && item.trackId !== hydratedTrack.id)
+          .map(mapNativeItemToTrack);
+        const nativeUpcomingIds = new Set<string>([
+          hydratedTrack.id,
+          ...nativeUpcoming.map((t) => t.id),
+        ]);
+        const tailLocal = activeQueue.filter((t) => !nativeUpcomingIds.has(t.id));
+        const nextQueue = [hydratedTrack, ...nativeUpcoming, ...tailLocal];
+        currentQueueIndexRef.current = 0;
+        syncQueue(nextQueue);
+      } else if (isNativePrevAdvance && !queueIsCustomPlaylistRef.current) {
         const excludedIds = new Set<string>([
           hydratedTrack.id,
           ...upNextReturnStackRef.current.map((t) => t.id),
@@ -3097,12 +3376,33 @@ export default function App() {
       playAbortControllerRef.current?.abort();
       lastTrackDispatchAtRef.current = Date.now();
 
+      const explicitlyPaused = nativeEvent.userExplicitlyPaused === true;
       const resolvedPlaying =
-        typeof snapshot.isPlaying === 'boolean' ? snapshot.isPlaying : true;
-      const rawResolvedPos =
-        explicitEvent && 'positionMs' in explicitEvent && !('takeoverActive' in explicitEvent)
-          ? 0
-          : Math.max(0, (snapshot.positionMs || 0) / 1000);
+        typeof snapshot.isPlaying === 'boolean'
+          ? snapshot.isPlaying
+          : nativeEvent.userExplicitlyPaused === false
+          ? true
+          : !explicitlyPaused;
+      if (typeof nativeEvent.userExplicitlyPaused === 'boolean') {
+        userIntentPlayRef.current = !nativeEvent.userExplicitlyPaused;
+        shouldAutoPlayRef.current = !nativeEvent.userExplicitlyPaused;
+        markUserToggleAction(!nativeEvent.userExplicitlyPaused);
+      } else if (resolvedPlaying) {
+        userIntentPlayRef.current = true;
+        shouldAutoPlayRef.current = true;
+        markUserToggleAction(true);
+      }
+
+      const snapState = 'state' in snapshot ? snapshot.state : undefined;
+      const snapPrepared = snapshot.isPrepared !== false && snapState !== 'LOADING';
+      const snapBuffering = Boolean(snapshot.isBuffering ?? !snapPrepared);
+      const rawResolvedPos = !snapPrepared
+        ? 0
+        : isNativeInitiatedSource
+        ? Math.max(0, (snapshot.positionMs || 0) / 1000)
+        : explicitEvent && 'positionMs' in explicitEvent && !('takeoverActive' in explicitEvent)
+        ? 0
+        : Math.max(0, (snapshot.positionMs || 0) / 1000);
       const resolvedPosSec = durSec > 0 ? Math.min(rawResolvedPos, durSec) : rawResolvedPos;
 
       seekGuardRef.current = null;
@@ -3115,20 +3415,23 @@ export default function App() {
         duration: durSec || 210,
         started: resolvedPosSec > 3,
         completed65: false,
+        completed75: false,
         credited: false,
         penalized: false,
         earlySkipPenalized: false,
-        ready: true,
+        ready: snapPrepared,
       };
 
+      setTrackTransitionDir(isNativePrevAdvance ? -1 : 1);
       currentTrackRef.current = hydratedTrack;
       setCurrentTrack(hydratedTrack);
       engineDurationRef.current = durSec;
-      engineIsLoadingRef.current = false;
+      engineIsLoadingRef.current = !snapPrepared;
       engineIsPlayingRef.current = resolvedPlaying;
+      setNativePlaybackFlags({ isPrepared: snapPrepared, isBuffering: snapBuffering });
       setEngineState((prev) => ({
         ...prev,
-        isLoading: false,
+        isLoading: !snapPrepared,
         isPlaying: resolvedPlaying,
         currentTime: resolvedPosSec,
         duration: durSec || (hydratedTrack as Track & { durationSec?: number }).durationSec || hydratedTrack.officialDuration || hydratedTrack.duration || 0,
@@ -3137,10 +3440,17 @@ export default function App() {
         Math.round(resolvedPosSec * 1000),
         resolvedPlaying,
         1,
-        false
+        !snapPrepared
       );
       publishPlaybackProgress(resolvedPosSec, durSec, hydratedTrack.id);
-      soundclubEngine.applyExternalNativeState(resolvedPlaying);
+      soundclubEngine.syncExternalNativeTrack({
+        track: hydratedTrack,
+        sessionId: newSessionId,
+        positionSec: resolvedPosSec,
+        durationSec: durSec,
+        isPlaying: resolvedPlaying,
+        isLoading: !snapPrepared,
+      });
       syncMediaSessionMetadata(hydratedTrack, resolvedPlaying);
       syncMediaSessionPosition(durSec, resolvedPosSec, 1);
 
@@ -3226,13 +3536,13 @@ export default function App() {
         (matchedIndex < 0 ||
           countCohesiveUnplayedTracks(
             hydratedTrack,
-            activeQueue.slice(Math.max(0, matchedIndex + 1)),
+            queueRef.current.slice(Math.max(0, currentQueueIndexRef.current + 1)),
             recentTrackIdsRef.current,
             recentCoreTitlesRef.current
           ) < 6) &&
         !queueIsCustomPlaylistRef.current
       ) {
-        topUpQueueTailInBackground(hydratedTrack, queueContextIdRef.current);
+        void topUpQueueTailInBackground(hydratedTrack, queueContextIdRef.current, true);
       }
     },
     [pushRecentTrackId, syncQueue, topUpQueueTailInBackground]
@@ -3386,7 +3696,12 @@ export default function App() {
           ) || null;
       const nextTrack = nextItem && nextItem.id !== track.id ? nextItem : null;
       const nextCached = nextTrack ? getCachedPlayableTrack(nextTrack) : null;
-      if (clock.isPlaying) {
+      const isNativeActiveOrTransitioning =
+        clock.isPlaying ||
+        (soundclubEngine.isNativeAndroidBackend() &&
+          userIntentPlayRef.current &&
+          (engineIsPlayingRef.current || engineIsLoadingRef.current));
+      if (isNativeActiveOrTransitioning) {
         syncMediaSessionMetadata(track, true);
         syncMediaSessionPosition(dur, clock.time, effectiveRate);
         syncNativePlaybackState(track, {
@@ -3536,6 +3851,23 @@ export default function App() {
         }
       }
     };
+    const handleQueueRefillRequest = async (_event: NativeQueueRefillEvent) => {
+      const seed = currentTrackRef.current;
+      if (!seed) return;
+      try {
+        if (!queueIsCustomPlaylistRef.current) {
+          const curIdx = currentQueueIndexRef.current;
+          const remaining = queueRef.current.slice(Math.max(0, curIdx + 1));
+          if (remaining.length < 5) {
+            await topUpQueueTailInBackground(seed, queueContextIdRef.current, true);
+          }
+        }
+        await refreshUpcomingQueueStreams(currentTrackRef.current || seed, queueRef.current);
+      } catch {
+        // ignore background refill errors
+      }
+    };
+    syncNativeHistoryStack(historyStackRef.current);
     void reconcileNativeAdvancedTrack();
     document.addEventListener('visibilitychange', syncBackgroundMediaSession);
     window.addEventListener('blur', syncBackgroundMediaSession);
@@ -3543,6 +3875,23 @@ export default function App() {
     const unsubAppActive = registerNativeAppActiveListener(handleNativeResume);
     const unsubFreshStream = registerNativeFreshStreamRequestListener((event) => {
       void handleFreshStreamRequest(event);
+    });
+    const unsubNativeTrackChanged = registerNativeTrackChangedListener((event) => {
+      const src = (event.source || '').trim();
+      const isNativeDriven =
+        src === 'notification' ||
+        src === 'dynamic_island' ||
+        src === 'media_session' ||
+        src === 'auto_next' ||
+        src === 'skip_recovery';
+      const activeId = currentTrackRef.current?.id || '';
+      const evtId = (event.trackId || '').trim();
+      if (isNativeDriven || (evtId && evtId !== activeId)) {
+        void reconcileNativeAdvancedTrack(event);
+      }
+    });
+    const unsubQueueRefill = registerNativeQueueRefillRequestListener((event) => {
+      void handleQueueRefillRequest(event);
     });
     const unsubScreenState = registerNativeScreenStateListener((event) => {
       if (event.isScreenOn) {
@@ -3558,9 +3907,11 @@ export default function App() {
       window.removeEventListener('soundway:resume', handleNativeResume);
       unsubAppActive();
       unsubFreshStream();
+      unsubNativeTrackChanged();
+      unsubQueueRefill();
       unsubScreenState();
     };
-  }, [engineState.duration, reconcileNativeAdvancedTrack, refreshUpcomingQueueStreams]);
+  }, [engineState.duration, reconcileNativeAdvancedTrack, refreshUpcomingQueueStreams, topUpQueueTailInBackground]);
 
   const renderPipWindowContent = useCallback(
     (pipWin: Window) => {
@@ -4065,6 +4416,8 @@ export default function App() {
                 transitionDirection={trackTransitionDir}
                 isPlaying={engineState.isPlaying}
                 isLoading={engineState.isLoading}
+                isPrepared={isNativeAndroid ? nativePlaybackFlags.isPrepared : !engineState.isLoading}
+                isBuffering={isNativeAndroid ? nativePlaybackFlags.isBuffering : engineState.isLoading}
                 currentTime={engineState.currentTime}
                 duration={
                   engineState.duration > 0
