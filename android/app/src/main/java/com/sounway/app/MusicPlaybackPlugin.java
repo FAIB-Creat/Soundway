@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.net.ConnectivityManager;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
@@ -960,6 +961,32 @@ public class MusicPlaybackPlugin extends Plugin {
                 sendIfServiceActive(ctx, intent);
             }
             call.resolve();
+        } catch (Throwable e) {
+            try {
+                call.reject(e.getMessage() != null ? e.getMessage() : "Plugin error");
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    @PluginMethod
+    public void isMeteredNetwork(PluginCall call) {
+        boolean metered = false;
+        try {
+            Context ctx = getContext() != null ? getContext() : getActivity();
+            if (ctx != null) {
+                ConnectivityManager cm = (ConnectivityManager) ctx.getApplicationContext()
+                    .getSystemService(Context.CONNECTIVITY_SERVICE);
+                if (cm != null) {
+                    metered = cm.isActiveNetworkMetered();
+                }
+            }
+        } catch (Throwable ignored) {
+            metered = false;
+        }
+        try {
+            JSObject ret = new JSObject();
+            ret.put("metered", metered);
+            call.resolve(ret);
         } catch (Throwable e) {
             try {
                 call.reject(e.getMessage() != null ? e.getMessage() : "Plugin error");

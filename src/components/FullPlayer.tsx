@@ -20,7 +20,11 @@ import {
   Zap,
 } from 'lucide-react';
 import { soundclubEngine } from '../audio/soundclubEngine';
-import { extractIntroSkipSec } from '../services/audioResolver';
+import {
+  extractIntroSkipSec,
+  isAppIdlePaused,
+  optimizeArtworkUrl,
+} from '../services/audioResolver';
 import {
   LYRIC_SYNC_OFFSET_EVENT,
   alignLyricsToAudioDuration,
@@ -70,7 +74,7 @@ function InstantCoverImage({
 
   useEffect(() => subscribeCoverBlobReady(() => setBlobTick((n) => n + 1)), []);
 
-  const resolvedSrc = resolveCoverDisplayUrl(src);
+  const resolvedSrc = optimizeArtworkUrl(resolveCoverDisplayUrl(src), 500);
   if (failed) {
     return (
       <div
@@ -930,6 +934,10 @@ export function FullPlayer({
       setLyricsLoading(false);
       return;
     }
+    if (isAppIdlePaused()) {
+      setLyricsLoading(false);
+      return;
+    }
 
     const controller = new AbortController();
     setLyricsLoading(true);
@@ -973,7 +981,7 @@ export function FullPlayer({
   }, [activeSyncedLines]);
 
   useEffect(() => {
-    if (!lyricsOpen || !translateIdEnabled || lyricSourceLines.length === 0) {
+    if (!lyricsOpen || !translateIdEnabled || lyricSourceLines.length === 0 || isAppIdlePaused()) {
       setTranslationLoading(false);
       return;
     }

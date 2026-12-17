@@ -6,6 +6,12 @@ import {
   scoreCandidateTaste,
   type TasteProfileState,
 } from './tasteProfileService';
+import {
+  canPerformNetworkRequest,
+  isAppIdlePaused,
+  optimizeArtworkUrl,
+  registerBackgroundAbortController,
+} from './audioResolver';
 
 export type SmartQueueGenre =
   | 'indo_ballad'
@@ -2111,6 +2117,7 @@ async function fetchJsonSmart(
   timeoutMs = 2800,
   init?: RequestInit
 ): Promise<unknown> {
+  if (isAppIdlePaused()) return null;
   if (typeof Capacitor !== 'undefined' && Capacitor.isNativePlatform?.() && CapacitorHttp) {
     try {
       const method = (init?.method || 'GET').toUpperCase();
@@ -2133,12 +2140,14 @@ async function fetchJsonSmart(
         return typeof res.data === 'string' ? JSON.parse(res.data) : res.data;
       }
     } catch {
+      if (isAppIdlePaused()) return null;
       // fall through to fetch
     }
   }
 
-  if (typeof fetch !== 'function') return null;
+  if (typeof fetch !== 'function' || isAppIdlePaused()) return null;
   const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const unregisterBg = ctrl ? registerBackgroundAbortController(ctrl) : null;
   const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
   try {
     const res = await fetch(url, {
@@ -2150,6 +2159,7 @@ async function fetchJsonSmart(
   } catch {
     return null;
   } finally {
+    unregisterBg?.();
     if (timer) clearTimeout(timer);
   }
 }
@@ -2183,7 +2193,7 @@ async function queryItunesDynamicTracks(
     const artist = (item.artistName || '').trim();
     const durSec = Math.round((item.trackTimeMillis || 0) / 1000);
     if (!title || !artist || durSec < 125 || durSec > 360) continue;
-    const art = (item.artworkUrl100 || '').replace('100x100bb', '600x600bb');
+    const art = optimizeArtworkUrl(item.artworkUrl100 || '', 256);
     const track: Track = {
       id: `smart_it_${item.trackId || Math.abs(title.length * 997)}`,
       title,
@@ -2386,10 +2396,12 @@ export async function fetchYoutubeMusicUpNextRadio(
         const durSec = durLabel ? parseDurationLabelSec(durLabel) : 200;
         const thumbs = (panel.thumbnail as { thumbnails?: Array<{ url?: string }> } | undefined)
           ?.thumbnails;
-        const artwork =
+        const artwork = optimizeArtworkUrl(
           (Array.isArray(thumbs) && thumbs.length > 0
             ? thumbs[thumbs.length - 1]?.url
-            : '') || `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`;
+            : '') || `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`,
+          256
+        );
 
         if (title && artist && durSec >= 95 && durSec <= 420) {
           seenVid.add(vid);
@@ -2455,7 +2467,10 @@ function normalizeDeezerRadioTrack(item: DeezerApiTrackItem): Track | null {
   const title = (item.title || '').trim();
   const artist = (item.artist?.name || '').trim();
   const dur = typeof item.duration === 'number' ? Math.round(item.duration) : 0;
-  const art = item.album?.cover_xl || item.album?.cover_big || item.album?.cover_medium || '';
+  const art = optimizeArtworkUrl(
+    item.album?.cover_xl || item.album?.cover_big || item.album?.cover_medium || '',
+    256
+  );
   if (!item.id || !title || !artist || dur < 95 || dur > 420) return null;
   return {
     id: `smart_dz_${item.id}`,
@@ -2552,6 +2567,95 @@ export async function fetchDeezerArtistRadio(
   return out;
 }
 
+const SMART_RADIO_CACHE_KEY = 'soundway_smart_radio_cache_v1';
+const SMART_RADIO_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const MAX_SMART_RADIO_CACHE_SEEDS = 60;
+
+interface CachedRadioGraphEntry {
+  tracks: Track[];
+  consensusCounts: Record<string, number>;
+  boosts: Record<string, number>;
+  expiresAt: number;
+}
+
+const memSmartRadioCache = new Map<string, CachedRadioGraphEntry>();
+const inFlightRadioRequests = new Map<string, Promise<Track[]>>();
+
+function readSmartRadioCache(seedKey: string): CachedRadioGraphEntry | null {
+  const now = Date.now();
+  const mem = memSmartRadioCache.get(seedKey);
+  if (mem && mem.expiresAt > now && Array.isArray(mem.tracks) && mem.tracks.length > 0) {
+    return mem;
+  }
+  memSmartRadioCache.delete(seedKey);
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(SMART_RADIO_CACHE_KEY);
+    if (!raw) return null;
+    const map = JSON.parse(raw) as Record<string, CachedRadioGraphEntry>;
+    const entry = map?.[seedKey];
+    if (!entry || typeof entry.expiresAt !== 'number' || entry.expiresAt <= now) {
+      return null;
+    }
+    if (!Array.isArray(entry.tracks) || entry.tracks.length === 0) {
+      return null;
+    }
+    memSmartRadioCache.set(seedKey, entry);
+    return entry;
+  } catch {
+    return null;
+  }
+}
+
+function writeSmartRadioCache(
+  seedKey: string,
+  tracks: Track[],
+  consensusMap: Map<string, number>,
+  popularityMap: Map<string, number>
+): void {
+  if (!tracks || tracks.length === 0) return;
+  const now = Date.now();
+  const compactTracks: Track[] = tracks.slice(0, 45).map((t) => ({
+    ...t,
+    streamUrl: '',
+    artworkUrl: optimizeArtworkUrl(t.artworkUrl, 256),
+  }));
+  const entry: CachedRadioGraphEntry = {
+    tracks: compactTracks,
+    consensusCounts: Object.fromEntries(consensusMap.entries()),
+    boosts: Object.fromEntries(popularityMap.entries()),
+    expiresAt: now + SMART_RADIO_CACHE_TTL_MS,
+  };
+  if (memSmartRadioCache.has(seedKey)) memSmartRadioCache.delete(seedKey);
+  memSmartRadioCache.set(seedKey, entry);
+  while (memSmartRadioCache.size > MAX_SMART_RADIO_CACHE_SEEDS) {
+    const oldest = memSmartRadioCache.keys().next().value;
+    if (oldest !== undefined) memSmartRadioCache.delete(oldest);
+    else break;
+  }
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const raw = localStorage.getItem(SMART_RADIO_CACHE_KEY);
+    const map: Record<string, CachedRadioGraphEntry> = raw ? JSON.parse(raw) : {};
+    for (const [k, v] of Object.entries(map)) {
+      if (!v || typeof v.expiresAt !== 'number' || v.expiresAt <= now) {
+        delete map[k];
+      }
+    }
+    map[seedKey] = entry;
+    const keys = Object.keys(map);
+    if (keys.length > MAX_SMART_RADIO_CACHE_SEEDS) {
+      keys
+        .sort((a, b) => (map[a]?.expiresAt || 0) - (map[b]?.expiresAt || 0))
+        .slice(0, keys.length - MAX_SMART_RADIO_CACHE_SEEDS)
+        .forEach((k) => delete map[k]);
+    }
+    localStorage.setItem(SMART_RADIO_CACHE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 export async function fetchCohesiveSmartNextCandidates(
   seed: Track,
   recentTrackIds: ReadonlySet<string> | string[],
@@ -2559,7 +2663,7 @@ export async function fetchCohesiveSmartNextCandidates(
   tasteProfile?: TasteProfileState,
   overrideSubGenres?: SmartQueueSubGenre[]
 ): Promise<Track[]> {
-  if (typeof document !== 'undefined' && document.hidden) {
+  if (!canPerformNetworkRequest('radio_prefetch')) {
     return [];
   }
   const activeProfile = tasteProfile || readTasteProfile();
@@ -2571,106 +2675,172 @@ export async function fetchCohesiveSmartNextCandidates(
       : isSubGenreInSessionCooldown(profile.subGenre)
       ? getAdjacentSubGenres(profile.subGenre)[0] || profile.subGenre
       : profile.subGenre;
-  const subGenreQuery = SUBGENRE_QUERIES[effectiveSubGenre] || buildDynamicSubGenreQuery(seed, profile);
-  const dominantGenreQuery =
-    dominantSummary.languageRegion === profile.languageRegion &&
-    !isSubGenreInSessionCooldown(dominantSummary.subGenre)
-      ? SUBGENRE_QUERIES[dominantSummary.subGenre] || subGenreQuery
-      : subGenreQuery;
-  const seedArtist = (seed.artist || '')
-    .split(/\s*(?:,|&|\/|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b)\s*/i)[0]
-    .trim();
 
-  const popularityMap = new Map<string, number>();
-  const relatedHitmakers = getRelatedHitmakerQueries(seed, profile).filter(
-    (name) => !isArtistInSessionCooldown(normalizeArtistKey(name))
-  );
-  const isWestern = profile.languageRegion === 'western';
+  const seedIdKey = normalizeTrackIdentityKey(seed.title, seed.artist) || seed.id;
+  const radioCacheKey = `${seedIdKey}::${profile.languageRegion}::${effectiveSubGenre}`;
 
-  const taggedRequests: Array<{ source: 'ytm' | 'deezer' | 'itunes'; promise: Promise<Track[]> }> = [
-    { source: 'ytm', promise: fetchYoutubeMusicUpNextRadio(seed, popularityMap) },
-    { source: 'deezer', promise: fetchDeezerArtistRadio(seed, popularityMap) },
-  ];
-
-  if (seedArtist && !isArtistInSessionCooldown(normalizeArtistKey(seedArtist))) {
-    taggedRequests.push({
-      source: 'itunes',
-      promise: queryItunesDynamicTracks(seedArtist, 'ID', 25, popularityMap),
-    });
-    if (isWestern) {
-      taggedRequests.push({
-        source: 'itunes',
-        promise: queryItunesDynamicTracks(seedArtist, 'US', 25, popularityMap),
-      });
-    }
-  }
-  for (const hitmaker of relatedHitmakers) {
-    taggedRequests.push({
-      source: 'itunes',
-      promise: queryItunesDynamicTracks(hitmaker, isWestern ? 'US' : 'ID', 25, popularityMap),
-    });
-  }
-  taggedRequests.push({
-    source: 'itunes',
-    promise: queryItunesDynamicTracks(subGenreQuery, 'ID', 25, popularityMap),
-  });
-  if (isWestern) {
-    taggedRequests.push({
-      source: 'itunes',
-      promise: queryItunesDynamicTracks(subGenreQuery, 'US', 25, popularityMap),
-    });
-  }
-  if (dominantGenreQuery && dominantGenreQuery !== subGenreQuery) {
-    taggedRequests.push({
-      source: 'itunes',
-      promise: queryItunesDynamicTracks(dominantGenreQuery, isWestern ? 'US' : 'ID', 25, popularityMap),
-    });
-  }
-
-  const settled = await Promise.allSettled(taggedRequests.map((r) => r.promise));
-
-  const recentSet = toIdSet(recentTrackIds);
-  const recentCoreSet = toCoreTitleSet(recentCoreTitles);
-  const seedCore = extractCoreTitle(seed.title);
-
-  const sourceCoverageByIdentity = new Map<string, Set<string>>();
-  const raw: Track[] = [];
-  for (let i = 0; i < settled.length; i++) {
-    const item = settled[i];
-    const providerTag = taggedRequests[i].source;
-    if (item.status !== 'fulfilled' || !Array.isArray(item.value)) continue;
-    for (const cand of item.value) {
+  const filterAndRankCandidates = (
+    pool: Track[],
+    popularityMap: Map<string, number>,
+    consensusMap: Map<string, number>
+  ): Track[] => {
+    const recentSet = toIdSet(recentTrackIds);
+    const recentCoreSet = toCoreTitleSet(recentCoreTitles);
+    const seedCore = extractCoreTitle(seed.title);
+    const filtered: Track[] = [];
+    for (const cand of pool) {
       if (!cand || !cand.id || recentSet.has(cand.id)) continue;
       const candCore = extractCoreTitle(cand.title);
       if (candCore && (candCore === seedCore || recentCoreSet.has(candCore))) continue;
       if (!isHitQualityRadioTrack(cand, seed)) continue;
       if (detectLanguageRegion(cand) !== profile.languageRegion) continue;
-      const idKey = normalizeTrackIdentityKey(cand.title, cand.artist) || cand.id;
-      let srcSet = sourceCoverageByIdentity.get(idKey);
-      if (!srcSet) {
-        srcSet = new Set<string>();
-        sourceCoverageByIdentity.set(idKey, srcSet);
-      }
-      srcSet.add(providerTag);
-      raw.push(cand);
+      filtered.push(cand);
+    }
+    return buildCohesiveSmartQueue(
+      seed,
+      filtered,
+      recentTrackIds,
+      15,
+      recentCoreTitles,
+      activeProfile,
+      popularityMap,
+      consensusMap
+    ).slice(1);
+  };
+
+  const cachedEntry = readSmartRadioCache(radioCacheKey);
+  if (cachedEntry) {
+    const popMap = new Map<string, number>(Object.entries(cachedEntry.boosts || {}));
+    const consMap = new Map<string, number>(Object.entries(cachedEntry.consensusCounts || {}));
+    const rankedCached = filterAndRankCandidates(cachedEntry.tracks, popMap, consMap);
+    if (rankedCached.length >= 5) {
+      return rankedCached;
     }
   }
 
-  const consensusCountMap = new Map<string, number>();
-  for (const [key, srcSet] of sourceCoverageByIdentity.entries()) {
-    consensusCountMap.set(key, srcSet.size);
+  const existingInFlight = inFlightRadioRequests.get(radioCacheKey);
+  if (existingInFlight) {
+    return await existingInFlight;
   }
 
-  return buildCohesiveSmartQueue(
-    seed,
-    raw,
-    recentTrackIds,
-    15,
-    recentCoreTitles,
-    activeProfile,
-    popularityMap,
-    consensusCountMap
-  ).slice(1);
+  const runFetch = async (): Promise<Track[]> => {
+    const subGenreQuery =
+      SUBGENRE_QUERIES[effectiveSubGenre] || buildDynamicSubGenreQuery(seed, profile);
+    const dominantGenreQuery =
+      dominantSummary.languageRegion === profile.languageRegion &&
+      !isSubGenreInSessionCooldown(dominantSummary.subGenre)
+        ? SUBGENRE_QUERIES[dominantSummary.subGenre] || subGenreQuery
+        : subGenreQuery;
+    const seedArtist = (seed.artist || '')
+      .split(/\s*(?:,|&|\/|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b)\s*/i)[0]
+      .trim();
+
+    const popularityMap = new Map<string, number>();
+    const relatedHitmakers = getRelatedHitmakerQueries(seed, profile).filter(
+      (name) => !isArtistInSessionCooldown(normalizeArtistKey(name))
+    );
+    const isWestern = profile.languageRegion === 'western';
+
+    const taggedRequests: Array<{ source: 'ytm' | 'deezer' | 'itunes'; promise: Promise<Track[]> }> = [
+      { source: 'ytm', promise: fetchYoutubeMusicUpNextRadio(seed, popularityMap) },
+      { source: 'deezer', promise: fetchDeezerArtistRadio(seed, popularityMap) },
+    ];
+
+    if (seedArtist && !isArtistInSessionCooldown(normalizeArtistKey(seedArtist))) {
+      taggedRequests.push({
+        source: 'itunes',
+        promise: queryItunesDynamicTracks(seedArtist, 'ID', 25, popularityMap),
+      });
+      if (isWestern) {
+        taggedRequests.push({
+          source: 'itunes',
+          promise: queryItunesDynamicTracks(seedArtist, 'US', 25, popularityMap),
+        });
+      }
+    }
+    for (const hitmaker of relatedHitmakers) {
+      taggedRequests.push({
+        source: 'itunes',
+        promise: queryItunesDynamicTracks(hitmaker, isWestern ? 'US' : 'ID', 25, popularityMap),
+      });
+    }
+    taggedRequests.push({
+      source: 'itunes',
+      promise: queryItunesDynamicTracks(subGenreQuery, 'ID', 25, popularityMap),
+    });
+    if (isWestern) {
+      taggedRequests.push({
+        source: 'itunes',
+        promise: queryItunesDynamicTracks(subGenreQuery, 'US', 25, popularityMap),
+      });
+    }
+    if (dominantGenreQuery && dominantGenreQuery !== subGenreQuery) {
+      taggedRequests.push({
+        source: 'itunes',
+        promise: queryItunesDynamicTracks(dominantGenreQuery, isWestern ? 'US' : 'ID', 25, popularityMap),
+      });
+    }
+
+    const settled = await Promise.allSettled(taggedRequests.map((r) => r.promise));
+
+    const recentSet = toIdSet(recentTrackIds);
+    const recentCoreSet = toCoreTitleSet(recentCoreTitles);
+    const seedCore = extractCoreTitle(seed.title);
+
+    const sourceCoverageByIdentity = new Map<string, Set<string>>();
+    const allValidatedForCache: Track[] = [];
+    const raw: Track[] = [];
+    for (let i = 0; i < settled.length; i++) {
+      const item = settled[i];
+      const providerTag = taggedRequests[i].source;
+      if (item.status !== 'fulfilled' || !Array.isArray(item.value)) continue;
+      for (const cand of item.value) {
+        if (!cand || !cand.id) continue;
+        if (!isHitQualityRadioTrack(cand, seed)) continue;
+        if (detectLanguageRegion(cand) !== profile.languageRegion) continue;
+        const idKey = normalizeTrackIdentityKey(cand.title, cand.artist) || cand.id;
+        let srcSet = sourceCoverageByIdentity.get(idKey);
+        if (!srcSet) {
+          srcSet = new Set<string>();
+          sourceCoverageByIdentity.set(idKey, srcSet);
+        }
+        srcSet.add(providerTag);
+        allValidatedForCache.push(cand);
+        if (recentSet.has(cand.id)) continue;
+        const candCore = extractCoreTitle(cand.title);
+        if (candCore && (candCore === seedCore || recentCoreSet.has(candCore))) continue;
+        raw.push(cand);
+      }
+    }
+
+    const consensusCountMap = new Map<string, number>();
+    for (const [key, srcSet] of sourceCoverageByIdentity.entries()) {
+      consensusCountMap.set(key, srcSet.size);
+    }
+
+    if (allValidatedForCache.length > 0) {
+      writeSmartRadioCache(radioCacheKey, allValidatedForCache, consensusCountMap, popularityMap);
+    }
+
+    return buildCohesiveSmartQueue(
+      seed,
+      raw,
+      recentTrackIds,
+      15,
+      recentCoreTitles,
+      activeProfile,
+      popularityMap,
+      consensusCountMap
+    ).slice(1);
+  };
+
+  const sharedPromise = runFetch().finally(() => {
+    if (inFlightRadioRequests.get(radioCacheKey) === sharedPromise) {
+      inFlightRadioRequests.delete(radioCacheKey);
+    }
+  });
+  inFlightRadioRequests.set(radioCacheKey, sharedPromise);
+  return await sharedPromise;
 }
 
 export function getUpcomingLookaheadTracks(

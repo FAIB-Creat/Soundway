@@ -1,4 +1,5 @@
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
+import { isAppIdlePaused, registerBackgroundAbortController } from './audioResolver';
 
 export interface EnhancedSyllableTiming {
   text: string;
@@ -55,11 +56,21 @@ export interface LrclibRecord {
   instrumental?: boolean;
 }
 
-const MAX_LYRICS_CACHE = 40;
+const MAX_LYRICS_CACHE = 150;
+const STORAGE_LYRICS_CACHE_KEY = 'soundway_lyrics_cache_v2';
+const LYRICS_FOUND_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const LYRICS_NEGATIVE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_TRANSLATION_CACHE = 25;
 const STORAGE_TR_KEY = 'soundway_lyrics_tr_v1';
 
+interface StoredLyricsEntry {
+  result: LyricsResult;
+  expiresAt: number;
+  lastAccess: number;
+}
+
 const lyricsCache = new Map<string, LyricsResult>();
+const negativeLyricsCache = new Map<string, number>();
 const translationCache = new Map<string, LyricsTranslationResult>();
 
 function setBoundedMap<K, V>(map: Map<K, V>, key: K, value: V, maxSize: number): void {
@@ -68,6 +79,105 @@ function setBoundedMap<K, V>(map: Map<K, V>, key: K, value: V, maxSize: number):
   if (map.size > maxSize) {
     const oldest = map.keys().next().value;
     if (oldest !== undefined) map.delete(oldest);
+  }
+}
+
+function hasAnyLyricsContent(res: LyricsResult | null | undefined): boolean {
+  if (!res) return false;
+  return (
+    (Array.isArray(res.syncedLines) && res.syncedLines.length > 0) ||
+    Boolean(res.plainLyrics && res.plainLyrics.trim()) ||
+    Boolean(res.instrumental)
+  );
+}
+
+function readPersistentLyricsCache(
+  cacheKey: string
+): { result: LyricsResult; isNegative: boolean } | null {
+  const now = Date.now();
+  const memPos = lyricsCache.get(cacheKey);
+  if (memPos && hasAnyLyricsContent(memPos)) {
+    setBoundedMap(lyricsCache, cacheKey, memPos, MAX_LYRICS_CACHE);
+    return { result: memPos, isNegative: false };
+  }
+  const negExp = negativeLyricsCache.get(cacheKey);
+  if (typeof negExp === 'number') {
+    if (negExp > now) {
+      return {
+        result: { syncedLines: [], plainLyrics: '', wordTimeline: [], wordLevelSource: 'none' },
+        isNegative: true,
+      };
+    }
+    negativeLyricsCache.delete(cacheKey);
+  }
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(STORAGE_LYRICS_CACHE_KEY);
+    if (!raw) return null;
+    const map = JSON.parse(raw) as Record<string, StoredLyricsEntry>;
+    const entry = map?.[cacheKey];
+    if (!entry || typeof entry.expiresAt !== 'number' || entry.expiresAt <= now || !entry.result) {
+      return null;
+    }
+    const isNeg = !hasAnyLyricsContent(entry.result);
+    if (isNeg) {
+      setBoundedMap(negativeLyricsCache, cacheKey, entry.expiresAt, MAX_LYRICS_CACHE);
+      return {
+        result: { syncedLines: [], plainLyrics: '', wordTimeline: [], wordLevelSource: 'none' },
+        isNegative: true,
+      };
+    }
+    setBoundedMap(lyricsCache, cacheKey, entry.result, MAX_LYRICS_CACHE);
+    return { result: entry.result, isNegative: false };
+  } catch {
+    return null;
+  }
+}
+
+function writePersistentLyricsCache(cacheKey: string, value: LyricsResult): void {
+  const now = Date.now();
+  const isNeg = !hasAnyLyricsContent(value);
+  const expiresAt = now + (isNeg ? LYRICS_NEGATIVE_TTL_MS : LYRICS_FOUND_TTL_MS);
+  if (isNeg) {
+    setBoundedMap(negativeLyricsCache, cacheKey, expiresAt, MAX_LYRICS_CACHE);
+  } else {
+    negativeLyricsCache.delete(cacheKey);
+    setBoundedMap(lyricsCache, cacheKey, value, MAX_LYRICS_CACHE);
+  }
+  if (typeof localStorage === 'undefined') return;
+  try {
+    const raw = localStorage.getItem(STORAGE_LYRICS_CACHE_KEY);
+    const map: Record<string, StoredLyricsEntry> = raw ? JSON.parse(raw) : {};
+    for (const [k, v] of Object.entries(map)) {
+      if (!v || typeof v.expiresAt !== 'number' || v.expiresAt <= now || !v.result) {
+        delete map[k];
+      }
+    }
+    map[cacheKey] = {
+      result: value,
+      expiresAt,
+      lastAccess: now,
+    };
+    const keys = Object.keys(map);
+    if (keys.length > MAX_LYRICS_CACHE) {
+      keys
+        .sort((a, b) => (map[a]?.lastAccess || 0) - (map[b]?.lastAccess || 0))
+        .slice(0, keys.length - MAX_LYRICS_CACHE)
+        .forEach((k) => delete map[k]);
+    }
+    try {
+      localStorage.setItem(STORAGE_LYRICS_CACHE_KEY, JSON.stringify(map));
+    } catch {
+      const remaining = Object.keys(map).sort(
+        (a, b) => (map[a]?.lastAccess || 0) - (map[b]?.lastAccess || 0)
+      );
+      for (const k of remaining.slice(0, Math.ceil(remaining.length / 2))) {
+        if (k !== cacheKey) delete map[k];
+      }
+      localStorage.setItem(STORAGE_LYRICS_CACHE_KEY, JSON.stringify(map));
+    }
+  } catch {
+    // ignore storage quota errors
   }
 }
 
@@ -229,8 +339,10 @@ export function getLyricsCacheKey(title: string, artist: string): string {
 }
 
 export function getCachedLyrics(title: string, artist: string): LyricsResult | null {
-  const hit = lyricsCache.get(getLyricsCacheKey(title, artist));
-  return hit ? sanitizeLyricsResultForLanguage(hit, title, artist) : null;
+  const key = getLyricsCacheKey(title, artist);
+  const hit = readPersistentLyricsCache(key);
+  if (!hit || hit.isNegative) return null;
+  return sanitizeLyricsResultForLanguage(hit.result, title, artist);
 }
 
 export function getCachedTranslation(title: string, artist: string): LyricsTranslationResult | null {
@@ -1036,8 +1148,9 @@ async function fetchJsonWithTimeout<T>(
   signal?: AbortSignal,
   init?: RequestInit
 ): Promise<T | null> {
-  if (signal?.aborted) return null;
+  if (signal?.aborted || isAppIdlePaused()) return null;
   const controller = new AbortController();
+  const unregisterBg = registerBackgroundAbortController(controller);
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const onAbort = () => controller.abort();
   signal?.addEventListener('abort', onAbort, { once: true });
@@ -1048,6 +1161,7 @@ async function fetchJsonWithTimeout<T>(
   } catch {
     return null;
   } finally {
+    unregisterBg();
     clearTimeout(timer);
     signal?.removeEventListener('abort', onAbort);
   }
@@ -1058,6 +1172,7 @@ async function httpGetJsonClient<T>(
   timeoutMs = 4500,
   headers?: Record<string, string>
 ): Promise<T | null> {
+  if (isAppIdlePaused()) return null;
   const isNative = typeof Capacitor !== 'undefined' && Boolean(Capacitor.isNativePlatform?.());
   if (isNative) {
     try {
@@ -1908,17 +2023,22 @@ export async function fetchTrackLyrics(
       : aligned;
   };
 
-  const cached = lyricsCache.get(cacheKey);
-  if (
-    cached &&
-    (!hasExpectedDuration ||
+  const cachedEntry = readPersistentLyricsCache(cacheKey);
+  if (cachedEntry) {
+    if (cachedEntry.isNegative) {
+      return cachedEntry.result;
+    }
+    const cached = cachedEntry.result;
+    if (
+      !hasExpectedDuration ||
       !cached.matchedDuration ||
-      Math.abs(cached.matchedDuration - (expectedDuration as number)) <= 15)
-  ) {
-    return applyAlignmentAndOffset(sanitizeLyricsResultForLanguage(cached, title, artist));
+      Math.abs(cached.matchedDuration - (expectedDuration as number)) <= 15
+    ) {
+      return applyAlignmentAndOffset(sanitizeLyricsResultForLanguage(cached, title, artist));
+    }
   }
 
-  if (signal?.aborted) {
+  if (signal?.aborted || isAppIdlePaused()) {
     return { syncedLines: [], plainLyrics: '', wordTimeline: [], wordLevelSource: 'none' };
   }
 
@@ -2085,13 +2205,17 @@ async function fetchTrackLyricsInternal(
           normalizedServer.plainLyrics ||
           normalizedServer.instrumental
         ) {
-          setBoundedMap(lyricsCache, cacheKey, normalizedServer, MAX_LYRICS_CACHE);
+          writePersistentLyricsCache(cacheKey, normalizedServer);
           return normalizedServer;
         }
       }
     } catch {
       // Fall back to direct client karaoke + LRCLIB race
     }
+  }
+
+  if (isAppIdlePaused()) {
+    return { syncedLines: [], plainLyrics: '', wordTimeline: [], wordLevelSource: 'none' };
   }
 
   // 1. Direct Client Karaoke + LRCLIB Race (NetEase YRC + KuGou Karaoke + LRCLIB Enhanced/Line LRC)
@@ -2113,12 +2237,14 @@ async function fetchTrackLyricsInternal(
   }
 
   if (bestResult) {
-    setBoundedMap(lyricsCache, cacheKey, bestResult, MAX_LYRICS_CACHE);
+    writePersistentLyricsCache(cacheKey, bestResult);
     return bestResult;
   }
 
   const empty: LyricsResult = { syncedLines: [], plainLyrics: '', wordTimeline: [], wordLevelSource: 'none' };
-  setBoundedMap(lyricsCache, cacheKey, empty, MAX_LYRICS_CACHE);
+  if (!isAppIdlePaused()) {
+    writePersistentLyricsCache(cacheKey, empty);
+  }
   return empty;
 }
 

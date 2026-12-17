@@ -63,6 +63,7 @@ import {
   recordTasteTrackEarlySkip,
   recordTasteTrackLike,
   recordTasteTrackStart,
+  flushTasteProfileWrites,
   TASTE_PROFILE_STORAGE_KEY,
   type TasteProfileState,
 } from './services/tasteProfileService';
@@ -100,6 +101,7 @@ import {
   markUserToggleAction,
   moveNativeAppToBackground,
   publishPlaybackProgress,
+  refreshMeteredNetworkStatus,
   registerAuthoritativePositionProvider,
   registerNativeAppActiveListener,
   registerNativeFreshStreamRequestListener,
@@ -133,10 +135,13 @@ import {
   DEFAULT_STREAM_MAX_AGE_MS,
   evictStreamCacheUrl,
   extractIntroSkipSec,
+  isAppIdlePaused,
   isResolvedStreamStale,
   isVerifiedFullLengthVocalTrack,
+  optimizeArtworkUrl,
   purgeLegacyAudioResolverCaches,
   resolveAudioStream,
+  setAppPlaybackNetworkState,
 } from './services/audioResolver';
 import type {
   ActiveTab,
@@ -723,6 +728,7 @@ export default function App() {
   useEffect(() => {
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
+      if (isAppIdlePaused()) return;
       void runAppUpdateCheck('background', controller.signal);
     }, 2000);
     return () => {
@@ -957,6 +963,10 @@ export default function App() {
     engineIsLoadingRef.current = engineState.isLoading;
     engineIsPlayingRef.current = engineState.isPlaying;
     engineDeviceLabelRef.current = engineState.deviceStatus.deviceLabel;
+    setAppPlaybackNetworkState({
+      isPlaying: engineState.isPlaying,
+      hidden: typeof document !== 'undefined' ? document.hidden : false,
+    });
   }, [
     engineState.duration,
     engineState.effect,
@@ -1142,6 +1152,11 @@ export default function App() {
   const userIntentPlayRef = useRef(false);
   const shouldAutoPlayRef = useRef(false);
   const playAbortControllerRef = useRef<AbortController | null>(null);
+  const searchAbortControllerRef = useRef<AbortController | null>(null);
+  const homeSnapshotTimerRef = useRef<number | null>(null);
+  const pendingHomeSnapshotRef = useRef<Parameters<typeof saveHomeSnapshotToStorage>[0] | null>(
+    null
+  );
   const skipDebounceTimerRef = useRef<number | null>(null);
   const queueDebounceTimerRef = useRef<number | null>(null);
   const lastTrackDispatchAtRef = useRef(0);
@@ -1152,6 +1167,18 @@ export default function App() {
   useEffect(() => {
     playlistsRef.current = playlists;
   }, [playlists]);
+
+  const flushHomeSnapshotWrite = useCallback(() => {
+    if (homeSnapshotTimerRef.current !== null) {
+      window.clearTimeout(homeSnapshotTimerRef.current);
+      homeSnapshotTimerRef.current = null;
+    }
+    const pending = pendingHomeSnapshotRef.current;
+    if (pending) {
+      pendingHomeSnapshotRef.current = null;
+      saveHomeSnapshotToStorage(pending);
+    }
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -1164,9 +1191,12 @@ export default function App() {
       if (audioToastTimerRef.current !== null) {
         window.clearTimeout(audioToastTimerRef.current);
       }
+      flushHomeSnapshotWrite();
+      flushTasteProfileWrites();
       playAbortControllerRef.current?.abort();
+      searchAbortControllerRef.current?.abort();
     };
-  }, []);
+  }, [flushHomeSnapshotWrite]);
 
   useEffect(() => {
     mainScrollRef.current?.scrollTo({ top: 0 });
@@ -1731,23 +1761,32 @@ export default function App() {
   }, [tasteProfile, likedTracks]);
 
   useEffect(() => {
-    saveHomeSnapshotToStorage({
+    pendingHomeSnapshotRef.current = {
       selectedMood,
       homeTracks,
       personalizedTracks,
       selectedEra,
       eraTracks,
       personalizedShelves,
-    });
-    prewarmTopCoverArt(
-      [
-        ...(personalizedShelves.topShelfTracks || []),
-        ...homeTracks,
-        ...personalizedTracks,
-        ...eraTracks,
-      ],
-      24
-    );
+    };
+    if (homeSnapshotTimerRef.current !== null) {
+      window.clearTimeout(homeSnapshotTimerRef.current);
+    }
+    homeSnapshotTimerRef.current = window.setTimeout(() => {
+      flushHomeSnapshotWrite();
+    }, 8500);
+
+    if (typeof document === 'undefined' || !document.hidden) {
+      prewarmTopCoverArt(
+        [
+          ...(personalizedShelves.topShelfTracks || []),
+          ...homeTracks,
+          ...personalizedTracks,
+          ...eraTracks,
+        ],
+        24
+      );
+    }
   }, [
     selectedMood,
     homeTracks,
@@ -1755,6 +1794,7 @@ export default function App() {
     selectedEra,
     eraTracks,
     personalizedShelves,
+    flushHomeSnapshotWrite,
   ]);
 
   const topUpQueueTailInBackground = useCallback(
@@ -2492,9 +2532,12 @@ export default function App() {
     async (anchorTrack?: Track | null, activeList?: Track[], signal?: AbortSignal) => {
       const baseTrack = anchorTrack ?? currentTrackRef.current;
       const list = activeList ?? queueRef.current;
-      if (!baseTrack) return;
+      if (!baseTrack || isAppIdlePaused()) return;
 
       const currentRegion = detectLanguageRegion(baseTrack);
+      const isNativeBgPlaying =
+        isNativeAndroidPlatform() && typeof document !== 'undefined' && document.hidden;
+      const maxLookahead = isNativeBgPlaying ? 6 : 3;
       const rawUpcoming = getUpcomingLookaheadTracks(baseTrack, list, 12);
       const upcomingTracks = (
         queueIsCustomPlaylistRef.current
@@ -2504,7 +2547,7 @@ export default function App() {
                 detectLanguageRegion(t) === currentRegion &&
                 isHitQualityRadioTrack(t, baseTrack)
             )
-      ).slice(0, 10);
+      ).slice(0, maxLookahead);
       if (upcomingTracks.length === 0) {
         void setUpNextQueue([]);
         return;
@@ -2613,7 +2656,7 @@ export default function App() {
     const startTimer = window.setTimeout(() => {
       if (controller.signal.aborted) return;
       const runPrewarm = () => {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || isAppIdlePaused()) return;
         void refreshUpcomingQueueStreams(currentTrack, queue, controller.signal);
       };
 
@@ -3671,9 +3714,35 @@ export default function App() {
 
   useEffect(() => {
     const syncBackgroundMediaSession = () => {
+      const hidden = typeof document !== 'undefined' ? document.hidden : false;
+      setAppPlaybackNetworkState({
+        isPlaying: engineIsPlayingRef.current,
+        hidden,
+      });
+
+      if (hidden && !engineIsPlayingRef.current && !userIntentPlayRef.current) {
+        flushHomeSnapshotWrite();
+        flushTasteProfileWrites();
+        if (queueDebounceTimerRef.current !== null) {
+          window.clearTimeout(queueDebounceTimerRef.current);
+          queueDebounceTimerRef.current = null;
+        }
+        if (skipDebounceTimerRef.current !== null) {
+          window.clearTimeout(skipDebounceTimerRef.current);
+          skipDebounceTimerRef.current = null;
+        }
+        playAbortControllerRef.current?.abort();
+        searchAbortControllerRef.current?.abort();
+      }
+
       soundclubEngine.ensureBackgroundAudioKeepAlive();
       const track = currentTrackRef.current;
-      if (!track) return;
+      if (!track) {
+        if (document.visibilityState === 'visible') {
+          void refreshMeteredNetworkStatus();
+        }
+        return;
+      }
       const clock = soundclubEngine.getLiveLyricsClock();
       const effectiveRate =
         engineEffectRef.current === 'sped_up'
@@ -3720,6 +3789,7 @@ export default function App() {
         });
       }
       if (document.visibilityState === 'visible') {
+        void refreshMeteredNetworkStatus();
         void reconcileNativeAdvancedTrack();
         if (currentTrackRef.current && (engineIsPlayingRef.current || userIntentPlayRef.current)) {
           void refreshUpcomingQueueStreams(currentTrackRef.current, queueRef.current);
@@ -3727,9 +3797,26 @@ export default function App() {
       }
     };
     const handleNativeResume = () => {
+      setAppPlaybackNetworkState({
+        isPlaying: engineIsPlayingRef.current,
+        hidden: typeof document !== 'undefined' ? document.hidden : false,
+      });
+      void refreshMeteredNetworkStatus();
       void reconcileNativeAdvancedTrack();
       if (currentTrackRef.current && (engineIsPlayingRef.current || userIntentPlayRef.current)) {
         void refreshUpcomingQueueStreams(currentTrackRef.current, queueRef.current);
+      }
+    };
+    const handlePageHide = () => {
+      flushHomeSnapshotWrite();
+      flushTasteProfileWrites();
+      setAppPlaybackNetworkState({
+        isPlaying: engineIsPlayingRef.current,
+        hidden: true,
+      });
+      if (!engineIsPlayingRef.current && !userIntentPlayRef.current) {
+        playAbortControllerRef.current?.abort();
+        searchAbortControllerRef.current?.abort();
       }
     };
     const handleFreshStreamRequest = async (event: NativeRequestFreshStreamEvent) => {
@@ -3779,7 +3866,10 @@ export default function App() {
         evictStreamCacheUrl(evtStreamUrl, targetTrack);
         evictCatalogStreamCacheUrl(evtStreamUrl, targetTrack);
 
-        const resolvedFresh = await resolveAudioStream(targetTrack, { bypassCache: true });
+        const resolvedFresh = await resolveAudioStream(targetTrack, {
+          bypassCache: true,
+          allowWhileHiddenPlayback: true,
+        });
         const freshUrl = (resolvedFresh?.primaryUrl || resolvedFresh?.url || '').trim();
         const activeSnap = await getActiveTrackState();
         if (freshUrl) {
@@ -3871,6 +3961,7 @@ export default function App() {
     void reconcileNativeAdvancedTrack();
     document.addEventListener('visibilitychange', syncBackgroundMediaSession);
     window.addEventListener('blur', syncBackgroundMediaSession);
+    window.addEventListener('pagehide', handlePageHide);
     window.addEventListener('soundway:resume', handleNativeResume);
     const unsubAppActive = registerNativeAppActiveListener(handleNativeResume);
     const unsubFreshStream = registerNativeFreshStreamRequestListener((event) => {
@@ -3904,6 +3995,7 @@ export default function App() {
     return () => {
       document.removeEventListener('visibilitychange', syncBackgroundMediaSession);
       window.removeEventListener('blur', syncBackgroundMediaSession);
+      window.removeEventListener('pagehide', handlePageHide);
       window.removeEventListener('soundway:resume', handleNativeResume);
       unsubAppActive();
       unsubFreshStream();
@@ -3911,7 +4003,13 @@ export default function App() {
       unsubQueueRefill();
       unsubScreenState();
     };
-  }, [engineState.duration, reconcileNativeAdvancedTrack, refreshUpcomingQueueStreams, topUpQueueTailInBackground]);
+  }, [
+    engineState.duration,
+    flushHomeSnapshotWrite,
+    reconcileNativeAdvancedTrack,
+    refreshUpcomingQueueStreams,
+    topUpQueueTailInBackground,
+  ]);
 
   const renderPipWindowContent = useCallback(
     (pipWin: Window) => {
@@ -3946,7 +4044,7 @@ export default function App() {
       }
       if (artEl) {
         if (currentTrack?.artworkUrl) {
-          artEl.src = toNotificationThumbnailUrl(currentTrack.artworkUrl);
+          artEl.src = optimizeArtworkUrl(toNotificationThumbnailUrl(currentTrack.artworkUrl), 128);
           artEl.style.display = 'block';
         } else {
           artEl.style.display = 'none';
@@ -4120,20 +4218,32 @@ export default function App() {
   const handleSearchSubmit = useCallback(async (term: string) => {
     const clean = term.trim();
     if (!clean) return;
+    searchAbortControllerRef.current?.abort();
+    const controller = new AbortController();
+    searchAbortControllerRef.current = controller;
+
     setSearchHistory((prev) => addSearchHistoryItem(prev, clean));
     setIsSearching(true);
     setHasSearched(true);
     try {
       const tracks = await searchAllCatalogs(clean);
-      setSearchResults(tracks);
+      if (!controller.signal.aborted) {
+        setSearchResults(tracks);
+      }
     } catch {
-      setSearchResults([]);
+      if (!controller.signal.aborted) {
+        setSearchResults([]);
+      }
     } finally {
-      setIsSearching(false);
+      if (searchAbortControllerRef.current === controller) {
+        setIsSearching(false);
+      }
     }
   }, []);
 
   const handleClearSearch = useCallback(() => {
+    searchAbortControllerRef.current?.abort();
+    searchAbortControllerRef.current = null;
     setSearchQuery('');
     setSearchResults([]);
     setHasSearched(false);

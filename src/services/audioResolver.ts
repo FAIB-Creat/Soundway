@@ -35,6 +35,135 @@ export interface ResolveAudioOptions {
   metadataOnly?: boolean;
   bypassCache?: boolean;
   maxAgeMs?: number;
+  allowWhileHiddenPlayback?: boolean;
+}
+
+export type NetworkRequestKind =
+  | 'user_action'
+  | 'active_playback_recovery'
+  | 'background_prefetch'
+  | 'lyrics_background'
+  | 'radio_prefetch'
+  | 'telemetry';
+
+let gateIsPlaying = false;
+let gateAppHidden = false;
+let meteredNetworkMode = false;
+const activeBgControllers = new Set<AbortController>();
+const pendingBgTimers = new Set<ReturnType<typeof setTimeout>>();
+
+export function setMeteredNetworkHint(isMetered: boolean): void {
+  meteredNetworkMode = Boolean(isMetered);
+}
+
+export function isMeteredNetworkMode(): boolean {
+  return meteredNetworkMode;
+}
+
+export function registerBackgroundAbortController(ctrl: AbortController): () => void {
+  activeBgControllers.add(ctrl);
+  return () => {
+    activeBgControllers.delete(ctrl);
+  };
+}
+
+export function registerBackgroundTimer(timer: ReturnType<typeof setTimeout>): () => void {
+  pendingBgTimers.add(timer);
+  return () => {
+    pendingBgTimers.delete(timer);
+  };
+}
+
+export function abortAllBackgroundNetworkRequests(): void {
+  for (const timer of pendingBgTimers) {
+    try {
+      clearTimeout(timer);
+    } catch {
+      // ignore
+    }
+  }
+  pendingBgTimers.clear();
+  for (const ctrl of activeBgControllers) {
+    try {
+      ctrl.abort();
+    } catch {
+      // ignore
+    }
+  }
+  activeBgControllers.clear();
+}
+
+export function setAppPlaybackNetworkState(state: {
+  isPlaying?: boolean;
+  hidden?: boolean;
+}): void {
+  if (typeof state.isPlaying === 'boolean') {
+    gateIsPlaying = state.isPlaying;
+  }
+  if (typeof state.hidden === 'boolean') {
+    gateAppHidden = state.hidden;
+  }
+  if (isAppIdlePaused()) {
+    abortAllBackgroundNetworkRequests();
+  }
+}
+
+export function isAppIdlePaused(): boolean {
+  const hiddenNow =
+    gateAppHidden || (typeof document !== 'undefined' && Boolean(document.hidden));
+  return hiddenNow && !gateIsPlaying;
+}
+
+export function canPerformNetworkRequest(kind: NetworkRequestKind = 'user_action'): boolean {
+  if (isAppIdlePaused()) {
+    return false;
+  }
+  const hiddenNow =
+    gateAppHidden || (typeof document !== 'undefined' && Boolean(document.hidden));
+  if (
+    hiddenNow &&
+    (kind === 'background_prefetch' ||
+      kind === 'lyrics_background' ||
+      kind === 'radio_prefetch' ||
+      kind === 'telemetry')
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function optimizeArtworkUrl(url?: string | null, sizePx = 256): string {
+  if (typeof url !== 'string') return '';
+  const trimmed = url.trim();
+  if (!trimmed) return '';
+  if (/^data:/i.test(trimmed) || trimmed.startsWith('/')) {
+    return trimmed.length <= 2048 ? trimmed : '';
+  }
+  if (trimmed.length > 2048 || !/^https?:\/\//i.test(trimmed)) return '';
+  const target = Math.max(64, Math.min(600, Math.round(sizePx || 256)));
+
+  if (trimmed.includes('mzstatic.com')) {
+    return trimmed.replace(/\/\d{2,4}x\d{2,4}bb([./?#]|$)/i, `/${target}x${target}bb$1`);
+  }
+  if (trimmed.includes('googleusercontent.com') || trimmed.includes('ggpht.com')) {
+    if (/=[ws]\d+(?:-h\d+)?[^/?#&]*/i.test(trimmed)) {
+      return trimmed.replace(
+        /=[ws]\d+(?:-h\d+)?[^/?#&]*/i,
+        `=w${target}-h${target}-l80-rj`
+      );
+    }
+    return trimmed.includes('?') || trimmed.includes('=')
+      ? trimmed
+      : `${trimmed}=w${target}-h${target}-l80-rj`;
+  }
+  if (trimmed.includes('dzcdn.net')) {
+    const dzSize = target <= 256 ? 250 : 500;
+    return trimmed.replace(/\/\d{2,4}x\d{2,4}-/i, `/${dzSize}x${dzSize}-`);
+  }
+  if (trimmed.includes('i.ytimg.com') && target <= 360) {
+    return trimmed.replace(/\/(?:maxresdefault|sddefault)\.(jpg|webp)/i, '/hqdefault.$1');
+  }
+  return trimmed;
 }
 
 export const DEFAULT_STREAM_MAX_AGE_MS = 12 * 60 * 1000;
@@ -238,6 +367,7 @@ interface CachedStreamRecord {
 }
 
 const memStreamCache = new Map<string, CachedStreamRecord>();
+const inFlightStreamRequests = new Map<string, Promise<ResolvedAudioStream | null>>();
 
 export function purgeLegacyAudioResolverCaches(): void {
   try {
@@ -281,7 +411,8 @@ function buildStreamCacheKey(
       : 0;
   const catPart = normalizeMatchPlain(options?.category || '');
   const vidPart = (preferredVideoId || '').trim();
-  return `${titlePart}::${artistPart}::${durPart}::${catPart}::${vidPart}`;
+  const netTier = meteredNetworkMode ? 'm' : 'w';
+  return `${titlePart}::${artistPart}::${durPart}::${catPart}::${vidPart}::${netTier}`;
 }
 
 function isCacheableResolvedStream(stream: ResolvedAudioStream | null | undefined): boolean {
@@ -593,7 +724,7 @@ async function httpGetJson<T>(
   headers: Record<string, string> = {},
   signal?: AbortSignal
 ): Promise<T | null> {
-  if (signal?.aborted) return null;
+  if (signal?.aborted || isAppIdlePaused()) return null;
   if (isNativeCapacitor() && typeof CapacitorHttp?.get === 'function') {
     try {
       const res = await withTimeout(
@@ -622,14 +753,15 @@ async function httpGetJson<T>(
         }
       }
     } catch {
-      if (signal?.aborted) return null;
+      if (signal?.aborted || isAppIdlePaused()) return null;
       // Automatic fallback to fetch() below
     }
   }
 
-  if (typeof fetch !== 'function' || signal?.aborted) return null;
+  if (typeof fetch !== 'function' || signal?.aborted || isAppIdlePaused()) return null;
 
   const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const unregisterBg = ctrl ? registerBackgroundAbortController(ctrl) : null;
   const onOuterAbort = () => ctrl?.abort();
   signal?.addEventListener('abort', onOuterAbort, { once: true });
   const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
@@ -649,6 +781,7 @@ async function httpGetJson<T>(
   } catch {
     return null;
   } finally {
+    unregisterBg?.();
     signal?.removeEventListener('abort', onOuterAbort);
     if (timer) clearTimeout(timer);
   }
@@ -664,7 +797,7 @@ async function httpGetText(
   headers: Record<string, string> = {},
   signal?: AbortSignal
 ): Promise<string | null> {
-  if (signal?.aborted) return null;
+  if (signal?.aborted || isAppIdlePaused()) return null;
   if (isNativeCapacitor() && typeof CapacitorHttp?.get === 'function') {
     try {
       const res = await withTimeout(
@@ -686,14 +819,15 @@ async function httpGetText(
         return res.data;
       }
     } catch {
-      if (signal?.aborted) return null;
+      if (signal?.aborted || isAppIdlePaused()) return null;
       // Automatic fallback to fetch() below
     }
   }
 
-  if (typeof fetch !== 'function' || signal?.aborted) return null;
+  if (typeof fetch !== 'function' || signal?.aborted || isAppIdlePaused()) return null;
 
   const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const unregisterBg = ctrl ? registerBackgroundAbortController(ctrl) : null;
   const onOuterAbort = () => ctrl?.abort();
   signal?.addEventListener('abort', onOuterAbort, { once: true });
   const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
@@ -713,6 +847,7 @@ async function httpGetText(
   } catch {
     return null;
   } finally {
+    unregisterBg?.();
     signal?.removeEventListener('abort', onOuterAbort);
     if (timer) clearTimeout(timer);
   }
@@ -729,7 +864,7 @@ async function httpPostJson<T>(
   timeoutMs = PATH_STEP_TIMEOUT_MS,
   signal?: AbortSignal
 ): Promise<T | null> {
-  if (signal?.aborted) return null;
+  if (signal?.aborted || isAppIdlePaused()) return null;
   if (isNativeCapacitor() && typeof CapacitorHttp?.post === 'function') {
     try {
       const res = await withTimeout(
@@ -759,14 +894,15 @@ async function httpPostJson<T>(
         }
       }
     } catch {
-      if (signal?.aborted) return null;
+      if (signal?.aborted || isAppIdlePaused()) return null;
       // Automatic fallback to fetch() below
     }
   }
 
-  if (typeof fetch !== 'function' || signal?.aborted) return null;
+  if (typeof fetch !== 'function' || signal?.aborted || isAppIdlePaused()) return null;
 
   const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const unregisterBg = ctrl ? registerBackgroundAbortController(ctrl) : null;
   const onOuterAbort = () => ctrl?.abort();
   signal?.addEventListener('abort', onOuterAbort, { once: true });
   const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
@@ -787,6 +923,7 @@ async function httpPostJson<T>(
   } catch {
     return null;
   } finally {
+    unregisterBg?.();
     signal?.removeEventListener('abort', onOuterAbort);
     if (timer) clearTimeout(timer);
   }
@@ -1136,19 +1273,27 @@ export function isAudibleStreamCandidate(
   return true;
 }
 
-const LOW_BITRATE_ITAG_RE = /(?:[?&]itag=)(139|249|250|599|600)(?:&|$)/i;
+const ULTRA_LOW_BITRATE_ITAG_RE = /(?:[?&]itag=)(139|599|600)(?:&|$)/i;
+const METERED_SAVING_ITAG_RE = /(?:[?&]itag=)(249|250)(?:&|$)/i;
 
 function isLowBitrateAudioFormat(
   url?: string,
   bitrate?: number,
   itag?: number
 ): boolean {
-  if (itag === 139 || itag === 249 || itag === 250 || itag === 599 || itag === 600) {
+  if (itag === 139 || itag === 599 || itag === 600) {
     return true;
   }
   const cleanUrl = (url || '').trim();
-  if (cleanUrl && LOW_BITRATE_ITAG_RE.test(cleanUrl)) {
+  if (cleanUrl && ULTRA_LOW_BITRATE_ITAG_RE.test(cleanUrl)) {
     return true;
+  }
+  const isMeteredOpus =
+    itag === 249 ||
+    itag === 250 ||
+    (cleanUrl ? METERED_SAVING_ITAG_RE.test(cleanUrl) : false);
+  if (isMeteredOpus) {
+    return !meteredNetworkMode;
   }
   if (typeof bitrate === 'number' && Number.isFinite(bitrate) && bitrate > 0) {
     const bps = bitrate <= 1000 ? bitrate * 1000 : bitrate;
@@ -1159,7 +1304,7 @@ function isLowBitrateAudioFormat(
     if (isStandardHighItag) {
       return bps < 110_000;
     }
-    return bps < 128_000;
+    return bps < (meteredNetworkMode ? 52_000 : 128_000);
   }
   return false;
 }
@@ -1382,6 +1527,7 @@ function buildResolvedStream(
  * Lightweight SponsorBlock `music_offtopic` lookup to skip MV intros/outros without Web Audio FFT.
  */
 export async function fetchSponsorBlockSegments(videoId?: string): Promise<SkipSegment[]> {
+  if (isAppIdlePaused()) return [];
   const cleanId = (videoId || '').trim();
   if (!/^[a-zA-Z0-9_-]{11}$/.test(cleanId)) return [];
   try {
@@ -1912,7 +2058,12 @@ function extractMuxedOrAudioUrlsFromPlayer(
       if (f.signatureCipher || f.cipher) return false;
       const mime = (f.mimeType || '').toLowerCase();
       if (mime.startsWith('video/')) return false;
-      const isAudioTarget = mime.startsWith('audio/') || f.itag === 140 || f.itag === 251;
+      const isAudioTarget =
+        mime.startsWith('audio/') ||
+        f.itag === 140 ||
+        f.itag === 251 ||
+        f.itag === 250 ||
+        f.itag === 249;
       if (!isAudioTarget) return false;
       if (!isAudibleStreamCandidate(f.mimeType, f.url)) return false;
       if (isLowBitrateAudioFormat(f.url, f.bitrate, f.itag)) return false;
@@ -1921,6 +2072,15 @@ function extractMuxedOrAudioUrlsFromPlayer(
     .sort((a, b) => {
       const rank = (fmt: InnerTubeFormat): number => {
         const mime = (fmt.mimeType || '').toLowerCase();
+        if (meteredNetworkMode) {
+          if (fmt.itag === 250) return 110;
+          if (fmt.itag === 249) return 102;
+          if (fmt.itag === 140) return 92;
+          if (mime.startsWith('audio/mp4')) return 85;
+          if (fmt.itag === 251) return 75;
+          if (mime.startsWith('audio/webm') || mime.includes('opus')) return 70;
+          return 30;
+        }
         if (fmt.itag === 140) return 100;
         if (mime.startsWith('audio/mp4')) return 85;
         if (fmt.itag === 251) return 75;
@@ -1928,7 +2088,10 @@ function extractMuxedOrAudioUrlsFromPlayer(
         return 30;
       };
       const diff = rank(b) - rank(a);
-      return diff !== 0 ? diff : (b.bitrate || 0) - (a.bitrate || 0);
+      if (diff !== 0) return diff;
+      return meteredNetworkMode
+        ? (a.bitrate || 0) - (b.bitrate || 0)
+        : (b.bitrate || 0) - (a.bitrate || 0);
     });
 
   const urls: string[] = [];
@@ -2563,14 +2726,27 @@ async function resolveFromSinglePipedInstance(
               !isLowBitrateAudioFormat(s.url, s.bitrate)
           )
           .sort((a, b) => {
-            const rankMime = (mime?: string, url?: string): number => {
+            const rankMime = (mime?: string, url?: string, bitrate?: number): number => {
               const sig = `${mime || ''} ${url || ''}`.toLowerCase();
+              const bps = bitrate ? (bitrate <= 1000 ? bitrate * 1000 : bitrate) : 0;
+              if (meteredNetworkMode) {
+                if (sig.includes('itag=250') || (bps >= 60_000 && bps <= 90_000)) return 5;
+                if (sig.includes('itag=249')) return 4;
+                if (sig.includes('audio/mp4') || sig.includes('mp4a') || sig.includes('itag=140')) {
+                  return bps > 0 && bps <= 145_000 ? 3.5 : 3;
+                }
+                if (sig.includes('audio/webm') || sig.includes('opus')) return 2;
+                return 1;
+              }
               if (sig.includes('audio/mp4') || sig.includes('mp4a') || sig.includes('itag=140')) return 3;
               if (sig.includes('audio/webm') || sig.includes('opus') || sig.includes('itag=251')) return 2;
               return 1;
             };
-            const diff = rankMime(b.mimeType, b.url) - rankMime(a.mimeType, a.url);
-            return diff !== 0 ? diff : (b.bitrate || 0) - (a.bitrate || 0);
+            const diff = rankMime(b.mimeType, b.url, b.bitrate) - rankMime(a.mimeType, a.url, a.bitrate);
+            if (diff !== 0) return diff;
+            return meteredNetworkMode
+              ? (a.bitrate || 0) - (b.bitrate || 0)
+              : (b.bitrate || 0) - (a.bitrate || 0);
           })
       : [];
 
@@ -2703,6 +2879,21 @@ async function resolveFromJioSaavn(
         );
         if (officialScore < 0) continue;
 
+        const minSaavnKbps = meteredNetworkMode ? 96 : 128;
+        const rankSaavnKbps = (qNum: number): number => {
+          if (meteredNetworkMode) {
+            if (qNum === 96) return 400;
+            if (qNum === 128) return 320;
+            if (qNum === 160) return 260;
+            if (qNum === 320) return 100;
+            return 200;
+          }
+          if (qNum === 160) return 340;
+          if (qNum === 128) return 280;
+          if (qNum === 320) return 220;
+          return 150;
+        };
+
         const downloadEntries = (item.downloadUrl || [])
           .map((d) => {
             const rawUrl = (d?.url || d?.link || '').trim().replace(/^http:\/\//i, 'https://');
@@ -2712,10 +2903,10 @@ async function resolveFromJioSaavn(
           .filter(
             (d) =>
               d.url.startsWith('https://') &&
-              (d.qNum === 0 || d.qNum >= 128) &&
+              (d.qNum === 0 || d.qNum >= minSaavnKbps) &&
               isAudibleStreamCandidate(undefined, d.url)
           )
-          .sort((a, b) => b.qNum - a.qNum);
+          .sort((a, b) => rankSaavnKbps(b.qNum) - rankSaavnKbps(a.qNum));
 
         const urls = Array.from(new Set(downloadEntries.map((d) => d.url))).slice(0, 4);
         if (urls.length > 0) {
@@ -2919,6 +3110,9 @@ const SOURCE_PRIORITY: Record<ResolvedAudioSource, number> = {
   netease: 6,
 };
 
+const PHASE_1_RACE_TIMEOUT_MS = 1500;
+const PHASE_2_RACE_TIMEOUT_MS = 3000;
+
 export async function resolveAudioStreamMultiSource(
   query: string,
   preferredVideoId?: string,
@@ -2927,6 +3121,7 @@ export async function resolveAudioStreamMultiSource(
   try {
     const trimmed = (query || '').trim();
     if (!trimmed || options?.signal?.aborted) return null;
+    if (!options?.allowWhileHiddenPlayback && isAppIdlePaused()) return null;
 
     const cacheKey = buildStreamCacheKey(trimmed, preferredVideoId, options);
     if (!options?.bypassCache) {
@@ -2936,89 +3131,174 @@ export async function resolveAudioStreamMultiSource(
       }
     }
 
-    const raceCtrl = new AbortController();
-    const onOuterAbort = () => raceCtrl.abort();
-    options?.signal?.addEventListener('abort', onOuterAbort, { once: true });
-    const raceOpts: ResolveAudioOptions = {
-      ...options,
-      signal: raceCtrl.signal,
+    const dedupKey = cacheKey;
+    const raceWithCallerSignal = (
+      sharedPromise: Promise<ResolvedAudioStream | null>,
+      signal?: AbortSignal
+    ): Promise<ResolvedAudioStream | null> => {
+      if (!signal) return sharedPromise;
+      if (signal.aborted) return Promise.resolve(null);
+      return new Promise<ResolvedAudioStream | null>((resolve) => {
+        let settled = false;
+        const onAbort = () => {
+          if (settled) return;
+          settled = true;
+          resolve(null);
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+        sharedPromise.then(
+          (res) => {
+            if (settled) return;
+            settled = true;
+            signal.removeEventListener('abort', onAbort);
+            resolve(res);
+          },
+          () => {
+            if (settled) return;
+            settled = true;
+            signal.removeEventListener('abort', onAbort);
+            resolve(null);
+          }
+        );
+      });
     };
 
-    const requireWinner = async (
-      fn: () => Promise<ResolvedAudioStream | null>,
-      label: string
-    ): Promise<ResolvedAudioStream> => {
-      const res = await fn();
-      if (!res) {
-        throw new Error(`${label} returned null`);
-      }
-      const urls =
-        res.candidateUrls && res.candidateUrls.length > 0
-          ? res.candidateUrls
-          : [res.primaryUrl || res.url, ...(res.backupUrls || [])];
-      const cleanUrls = urls.filter((u) => Boolean(u) && isAudibleStreamCandidate(undefined, u));
-      if (cleanUrls.length === 0) {
-        throw new Error(`${label} had no audible URLs`);
-      }
-      if (
-        typeof res.durationSec === 'number' &&
-        res.durationSec > 0 &&
-        res.durationSec < MIN_FULL_TRACK_DURATION_SEC
-      ) {
-        throw new Error(`${label} stream shorter than ${MIN_FULL_TRACK_DURATION_SEC}s`);
-      }
-      return buildResolvedStream(
-        cleanUrls,
-        res.source,
-        res.durationSec,
-        res.headersByUrl?.[cleanUrls[0]] || res.headers,
-        res.headersByUrl,
-        res.skipSegments
+    const existingInFlight = !options?.bypassCache
+      ? inFlightStreamRequests.get(dedupKey)
+      : undefined;
+    if (existingInFlight) {
+      return await raceWithCallerSignal(existingInFlight, options?.signal);
+    }
+
+    const runSharedResolution = async (): Promise<ResolvedAudioStream | null> => {
+      const requireWinner = async (
+        fn: () => Promise<ResolvedAudioStream | null>,
+        label: string
+      ): Promise<ResolvedAudioStream> => {
+        const res = await fn();
+        if (!res) {
+          throw new Error(`${label} returned null`);
+        }
+        const urls =
+          res.candidateUrls && res.candidateUrls.length > 0
+            ? res.candidateUrls
+            : [res.primaryUrl || res.url, ...(res.backupUrls || [])];
+        const cleanUrls = urls.filter((u) => Boolean(u) && isAudibleStreamCandidate(undefined, u));
+        if (cleanUrls.length === 0) {
+          throw new Error(`${label} had no audible URLs`);
+        }
+        if (
+          typeof res.durationSec === 'number' &&
+          res.durationSec > 0 &&
+          res.durationSec < MIN_FULL_TRACK_DURATION_SEC
+        ) {
+          throw new Error(`${label} stream shorter than ${MIN_FULL_TRACK_DURATION_SEC}s`);
+        }
+        return buildResolvedStream(
+          cleanUrls,
+          res.source,
+          res.durationSec,
+          res.headersByUrl?.[cleanUrls[0]] || res.headers,
+          res.headersByUrl,
+          res.skipSegments
+        );
+      };
+
+      const searchQuery = buildPrimarySearchQuery(
+        options?.expectedTitle,
+        options?.expectedArtist,
+        trimmed
       );
+
+      // Phase 1: fastest-first 2-provider hedged race (YouTube InnerTube + JioSaavn)
+      const phase1Ctrl = new AbortController();
+      const unregisterPhase1 = registerBackgroundAbortController(phase1Ctrl);
+      const phase1Opts: ResolveAudioOptions = {
+        ...options,
+        signal: phase1Ctrl.signal,
+      };
+      let winner: ResolvedAudioStream | null = null;
+      try {
+        winner = await withTimeout(
+          Promise.any([
+            requireWinner(
+              () => resolveFromYouTubeInnerTube(searchQuery, preferredVideoId, phase1Opts),
+              'youtube_innertube'
+            ),
+            requireWinner(() => resolveFromJioSaavn(searchQuery, phase1Opts), 'jiosaavn'),
+          ]),
+          PHASE_1_RACE_TIMEOUT_MS,
+          phase1Ctrl.signal
+        );
+      } catch {
+        winner = null;
+      } finally {
+        unregisterPhase1();
+        phase1Ctrl.abort();
+      }
+
+      if (winner) {
+        writeCachedResolvedStream(cacheKey, winner);
+        return winner;
+      }
+
+      if (!options?.allowWhileHiddenPlayback && isAppIdlePaused()) {
+        return null;
+      }
+
+      // Phase 2: fallback providers only if Phase 1 did not yield a full-track stream
+      const phase2Ctrl = new AbortController();
+      const unregisterPhase2 = registerBackgroundAbortController(phase2Ctrl);
+      const phase2Opts: ResolveAudioOptions = {
+        ...options,
+        signal: phase2Ctrl.signal,
+      };
+      try {
+        winner = await withTimeout(
+          Promise.any([
+            requireWinner(() => resolveFromSoundCloud(searchQuery, phase2Opts), 'soundcloud'),
+            requireWinner(() => resolveFromNetEase(searchQuery, phase2Opts), 'netease'),
+            requireWinner(
+              () =>
+                Promise.any([
+                  requireWinner(
+                    () => resolveFromPipedPool(searchQuery, preferredVideoId, phase2Opts),
+                    'piped'
+                  ),
+                  requireWinner(
+                    () =>
+                      resolveFromInvidiousProxiedPool(searchQuery, preferredVideoId, phase2Opts),
+                    'invidious'
+                  ),
+                ]),
+              'piped_invidious'
+            ),
+          ]),
+          PHASE_2_RACE_TIMEOUT_MS,
+          phase2Ctrl.signal
+        );
+      } catch {
+        winner = null;
+      } finally {
+        unregisterPhase2();
+        phase2Ctrl.abort();
+      }
+
+      if (!winner) {
+        return null;
+      }
+
+      writeCachedResolvedStream(cacheKey, winner);
+      return winner;
     };
 
-    const searchQuery = buildPrimarySearchQuery(
-      options?.expectedTitle,
-      options?.expectedArtist,
-      trimmed
-    );
-
-    const winnerPromise = Promise.any([
-      requireWinner(
-        () => resolveFromYouTubeInnerTube(searchQuery, preferredVideoId, raceOpts),
-        'youtube_innertube'
-      ),
-      requireWinner(() => resolveFromJioSaavn(searchQuery, raceOpts), 'jiosaavn'),
-      requireWinner(() => resolveFromSoundCloud(searchQuery, raceOpts), 'soundcloud'),
-      requireWinner(() => resolveFromNetEase(searchQuery, raceOpts), 'netease'),
-      requireWinner(
-        () => Promise.any([
-          requireWinner(() => resolveFromPipedPool(searchQuery, preferredVideoId, raceOpts), 'piped'),
-          requireWinner(
-            () => resolveFromInvidiousProxiedPool(searchQuery, preferredVideoId, raceOpts),
-            'invidious'
-          ),
-        ]),
-        'piped_invidious'
-      ),
-    ]);
-
-    let winner: ResolvedAudioStream | null = null;
-    try {
-      winner = await withTimeout(winnerPromise, STEP_B_TIMEOUT_MS, options?.signal);
-    } catch {
-      winner = null;
-    } finally {
-      options?.signal?.removeEventListener('abort', onOuterAbort);
-      raceCtrl.abort();
-    }
-
-    if (options?.signal?.aborted || !winner) {
-      return null;
-    }
-
-    writeCachedResolvedStream(cacheKey, winner);
-    return winner;
+    const sharedPromise = runSharedResolution().finally(() => {
+      if (inFlightStreamRequests.get(dedupKey) === sharedPromise) {
+        inFlightStreamRequests.delete(dedupKey);
+      }
+    });
+    inFlightStreamRequests.set(dedupKey, sharedPromise);
+    return await raceWithCallerSignal(sharedPromise, options?.signal);
   } catch {
     return null;
   }
@@ -3035,21 +3315,23 @@ export interface ResolveTrackInput {
 
 export async function resolveAudioStream(
   track: ResolveTrackInput,
-  options?: { bypassCache?: boolean; signal?: AbortSignal }
+  options?: { bypassCache?: boolean; signal?: AbortSignal; allowWhileHiddenPlayback?: boolean }
 ): Promise<ResolvedAudioStream | null>;
 export async function resolveAudioStream(
   title: string,
   artist: string,
   preferredVideoId?: string,
   expectedDurationSec?: number | null,
-  options?: { bypassCache?: boolean; signal?: AbortSignal }
+  options?: { bypassCache?: boolean; signal?: AbortSignal; allowWhileHiddenPlayback?: boolean }
 ): Promise<ResolvedAudioStream | null>;
 export async function resolveAudioStream(
   titleOrTrack: string | ResolveTrackInput,
-  artistOrOptions?: string | { bypassCache?: boolean; signal?: AbortSignal },
+  artistOrOptions?:
+    | string
+    | { bypassCache?: boolean; signal?: AbortSignal; allowWhileHiddenPlayback?: boolean },
   preferredVideoId?: string,
   expectedDurationSec?: number | null,
-  extraOptions?: { bypassCache?: boolean; signal?: AbortSignal }
+  extraOptions?: { bypassCache?: boolean; signal?: AbortSignal; allowWhileHiddenPlayback?: boolean }
 ): Promise<ResolvedAudioStream | null> {
   try {
     if (typeof titleOrTrack === 'object' && titleOrTrack !== null) {
@@ -3065,6 +3347,7 @@ export async function resolveAudioStream(
         category: titleOrTrack.category,
         bypassCache: optsObj?.bypassCache,
         signal: optsObj?.signal,
+        allowWhileHiddenPlayback: optsObj?.allowWhileHiddenPlayback,
       });
     }
 
@@ -3077,6 +3360,7 @@ export async function resolveAudioStream(
       expectedDurationSec,
       bypassCache: extraOptions?.bypassCache,
       signal: extraOptions?.signal,
+      allowWhileHiddenPlayback: extraOptions?.allowWhileHiddenPlayback,
     });
   } catch {
     return null;

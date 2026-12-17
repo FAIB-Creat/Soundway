@@ -80,7 +80,10 @@ const SUBGENRE_GENRE_KEYWORDS: Record<SmartQueueSubGenre, string[]> = {
   jpop: ['YOASOBI', 'Fujii Kaze', 'Ado', 'Kenshi Yonezu'],
 };
 
+const TASTE_WRITE_DEBOUNCE_MS = 8500;
 let memoryFallbackProfile: TasteProfileState | null = null;
+let pendingTasteWriteProfile: TasteProfileState | null = null;
+let pendingTasteWriteTimer: ReturnType<typeof setTimeout> | null = null;
 
 function createEmptyLanguageRegionMap(): Record<TasteLanguageRegion, number> {
   return {
@@ -244,6 +247,21 @@ export function readTasteProfile(): TasteProfileState {
   return memoryFallbackProfile;
 }
 
+export function flushTasteProfileWrites(): void {
+  if (pendingTasteWriteTimer !== null) {
+    clearTimeout(pendingTasteWriteTimer);
+    pendingTasteWriteTimer = null;
+  }
+  const toFlush = pendingTasteWriteProfile;
+  pendingTasteWriteProfile = null;
+  if (!toFlush || !isLocalStorageAvailable()) return;
+  try {
+    localStorage.setItem(TASTE_PROFILE_STORAGE_KEY, JSON.stringify(toFlush));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 export function writeTasteProfile(profile: TasteProfileState): TasteProfileState {
   const next: TasteProfileState = {
     ...profile,
@@ -251,17 +269,21 @@ export function writeTasteProfile(profile: TasteProfileState): TasteProfileState
     updatedAt: Date.now(),
   };
   memoryFallbackProfile = next;
-  if (isLocalStorageAvailable()) {
-    try {
-      localStorage.setItem(TASTE_PROFILE_STORAGE_KEY, JSON.stringify(next));
-    } catch {
-      // ignore storage quota errors
-    }
+  pendingTasteWriteProfile = next;
+  if (pendingTasteWriteTimer === null && isLocalStorageAvailable()) {
+    pendingTasteWriteTimer = setTimeout(() => {
+      flushTasteProfileWrites();
+    }, TASTE_WRITE_DEBOUNCE_MS);
   }
   return next;
 }
 
 export function clearTasteProfile(): TasteProfileState {
+  if (pendingTasteWriteTimer !== null) {
+    clearTimeout(pendingTasteWriteTimer);
+    pendingTasteWriteTimer = null;
+  }
+  pendingTasteWriteProfile = null;
   const empty = createEmptyTasteProfile();
   memoryFallbackProfile = empty;
   if (isLocalStorageAvailable()) {

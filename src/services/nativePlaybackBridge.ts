@@ -5,7 +5,9 @@ import { syncMediaSessionMetadata, syncMediaSessionPosition } from './mediaSessi
 import {
   evictStreamCacheUrl,
   isAudibleStreamCandidate,
+  optimizeArtworkUrl,
   resolveAudioStream,
+  setMeteredNetworkHint,
 } from './audioResolver';
 import { evictCatalogStreamCacheUrl, resolveFreshBackupStreams } from './musicCatalog';
 
@@ -253,6 +255,7 @@ interface MusicPlaybackPluginInterface {
   requestOverlayPermission(): Promise<{ granted?: boolean } | void>;
   setCapsuleMode(options: { mode: string }): Promise<void>;
   moveToBackground(): Promise<void>;
+  isMeteredNetwork(): Promise<{ metered: boolean }>;
   addListener(
     eventName: 'playbackState' | 'playbackStateChanged' | 'timeupdate' | 'seekCompleted',
     listenerFunc: (event: NativePlaybackStateEvent) => void
@@ -343,13 +346,7 @@ function sanitizeBridgeUrl(value: unknown): string {
 
 function sanitizeBridgeArtworkUrl(value: unknown): string {
   if (typeof value !== 'string') return '';
-  const trimmed = value.trim();
-  if (!trimmed || /^data:/i.test(trimmed) || trimmed.length > 2048) return '';
-  if (!/^https?:\/\//i.test(trimmed)) return '';
-  if (trimmed.includes('mzstatic.com')) {
-    return trimmed.replace(/\/\d{3,4}x\d{3,4}bb([./?#]|$)/i, '/300x300bb$1');
-  }
-  return trimmed;
+  return optimizeArtworkUrl(value, 256);
 }
 
 function sanitizeBridgeInt(value: unknown, fallback = 0): number {
@@ -3346,3 +3343,47 @@ export async function hotSwapNativeActiveTrackStream(options: {
     return false;
   }
 }
+
+let cachedMeteredNetwork = false;
+let meteredCheckAt = 0;
+
+export function isMeteredNetworkCached(): boolean {
+  return cachedMeteredNetwork;
+}
+
+export async function refreshMeteredNetworkStatus(force = false): Promise<boolean> {
+  const now = Date.now();
+  if (!force && meteredCheckAt > 0 && now - meteredCheckAt < 15_000) {
+    return cachedMeteredNetwork;
+  }
+  meteredCheckAt = now;
+  try {
+    if (isNativeAndroidPlatform()) {
+      const res = await MusicPlayback.isMeteredNetwork();
+      cachedMeteredNetwork = Boolean(res?.metered);
+    } else if (typeof navigator !== 'undefined') {
+      const nav = navigator as Navigator & {
+        connection?: { saveData?: boolean; type?: string; effectiveType?: string };
+      };
+      const conn = nav.connection;
+      cachedMeteredNetwork = Boolean(
+        conn?.saveData ||
+          conn?.type === 'cellular' ||
+          conn?.effectiveType === '2g' ||
+          conn?.effectiveType === '3g'
+      );
+    }
+  } catch {
+    // retain previous metered hint
+  }
+  setMeteredNetworkHint(cachedMeteredNetwork);
+  return cachedMeteredNetwork;
+}
+
+if (typeof window !== 'undefined') {
+  void refreshMeteredNetworkStatus(true);
+  window.addEventListener('online', () => {
+    void refreshMeteredNetworkStatus(true);
+  });
+}
+

@@ -82,19 +82,36 @@ import androidx.core.app.ServiceCompat;
 import androidx.core.content.ContextCompat;
 import androidx.interpolator.view.animation.FastOutSlowInInterpolator;
 import androidx.media.session.MediaButtonReceiver;
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.atomic.AtomicLong;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -454,8 +471,52 @@ public class MusicPlaybackService extends Service {
     private WindowManager windowManager;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
-    private final ExecutorService artworkExecutor = Executors.newSingleThreadExecutor();
-    private final ExecutorService playbackExecutor = Executors.newSingleThreadExecutor();
+    private final ExecutorService artworkExecutor = Executors.newFixedThreadPool(2, new ThreadFactory() {
+        private int count = 0;
+        @Override
+        public Thread newThread(Runnable r) {
+            Thread t = new Thread(r, "Soundway-Artwork-" + (++count));
+            t.setDaemon(true);
+            t.setPriority(Thread.MIN_PRIORITY + 1);
+            return t;
+        }
+    });
+    private final ExecutorService playbackExecutor = Executors.newSingleThreadExecutor(new ThreadFactory() {
+        @Override
+        public Thread newThread(Runnable r) {
+            Thread t = new Thread(r, "Soundway-Playback");
+            t.setDaemon(true);
+            return t;
+        }
+    });
+    private final ExecutorService audioProxyExecutor = Executors.newCachedThreadPool(new ThreadFactory() {
+        private int count = 0;
+        @Override
+        public Thread newThread(Runnable r) {
+            Thread t = new Thread(r, "Soundway-AudioProxy-" + (++count));
+            t.setDaemon(true);
+            return t;
+        }
+    });
+
+    private static final String AUDIO_CACHE_DIR = "audio_cache";
+    private static final String ART_CACHE_DIR = "art_cache";
+    private static final long AUDIO_CACHE_MAX_BYTES = 150L * 1024L * 1024L;
+    private static final long AUDIO_CACHE_MAX_FILE_BYTES = 25L * 1024L * 1024L;
+    private static final long AUDIO_CACHE_MIN_COMPLETE_BYTES = 150L * 1024L;
+    private static final long ART_CACHE_MAX_BYTES = 20L * 1024L * 1024L;
+    private static final int HTTP_CONNECT_TIMEOUT_MS = 4500;
+    private static final int HTTP_READ_TIMEOUT_MS = 8000;
+
+    private volatile boolean isShuttingDown = false;
+    private final Set<HttpURLConnection> activeHttpConnections =
+        Collections.newSetFromMap(new ConcurrentHashMap<HttpURLConnection, Boolean>());
+    private final Set<Socket> activeProxyClientSockets =
+        Collections.newSetFromMap(new ConcurrentHashMap<Socket, Boolean>());
+    @Nullable
+    private volatile ServerSocket activeProxyServerSocket;
+    private final Object audioCacheWriteLock = new Object();
+    private final Object artCacheWriteLock = new Object();
 
     private static final long PREPARE_TIMEOUT_MS = 5000L;
     private static final long ADVANCE_TIMEOUT_MS = 2500L;
@@ -749,7 +810,8 @@ public class MusicPlaybackService extends Service {
         @Override
         public void run() {
             try {
-                if (!takeoverActive
+                if (isShuttingDown
+                        || !takeoverActive
                         || !playbackWanted
                         || userExplicitlyPaused
                         || waitingForNetwork
@@ -970,6 +1032,7 @@ public class MusicPlaybackService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        isShuttingDown = false;
         activeInstance = this;
         try {
             notificationManager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
@@ -1206,6 +1269,10 @@ public class MusicPlaybackService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (isShuttingDown) {
+            stopSelf();
+            return START_NOT_STICKY;
+        }
         if (intent == null) {
             if (!hasActivePlaybackSession()) {
                 stopSelf();
@@ -1714,7 +1781,6 @@ public class MusicPlaybackService extends Service {
         persistCurrentTrackState();
         ensureForegroundStarted();
         acquireLocks();
-        loadArtworkAsyncIfNeeded(currentArtworkUrl);
         updateMediaSessionAndNotification();
         updateOutsideAppOverlay();
         emitTrackChangedToBridge();
@@ -1733,6 +1799,7 @@ public class MusicPlaybackService extends Service {
             );
             startNativeTakeoverPlayer(currentStreamUrl, positionMs, activePlaySessionId, activeTrackId);
         }
+        loadArtworkAsyncIfNeeded(currentArtworkUrl);
     }
 
     private void applyRestoreIntent(Intent intent) {
@@ -2047,6 +2114,7 @@ public class MusicPlaybackService extends Service {
     public void onTaskRemoved(Intent rootIntent) {
         super.onTaskRemoved(rootIntent);
         try {
+            isShuttingDown = true;
             playbackWanted = false;
             userExplicitlyPaused = true;
             waitingForNetwork = false;
@@ -2079,6 +2147,7 @@ public class MusicPlaybackService extends Service {
             stopGameWatchdog();
             unregisterScreenStateReceiver();
             unregisterNetworkCallbackSafely();
+            abortAllNetworkOperations();
             stopNativeTakeoverPlayer();
             removeOutsideAppOverlay();
             releaseLocks();
@@ -2104,6 +2173,15 @@ public class MusicPlaybackService extends Service {
             }
             foregroundStarted = false;
             mainHandler.removeCallbacksAndMessages(null);
+            try {
+                artworkExecutor.shutdownNow();
+            } catch (Throwable ignored) {}
+            try {
+                playbackExecutor.shutdownNow();
+            } catch (Throwable ignored) {}
+            try {
+                audioProxyExecutor.shutdownNow();
+            } catch (Throwable ignored) {}
             stopSelf();
         } catch (Throwable ignored) {}
     }
@@ -2511,6 +2589,7 @@ public class MusicPlaybackService extends Service {
             waitingForNetwork = false;
             activeTrack = null;
             dispatchMediaAction("stop", 0L);
+            abortAllNetworkOperations();
             stopNativeTakeoverPlayer();
             removeOutsideAppOverlay();
             stopForegroundAndSelf();
@@ -3122,6 +3201,7 @@ public class MusicPlaybackService extends Service {
     }
 
     private void detachAndReleasePlayerAsync() {
+        abortActiveAudioProxy();
         final MediaPlayer oldMp;
         synchronized (playerLock) {
             nativePlayerPrepared = false;
@@ -3140,21 +3220,30 @@ public class MusicPlaybackService extends Service {
                 oldMp.setOnCompletionListener(null);
                 oldMp.setOnErrorListener(null);
             } catch (Throwable ignored) {}
+            Runnable releaseTask = () -> {
+                try {
+                    if (oldMp.isPlaying()) {
+                        oldMp.stop();
+                    }
+                } catch (Throwable ignored) {}
+                try {
+                    oldMp.reset();
+                } catch (Throwable ignored) {}
+                try {
+                    oldMp.release();
+                } catch (Throwable ignored) {}
+            };
             try {
-                playbackExecutor.execute(() -> {
-                    try {
-                        if (oldMp.isPlaying()) {
-                            oldMp.stop();
-                        }
-                    } catch (Throwable ignored) {}
-                    try {
-                        oldMp.reset();
-                    } catch (Throwable ignored) {}
-                    try {
-                        oldMp.release();
-                    } catch (Throwable ignored) {}
-                });
-            } catch (Throwable ignored) {}
+                if (!playbackExecutor.isShutdown()) {
+                    playbackExecutor.execute(releaseTask);
+                } else {
+                    new Thread(releaseTask, "Soundway-ReleaseFallback").start();
+                }
+            } catch (Throwable ignored) {
+                try {
+                    new Thread(releaseTask, "Soundway-ReleaseFallback").start();
+                } catch (Throwable ignored2) {}
+            }
         }
     }
 
@@ -3176,7 +3265,7 @@ public class MusicPlaybackService extends Service {
         final long expectedSessionId,
         @Nullable final String expectedTrackId
     ) {
-        if (!isValidStreamUrl(streamUrl)) return;
+        if (isShuttingDown || !isValidStreamUrl(streamUrl)) return;
         final long currentGen = nativePlayGeneration.incrementAndGet();
         final long seq = ++nativePlayerSeq;
         if (expectedSessionId > 0L) {
@@ -3245,15 +3334,16 @@ public class MusicPlaybackService extends Service {
         updateOutsideAppOverlay();
 
         playbackExecutor.execute(() -> {
-            if (currentGen != nativePlayGeneration.get() || userExplicitlyPaused) {
+            if (isShuttingDown || currentGen != nativePlayGeneration.get() || userExplicitlyPaused) {
                 return;
             }
             try {
                 final MediaPlayer mp;
                 synchronized (playerLock) {
-                    if (currentGen != nativePlayGeneration.get() || userExplicitlyPaused) {
+                    if (isShuttingDown || currentGen != nativePlayGeneration.get() || userExplicitlyPaused) {
                         return;
                     }
+                    abortActiveAudioProxy();
                     mp = recreateMediaPlayerLocked();
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                         mp.setAudioAttributes(
@@ -3319,27 +3409,67 @@ public class MusicPlaybackService extends Service {
                             headers.put(k, v);
                         }
                     }
-                    try {
-                        mp.setDataSource(getApplicationContext(), Uri.parse(streamUrl), headers);
-                    } catch (Exception headerEx) {
+
+                    File cachedAudio = getValidCachedAudioFile(trackGuard, streamUrl);
+                    if (cachedAudio != null) {
                         try {
-                            mp.reset();
+                            cachedAudio.setLastModified(System.currentTimeMillis());
                         } catch (Throwable ignored) {}
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                        mp.setDataSource(cachedAudio.getAbsolutePath());
+                        lastBufferedPercent = 100;
+                        releaseWifiLockOnly();
+                    } else {
+                        String proxyUrl = startSinglePassAudioProxy(streamUrl, headers, trackGuard, currentGen);
+                        boolean dataSourceBound = false;
+                        if (proxyUrl != null) {
                             try {
-                                mp.setAudioAttributes(
-                                    new AudioAttributes.Builder()
-                                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                                        .build()
-                                );
-                            } catch (Throwable ignored) {}
-                        } else {
-                            try {
-                                mp.setAudioStreamType(AudioManager.STREAM_MUSIC);
-                            } catch (Throwable ignored) {}
+                                mp.setDataSource(proxyUrl);
+                                dataSourceBound = true;
+                            } catch (Exception proxyEx) {
+                                abortActiveAudioProxy();
+                                try {
+                                    mp.reset();
+                                } catch (Throwable ignored) {}
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                                    try {
+                                        mp.setAudioAttributes(
+                                            new AudioAttributes.Builder()
+                                                .setUsage(AudioAttributes.USAGE_MEDIA)
+                                                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                                                .build()
+                                        );
+                                    } catch (Throwable ignored) {}
+                                } else {
+                                    try {
+                                        mp.setAudioStreamType(AudioManager.STREAM_MUSIC);
+                                    } catch (Throwable ignored) {}
+                                }
+                            }
                         }
-                        mp.setDataSource(streamUrl);
+                        if (!dataSourceBound) {
+                            try {
+                                mp.setDataSource(getApplicationContext(), Uri.parse(streamUrl), headers);
+                            } catch (Exception headerEx) {
+                                try {
+                                    mp.reset();
+                                } catch (Throwable ignored) {}
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                                    try {
+                                        mp.setAudioAttributes(
+                                            new AudioAttributes.Builder()
+                                                .setUsage(AudioAttributes.USAGE_MEDIA)
+                                                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                                                .build()
+                                        );
+                                    } catch (Throwable ignored) {}
+                                } else {
+                                    try {
+                                        mp.setAudioStreamType(AudioManager.STREAM_MUSIC);
+                                    } catch (Throwable ignored) {}
+                                }
+                                mp.setDataSource(streamUrl);
+                            }
+                        }
                     }
 
                     mp.setOnPreparedListener(player -> {
@@ -3987,7 +4117,7 @@ public class MusicPlaybackService extends Service {
     }
 
     private void handleNetworkAvailable() {
-        if (userExplicitlyPaused || !takeoverActive) {
+        if (isShuttingDown || userExplicitlyPaused || !takeoverActive) {
             return;
         }
         boolean mpActuallyPlaying = false;
@@ -4276,7 +4406,7 @@ public class MusicPlaybackService extends Service {
     }
 
     private void advanceToTrackNatively(QueuedTrackMeta target, boolean isPrevious) {
-        if (target == null || !isValidStreamUrl(target.streamUrl)) return;
+        if (isShuttingDown || target == null || !isValidStreamUrl(target.streamUrl)) return;
         cancelEmptyQueueHoldTimeout();
         pendingAutoAdvanceOnRefill = false;
         stopPositionTicker();
@@ -4356,7 +4486,6 @@ public class MusicPlaybackService extends Service {
         acquireLocks();
         persistCurrentTrackState();
         updateMediaSessionAndNotification();
-        loadArtworkAsyncIfNeeded(currentArtworkUrl);
         updateOutsideAppOverlay();
         emitTrackChangedToBridge();
         emitTrackAdvancedToBridge(isPrevious);
@@ -4372,6 +4501,7 @@ public class MusicPlaybackService extends Service {
             currentStreamHeaders
         );
         startNativeTakeoverPlayer(currentStreamUrl, 0L, activePlaySessionId, activeTrackId);
+        loadArtworkAsyncIfNeeded(currentArtworkUrl);
     }
 
     private void pauseNativeTakeoverPlayback() {
@@ -6635,13 +6765,573 @@ public class MusicPlaybackService extends Service {
     private static String normalizeServiceArtworkResolution(String rawUrl) {
         if (rawUrl == null) return "";
         String trimmed = rawUrl.trim();
+        if (trimmed.isEmpty()) return "";
         if (trimmed.contains("mzstatic.com")) {
-            return trimmed.replaceFirst("(?i)/\\d{3,4}x\\d{3,4}bb(?=[./?#]|$)", "/300x300bb");
+            return trimmed.replaceFirst("(?i)/\\d{2,4}x\\d{2,4}bb(?=[./?#]|$)", "/256x256bb");
+        }
+        if (trimmed.contains("googleusercontent.com") || trimmed.contains("ggpht.com")) {
+            return trimmed.replaceFirst("=[ws]\\d+[^/?#&]*", "=w256-h256-l80-rj");
+        }
+        if (trimmed.contains("dzcdn.net") || trimmed.contains("cdns-images.dzcdn.net")) {
+            return trimmed.replaceFirst("(?i)/\\d{2,4}x\\d{2,4}-", "/250x250-");
         }
         return trimmed;
     }
 
+    private static String sha256Hex(String input) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest((input != null ? input : "").getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(digest.length * 2);
+            for (byte b : digest) {
+                sb.append(Character.forDigit((b >> 4) & 0xF, 16));
+                sb.append(Character.forDigit(b & 0xF, 16));
+            }
+            return sb.toString();
+        } catch (Throwable ignored) {
+            return String.valueOf((input != null ? input : "").hashCode());
+        }
+    }
+
+    private File getAudioCacheDir() {
+        File dir = new File(getCacheDir(), AUDIO_CACHE_DIR);
+        if (!dir.exists()) {
+            dir.mkdirs();
+        }
+        return dir;
+    }
+
+    private File getArtCacheDir() {
+        File dir = new File(getCacheDir(), ART_CACHE_DIR);
+        if (!dir.exists()) {
+            dir.mkdirs();
+        }
+        return dir;
+    }
+
+    private String resolveAudioCacheKey(@Nullable String trackId, @Nullable String streamUrl) {
+        if (trackId != null && !trackId.trim().isEmpty()) {
+            return sha256Hex("track:" + trackId.trim());
+        }
+        return sha256Hex("url:" + (streamUrl != null ? streamUrl.trim() : ""));
+    }
+
+    @Nullable
+    private File getValidCachedAudioFile(@Nullable String trackId, @Nullable String streamUrl) {
+        try {
+            File file = new File(getAudioCacheDir(), resolveAudioCacheKey(trackId, streamUrl) + ".audio");
+            if (file.exists() && file.isFile() && file.length() > AUDIO_CACHE_MIN_COMPLETE_BYTES) {
+                return file;
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    private void evictDiskLruCacheIfNeeded(File dir, String activeExt, long maxTotalBytes) {
+        try {
+            File[] files = dir.listFiles();
+            if (files == null || files.length == 0) return;
+            long total = 0L;
+            List<File> completed = new ArrayList<>();
+            long stalePartCutoff = System.currentTimeMillis() - (30L * 60L * 1000L);
+            for (File f : files) {
+                if (f == null || !f.isFile()) continue;
+                String name = f.getName();
+                if (name.endsWith(".part")) {
+                    if (f.lastModified() < stalePartCutoff) {
+                        f.delete();
+                    }
+                    continue;
+                }
+                if (name.endsWith(activeExt)) {
+                    total += f.length();
+                    completed.add(f);
+                }
+            }
+            if (total <= maxTotalBytes) return;
+            Collections.sort(completed, (a, b) -> Long.compare(a.lastModified(), b.lastModified()));
+            for (File oldFile : completed) {
+                if (total <= maxTotalBytes) break;
+                long len = oldFile.length();
+                if (oldFile.delete()) {
+                    total -= len;
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private void abortActiveAudioProxy() {
+        ServerSocket ss = activeProxyServerSocket;
+        activeProxyServerSocket = null;
+        if (ss != null) {
+            try {
+                ss.close();
+            } catch (Throwable ignored) {}
+        }
+        for (Socket s : activeProxyClientSockets) {
+            if (s != null) {
+                try {
+                    s.close();
+                } catch (Throwable ignored) {}
+            }
+        }
+        activeProxyClientSockets.clear();
+        for (HttpURLConnection conn : activeHttpConnections) {
+            if (conn != null) {
+                try {
+                    conn.disconnect();
+                } catch (Throwable ignored) {}
+            }
+        }
+        activeHttpConnections.clear();
+    }
+
+    private void abortAllNetworkOperations() {
+        abortActiveAudioProxy();
+    }
+
+    @Nullable
+    private String startSinglePassAudioProxy(
+        final String upstreamUrl,
+        final Map<String, String> upstreamHeaders,
+        final String trackId,
+        final long expectedGen
+    ) {
+        if (isShuttingDown || !isValidStreamUrl(upstreamUrl)) return null;
+        try {
+            final ServerSocket server = new ServerSocket(
+                0,
+                4,
+                InetAddress.getByAddress(new byte[] { 127, 0, 0, 1 })
+            );
+            activeProxyServerSocket = server;
+            final int port = server.getLocalPort();
+            final String cacheKey = resolveAudioCacheKey(trackId, upstreamUrl);
+
+            audioProxyExecutor.execute(() -> {
+                try {
+                    while (!isShuttingDown
+                            && !server.isClosed()
+                            && activeProxyServerSocket == server
+                            && expectedGen == nativePlayGeneration.get()) {
+                        final Socket client = server.accept();
+                        activeProxyClientSockets.add(client);
+                        audioProxyExecutor.execute(() ->
+                            handleAudioProxyClient(client, server, upstreamUrl, upstreamHeaders, cacheKey, expectedGen)
+                        );
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    try {
+                        if (!server.isClosed()) {
+                            server.close();
+                        }
+                    } catch (Throwable ignored) {}
+                    if (activeProxyServerSocket == server) {
+                        activeProxyServerSocket = null;
+                    }
+                }
+            });
+
+            return "http://127.0.0.1:" + port + "/stream";
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private void handleAudioProxyClient(
+        Socket client,
+        ServerSocket ownerServer,
+        String upstreamUrl,
+        Map<String, String> upstreamHeaders,
+        String cacheKey,
+        long expectedGen
+    ) {
+        HttpURLConnection conn = null;
+        FileOutputStream partOut = null;
+        File partFile = null;
+        boolean partActive = false;
+        try {
+            client.setSoTimeout(HTTP_READ_TIMEOUT_MS);
+            BufferedReader reader = new BufferedReader(
+                new InputStreamReader(client.getInputStream(), StandardCharsets.ISO_8859_1)
+            );
+            String requestLine = reader.readLine();
+            if (requestLine == null || requestLine.isEmpty()) {
+                return;
+            }
+            boolean isHead = requestLine.regionMatches(true, 0, "HEAD ", 0, 5);
+            String requestedRange = null;
+            String headerLine;
+            while ((headerLine = reader.readLine()) != null && !headerLine.isEmpty()) {
+                int colon = headerLine.indexOf(':');
+                if (colon > 0) {
+                    String name = headerLine.substring(0, colon).trim();
+                    String val = headerLine.substring(colon + 1).trim();
+                    if ("range".equalsIgnoreCase(name)) {
+                        requestedRange = val;
+                    }
+                }
+            }
+
+            if (isShuttingDown || ownerServer != activeProxyServerSocket || expectedGen != nativePlayGeneration.get()) {
+                return;
+            }
+
+            File completedFile = new File(getAudioCacheDir(), cacheKey + ".audio");
+            if (!isHead && completedFile.exists() && completedFile.length() > AUDIO_CACHE_MIN_COMPLETE_BYTES) {
+                serveCachedAudioFileToSocket(client, completedFile, requestedRange);
+                return;
+            }
+
+            long rangeStart = 0L;
+            long rangeEnd = -1L;
+            boolean hasRangeHeader = requestedRange != null && requestedRange.toLowerCase(Locale.ROOT).startsWith("bytes=");
+            if (hasRangeHeader) {
+                String spec = requestedRange.substring(6).trim();
+                int comma = spec.indexOf(',');
+                if (comma >= 0) spec = spec.substring(0, comma).trim();
+                int dash = spec.indexOf('-');
+                if (dash >= 0) {
+                    String sPart = spec.substring(0, dash).trim();
+                    String ePart = spec.substring(dash + 1).trim();
+                    try {
+                        if (!sPart.isEmpty()) rangeStart = Math.max(0L, Long.parseLong(sPart));
+                        if (!ePart.isEmpty()) rangeEnd = Math.max(rangeStart, Long.parseLong(ePart));
+                    } catch (NumberFormatException ignored) {}
+                }
+            }
+
+            URL url = new URL(upstreamUrl);
+            conn = (HttpURLConnection) url.openConnection();
+            activeHttpConnections.add(conn);
+            conn.setRequestMethod(isHead ? "HEAD" : "GET");
+            conn.setConnectTimeout(HTTP_CONNECT_TIMEOUT_MS);
+            conn.setReadTimeout(HTTP_READ_TIMEOUT_MS);
+            conn.setInstanceFollowRedirects(true);
+            conn.setUseCaches(true);
+            conn.setRequestProperty("Connection", "Keep-Alive");
+            for (Map.Entry<String, String> entry : upstreamHeaders.entrySet()) {
+                String k = entry.getKey();
+                String v = entry.getValue();
+                if (k != null && v != null && !v.isEmpty() && !"range".equalsIgnoreCase(k) && !"accept-encoding".equalsIgnoreCase(k)) {
+                    conn.setRequestProperty(k, v);
+                }
+            }
+            if (hasRangeHeader) {
+                conn.setRequestProperty("Range", requestedRange);
+            }
+
+            int status = conn.getResponseCode();
+            String statusText = conn.getResponseMessage();
+            if (statusText == null || statusText.isEmpty()) {
+                statusText = status == 206 ? "Partial Content" : "OK";
+            }
+            String contentType = conn.getContentType();
+            if (contentType == null || contentType.trim().isEmpty()) {
+                contentType = "audio/mp4";
+            }
+            long contentLength = -1L;
+            try {
+                String lenHdr = conn.getHeaderField("Content-Length");
+                if (lenHdr != null && !lenHdr.trim().isEmpty()) {
+                    contentLength = Long.parseLong(lenHdr.trim());
+                }
+            } catch (NumberFormatException ignored) {}
+            String contentRange = conn.getHeaderField("Content-Range");
+            String acceptRanges = conn.getHeaderField("Accept-Ranges");
+            if (acceptRanges == null || acceptRanges.trim().isEmpty()) {
+                acceptRanges = "bytes";
+            }
+
+            OutputStream rawOut = client.getOutputStream();
+            BufferedOutputStream clientOut = new BufferedOutputStream(rawOut, 16384);
+            StringBuilder respHeaders = new StringBuilder();
+            respHeaders.append("HTTP/1.1 ").append(status).append(' ').append(statusText).append("\r\n");
+            respHeaders.append("Content-Type: ").append(contentType).append("\r\n");
+            respHeaders.append("Accept-Ranges: ").append(acceptRanges).append("\r\n");
+            if (contentLength >= 0L) {
+                respHeaders.append("Content-Length: ").append(contentLength).append("\r\n");
+            }
+            if (contentRange != null && !contentRange.trim().isEmpty()) {
+                respHeaders.append("Content-Range: ").append(contentRange).append("\r\n");
+            }
+            respHeaders.append("Connection: close\r\n\r\n");
+            clientOut.write(respHeaders.toString().getBytes(StandardCharsets.ISO_8859_1));
+            clientOut.flush();
+
+            if (isHead || status >= 400) {
+                return;
+            }
+
+            boolean canTeeToCache =
+                !isShuttingDown
+                    && rangeStart == 0L
+                    && rangeEnd < 0L
+                    && (status == 200 || status == 206)
+                    && (contentLength <= 0L || contentLength <= AUDIO_CACHE_MAX_FILE_BYTES)
+                    && !completedFile.exists();
+
+            if (canTeeToCache) {
+                synchronized (audioCacheWriteLock) {
+                    if (!completedFile.exists()) {
+                        partFile = new File(getAudioCacheDir(), cacheKey + ".part");
+                        try {
+                            if (partFile.exists()) partFile.delete();
+                            partOut = new FileOutputStream(partFile, false);
+                            partActive = true;
+                        } catch (Throwable ignored) {
+                            partOut = null;
+                            partFile = null;
+                            partActive = false;
+                        }
+                    }
+                }
+            }
+
+            InputStream upstreamIn = conn.getInputStream();
+            byte[] buf = new byte[16384];
+            int read;
+            long totalRelayed = 0L;
+            boolean aborted = false;
+            boolean cacheExceededLimit = false;
+            while ((read = upstreamIn.read(buf)) != -1) {
+                if (isShuttingDown || ownerServer != activeProxyServerSocket || expectedGen != nativePlayGeneration.get()) {
+                    aborted = true;
+                    break;
+                }
+                clientOut.write(buf, 0, read);
+                totalRelayed += read;
+                if (partActive && partOut != null) {
+                    if (totalRelayed > AUDIO_CACHE_MAX_FILE_BYTES) {
+                        cacheExceededLimit = true;
+                        try {
+                            partOut.close();
+                        } catch (Throwable ignored) {}
+                        partOut = null;
+                        partActive = false;
+                        if (partFile != null) {
+                            partFile.delete();
+                        }
+                    } else {
+                        partOut.write(buf, 0, read);
+                    }
+                }
+            }
+            clientOut.flush();
+
+            boolean completeMatch =
+                !aborted
+                    && !cacheExceededLimit
+                    && partActive
+                    && partOut != null
+                    && partFile != null
+                    && totalRelayed > AUDIO_CACHE_MIN_COMPLETE_BYTES
+                    && (contentLength <= 0L || totalRelayed >= contentLength);
+
+            if (partOut != null) {
+                try {
+                    partOut.flush();
+                    partOut.close();
+                } catch (Throwable ignored) {}
+                partOut = null;
+            }
+            if (completeMatch && partFile != null) {
+                synchronized (audioCacheWriteLock) {
+                    if (partFile.exists() && partFile.length() > AUDIO_CACHE_MIN_COMPLETE_BYTES) {
+                        if (completedFile.exists()) {
+                            completedFile.delete();
+                        }
+                        if (partFile.renameTo(completedFile)) {
+                            completedFile.setLastModified(System.currentTimeMillis());
+                            lastBufferedPercent = 100;
+                            releaseWifiLockOnly();
+                        } else {
+                            partFile.delete();
+                        }
+                    } else {
+                        partFile.delete();
+                    }
+                }
+                evictDiskLruCacheIfNeeded(getAudioCacheDir(), ".audio", AUDIO_CACHE_MAX_BYTES);
+            } else if (partFile != null && partFile.exists()) {
+                partFile.delete();
+            }
+        } catch (Throwable ignored) {
+            if (partOut != null) {
+                try {
+                    partOut.close();
+                } catch (Throwable ignored2) {}
+                partOut = null;
+            }
+            if (partFile != null && partFile.exists()) {
+                partFile.delete();
+            }
+        } finally {
+            if (conn != null) {
+                activeHttpConnections.remove(conn);
+                try {
+                    conn.disconnect();
+                } catch (Throwable ignored) {}
+            }
+            activeProxyClientSockets.remove(client);
+            try {
+                client.close();
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private void serveCachedAudioFileToSocket(
+        Socket client,
+        File cachedFile,
+        @Nullable String requestedRange
+    ) {
+        try (FileInputStream fis = new FileInputStream(cachedFile)) {
+            long totalLen = cachedFile.length();
+            long start = 0L;
+            long end = totalLen - 1L;
+            boolean isPartial = false;
+            if (requestedRange != null && requestedRange.toLowerCase(Locale.ROOT).startsWith("bytes=")) {
+                String spec = requestedRange.substring(6).trim();
+                int comma = spec.indexOf(',');
+                if (comma >= 0) spec = spec.substring(0, comma).trim();
+                int dash = spec.indexOf('-');
+                if (dash >= 0) {
+                    String sPart = spec.substring(0, dash).trim();
+                    String ePart = spec.substring(dash + 1).trim();
+                    try {
+                        if (!sPart.isEmpty()) start = Math.max(0L, Math.min(totalLen - 1L, Long.parseLong(sPart)));
+                        if (!ePart.isEmpty()) end = Math.max(start, Math.min(totalLen - 1L, Long.parseLong(ePart)));
+                        isPartial = true;
+                    } catch (NumberFormatException ignored) {}
+                }
+            }
+            long sendLen = Math.max(0L, (end - start) + 1L);
+            if (start > 0L) {
+                long skipped = fis.skip(start);
+                while (skipped < start) {
+                    long s = fis.skip(start - skipped);
+                    if (s <= 0L) break;
+                    skipped += s;
+                }
+            }
+            BufferedOutputStream out = new BufferedOutputStream(client.getOutputStream(), 16384);
+            StringBuilder hdr = new StringBuilder();
+            if (isPartial) {
+                hdr.append("HTTP/1.1 206 Partial Content\r\n");
+                hdr.append("Content-Range: bytes ").append(start).append('-').append(end).append('/').append(totalLen).append("\r\n");
+            } else {
+                hdr.append("HTTP/1.1 200 OK\r\n");
+            }
+            hdr.append("Content-Type: audio/mp4\r\n");
+            hdr.append("Accept-Ranges: bytes\r\n");
+            hdr.append("Content-Length: ").append(sendLen).append("\r\n");
+            hdr.append("Connection: close\r\n\r\n");
+            out.write(hdr.toString().getBytes(StandardCharsets.ISO_8859_1));
+            byte[] buf = new byte[16384];
+            long remaining = sendLen;
+            while (remaining > 0L && !isShuttingDown) {
+                int toRead = (int) Math.min(buf.length, remaining);
+                int r = fis.read(buf, 0, toRead);
+                if (r <= 0) break;
+                out.write(buf, 0, r);
+                remaining -= r;
+            }
+            out.flush();
+            try {
+                cachedFile.setLastModified(System.currentTimeMillis());
+            } catch (Throwable ignored) {}
+        } catch (Throwable ignored) {}
+    }
+
+    @Nullable
+    private Bitmap decodeSampledBitmapBytes(byte[] imageBytes) {
+        if (imageBytes == null || imageBytes.length == 0) return null;
+        final int maxDim = 256;
+        BitmapFactory.Options opts = new BitmapFactory.Options();
+        opts.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.length, opts);
+        if (opts.outWidth <= 0 || opts.outHeight <= 0) {
+            return null;
+        }
+        int inSampleSize = 1;
+        if (opts.outWidth > maxDim || opts.outHeight > maxDim) {
+            int halfW = opts.outWidth / 2;
+            int halfH = opts.outHeight / 2;
+            while ((halfW / inSampleSize) >= maxDim && (halfH / inSampleSize) >= maxDim) {
+                inSampleSize *= 2;
+            }
+        }
+        opts.inJustDecodeBounds = false;
+        opts.inSampleSize = inSampleSize;
+        opts.inPreferredConfig = Bitmap.Config.RGB_565;
+
+        Bitmap bmp = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.length, opts);
+        if (bmp == null) return null;
+        if (bmp.getWidth() > maxDim || bmp.getHeight() > maxDim) {
+            float scale = Math.min((float) maxDim / bmp.getWidth(), (float) maxDim / bmp.getHeight());
+            int targetW = Math.max(1, Math.round(bmp.getWidth() * scale));
+            int targetH = Math.max(1, Math.round(bmp.getHeight() * scale));
+            Bitmap scaled = Bitmap.createScaledBitmap(bmp, targetW, targetH, true);
+            if (scaled != bmp) {
+                bmp.recycle();
+            }
+            return scaled;
+        }
+        return bmp;
+    }
+
+    @Nullable
+    private Bitmap readArtworkFromDiskCache(String normalizedUrl) {
+        try {
+            File file = new File(getArtCacheDir(), sha256Hex(normalizedUrl) + ".img");
+            if (!file.exists() || !file.isFile() || file.length() <= 64L || file.length() > 4L * 1024L * 1024L) {
+                return null;
+            }
+            file.setLastModified(System.currentTimeMillis());
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inPreferredConfig = Bitmap.Config.RGB_565;
+            try (InputStream is = new BufferedInputStream(new FileInputStream(file), 8192)) {
+                return BitmapFactory.decodeStream(is, null, opts);
+            }
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private void writeArtworkToDiskCache(String normalizedUrl, Bitmap bitmap) {
+        if (bitmap == null || bitmap.isRecycled()) return;
+        File part = null;
+        try {
+            synchronized (artCacheWriteLock) {
+                String hash = sha256Hex(normalizedUrl);
+                File target = new File(getArtCacheDir(), hash + ".img");
+                part = new File(getArtCacheDir(), hash + ".part");
+                if (part.exists()) part.delete();
+                try (FileOutputStream fos = new FileOutputStream(part, false)) {
+                    if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 85, fos)) {
+                        part.delete();
+                        return;
+                    }
+                    fos.flush();
+                }
+                if (target.exists()) target.delete();
+                if (part.renameTo(target)) {
+                    target.setLastModified(System.currentTimeMillis());
+                } else {
+                    part.delete();
+                }
+            }
+            evictDiskLruCacheIfNeeded(getArtCacheDir(), ".img", ART_CACHE_MAX_BYTES);
+        } catch (Throwable ignored) {
+            if (part != null && part.exists()) {
+                part.delete();
+            }
+        }
+    }
+
     private void loadArtworkAsyncIfNeeded(String artworkUrl) {
+        if (isShuttingDown) return;
         try {
             final long artGen = nativePlayGeneration.get();
             if (artworkUrl == null || artworkUrl.trim().isEmpty()) {
@@ -6671,22 +7361,34 @@ public class MusicPlaybackService extends Service {
             updateMediaSessionAndNotification();
             updateOutsideAppOverlay();
             try {
+                if (artworkExecutor.isShutdown() || isShuttingDown) return;
                 artworkExecutor.execute(() -> {
+                    if (isShuttingDown) return;
                     try {
                         Bitmap existing = artworkCache.get(targetUrl);
-                        Bitmap downloaded = (existing != null && !existing.isRecycled())
-                            ? existing
-                            : downloadBitmap(targetUrl);
-                        if (downloaded == null || downloaded.isRecycled()) return;
-                        artworkCache.put(targetUrl, downloaded);
+                        if (existing == null || existing.isRecycled()) {
+                            existing = readArtworkFromDiskCache(targetUrl);
+                        }
+                        final Bitmap resolvedBitmap;
+                        if (existing != null && !existing.isRecycled()) {
+                            resolvedBitmap = existing;
+                        } else {
+                            resolvedBitmap = downloadBitmap(targetUrl);
+                            if (resolvedBitmap != null && !resolvedBitmap.isRecycled() && !isShuttingDown) {
+                                writeArtworkToDiskCache(targetUrl, resolvedBitmap);
+                            }
+                        }
+                        if (resolvedBitmap == null || resolvedBitmap.isRecycled() || isShuttingDown) return;
+                        artworkCache.put(targetUrl, resolvedBitmap);
                         mainHandler.post(() -> {
+                            if (isShuttingDown) return;
                             try {
                                 String expectedNow = normalizeServiceArtworkResolution(currentArtworkUrl);
                                 boolean urlMatches = targetUrl.equals(loadedArtworkUrl) || targetUrl.equals(expectedNow);
                                 boolean genMatches = artGen == nativePlayGeneration.get() || targetUrl.equals(expectedNow);
-                                if (urlMatches && genMatches && !downloaded.isRecycled()) {
+                                if (urlMatches && genMatches && !resolvedBitmap.isRecycled()) {
                                     loadedArtworkUrl = targetUrl;
-                                    cachedArtworkBitmap = downloaded;
+                                    cachedArtworkBitmap = resolvedBitmap;
                                     updateMediaSessionAndNotification();
                                     updateOutsideAppOverlay();
                                 }
@@ -6700,18 +7402,22 @@ public class MusicPlaybackService extends Service {
 
     @Nullable
     private Bitmap downloadBitmap(String rawUrl) {
-        if (Looper.myLooper() == Looper.getMainLooper() || !isValidStreamUrl(rawUrl)) {
+        if (isShuttingDown || Looper.myLooper() == Looper.getMainLooper() || !isValidStreamUrl(rawUrl)) {
             return null;
         }
         HttpURLConnection conn = null;
         try {
             URL url = new URL(rawUrl);
             conn = (HttpURLConnection) url.openConnection();
-            conn.setConnectTimeout(4000);
-            conn.setReadTimeout(5000);
+            activeHttpConnections.add(conn);
+            conn.setConnectTimeout(HTTP_CONNECT_TIMEOUT_MS);
+            conn.setReadTimeout(HTTP_READ_TIMEOUT_MS);
             conn.setInstanceFollowRedirects(true);
+            conn.setUseCaches(true);
+            conn.setRequestProperty("Connection", "Keep-Alive");
             conn.setRequestProperty("User-Agent", "Soundway-Android/4.6.6");
-            if (conn.getResponseCode() < 200 || conn.getResponseCode() >= 300) {
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300 || isShuttingDown) {
                 return null;
             }
             byte[] imageBytes;
@@ -6722,6 +7428,9 @@ public class MusicPlaybackService extends Service {
                 int total = 0;
                 final int maxBytes = 8 * 1024 * 1024;
                 while ((read = is.read(buffer)) != -1) {
+                    if (isShuttingDown) {
+                        return null;
+                    }
                     total += read;
                     if (total > maxBytes) {
                         return null;
@@ -6730,46 +7439,15 @@ public class MusicPlaybackService extends Service {
                 }
                 imageBytes = baos.toByteArray();
             }
-            if (imageBytes.length == 0) {
+            if (imageBytes.length == 0 || isShuttingDown) {
                 return null;
             }
-
-            final int maxDim = 256;
-            BitmapFactory.Options opts = new BitmapFactory.Options();
-            opts.inJustDecodeBounds = true;
-            BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.length, opts);
-            if (opts.outWidth <= 0 || opts.outHeight <= 0) {
-                return null;
-            }
-            int inSampleSize = 1;
-            if (opts.outWidth > maxDim || opts.outHeight > maxDim) {
-                int halfW = opts.outWidth / 2;
-                int halfH = opts.outHeight / 2;
-                while ((halfW / inSampleSize) >= maxDim && (halfH / inSampleSize) >= maxDim) {
-                    inSampleSize *= 2;
-                }
-            }
-            opts.inJustDecodeBounds = false;
-            opts.inSampleSize = inSampleSize;
-            opts.inPreferredConfig = Bitmap.Config.RGB_565;
-
-            Bitmap bmp = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.length, opts);
-            if (bmp == null) return null;
-            if (bmp.getWidth() > maxDim || bmp.getHeight() > maxDim) {
-                float scale = Math.min((float) maxDim / bmp.getWidth(), (float) maxDim / bmp.getHeight());
-                int targetW = Math.max(1, Math.round(bmp.getWidth() * scale));
-                int targetH = Math.max(1, Math.round(bmp.getHeight() * scale));
-                Bitmap scaled = Bitmap.createScaledBitmap(bmp, targetW, targetH, true);
-                if (scaled != bmp) {
-                    bmp.recycle();
-                }
-                return scaled;
-            }
-            return bmp;
+            return decodeSampledBitmapBytes(imageBytes);
         } catch (Throwable ignored) {
             return null;
         } finally {
             if (conn != null) {
+                activeHttpConnections.remove(conn);
                 try {
                     conn.disconnect();
                 } catch (Throwable ignored) {}
@@ -6942,6 +7620,7 @@ public class MusicPlaybackService extends Service {
 
     @Override
     public void onDestroy() {
+        isShuttingDown = true;
         activeInstance = null;
         try {
             cancelPrepareTimeout();
@@ -6956,6 +7635,7 @@ public class MusicPlaybackService extends Service {
             userExplicitlyPaused = true;
             waitingForNetwork = false;
             activeTrack = null;
+            abortAllNetworkOperations();
             stopNativeTakeoverPlayer();
             removeOutsideAppOverlay();
             releaseLocks();
@@ -6975,6 +7655,9 @@ public class MusicPlaybackService extends Service {
             } catch (Throwable ignored) {}
             try {
                 playbackExecutor.shutdownNow();
+            } catch (Throwable ignored) {}
+            try {
+                audioProxyExecutor.shutdownNow();
             } catch (Throwable ignored) {}
             try {
                 artworkCache.evictAll();

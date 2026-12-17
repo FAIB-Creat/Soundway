@@ -8,6 +8,7 @@ import {
 } from 'motion/react';
 import { Disc3, Pause, Play, SkipBack, SkipForward } from 'lucide-react';
 import { soundclubEngine } from '../audio/soundclubEngine';
+import { isAppIdlePaused, optimizeArtworkUrl } from '../services/audioResolver';
 import {
   evaluateLyricsTimeline,
   fetchTrackLyrics,
@@ -54,7 +55,7 @@ function InstantCoverImage({
 
   useEffect(() => subscribeCoverBlobReady(() => setBlobTick((n) => n + 1)), []);
 
-  const resolvedSrc = resolveCoverDisplayUrl(src);
+  const resolvedSrc = optimizeArtworkUrl(resolveCoverDisplayUrl(src), 256);
   if (failed) {
     return (
       <div
@@ -290,7 +291,8 @@ export function MiniPlayer({
     setActiveLyricLine('');
     setShowArtistSlice(false);
 
-    if (cached) return;
+    if (cached || isAppIdlePaused()) return;
+    if (typeof document !== 'undefined' && document.hidden && !isPlaying) return;
 
     const controller = new AbortController();
     fetchTrackLyrics(track.title, track.artist, controller.signal, track.duration)
@@ -302,7 +304,7 @@ export function MiniPlayer({
       .catch(() => {});
 
     return () => controller.abort();
-  }, [track.id, track.title, track.artist, track.duration]);
+  }, [track.id, track.title, track.artist, track.duration, isPlaying]);
 
   useEffect(() => {
     const lines = lyricsData?.syncedLines;
