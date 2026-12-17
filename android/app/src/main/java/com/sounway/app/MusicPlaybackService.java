@@ -186,6 +186,14 @@ public class MusicPlaybackService extends Service {
     public static final String EXTRA_SOURCE = "source";
     public static final String EXTRA_FROM_BRIDGE = "fromBridge";
     public static final String EXTRA_IS_PREVIOUS = "isPrevious";
+    public static final String EXTRA_LANGUAGE_BUCKET = "languageBucket";
+    public static final String EXTRA_SUB_REGION = "subRegion";
+    public static final String EXTRA_SUB_GENRE = "subGenre";
+    public static final String EXTRA_FORMAT_MODE = "formatMode";
+    public static final String EXTRA_NEXT_LANGUAGE_BUCKET = "nextLanguageBucket";
+    public static final String EXTRA_NEXT_SUB_REGION = "nextSubRegion";
+    public static final String EXTRA_NEXT_SUB_GENRE = "nextSubGenre";
+    public static final String EXTRA_NEXT_FORMAT_MODE = "nextFormatMode";
 
     private static final int DEFAULT_ISLAND_OFFSET_DP = 0;
     private static final int MIN_ISLAND_OFFSET_DP = -12;
@@ -518,7 +526,7 @@ public class MusicPlaybackService extends Service {
     private final Object audioCacheWriteLock = new Object();
     private final Object artCacheWriteLock = new Object();
 
-    private static final long PREPARE_TIMEOUT_MS = 5000L;
+    private static final long PREPARE_TIMEOUT_MS = 6500L;
     private static final long ADVANCE_TIMEOUT_MS = 2500L;
     private static final long STALL_RECOVERY_TIMEOUT_MS = 7000L;
     private static final long EMPTY_QUEUE_HOLD_TIMEOUT_MS = 8000L;
@@ -588,6 +596,10 @@ public class MusicPlaybackService extends Service {
         final long durationMs;
         final Map<String, String> headers;
         final String userAgent;
+        final String languageBucket;
+        final String subRegion;
+        final String subGenre;
+        final String formatMode;
 
         TrackPayload(
             String trackId,
@@ -601,6 +613,40 @@ public class MusicPlaybackService extends Service {
             @Nullable Map<String, String> headers,
             @Nullable String userAgent
         ) {
+            this(
+                trackId,
+                title,
+                artist,
+                album,
+                artworkUrl,
+                streamUrl,
+                backupUrls,
+                durationMs,
+                headers,
+                userAgent,
+                "",
+                "",
+                "",
+                ""
+            );
+        }
+
+        TrackPayload(
+            String trackId,
+            String title,
+            String artist,
+            String album,
+            String artworkUrl,
+            String streamUrl,
+            @Nullable List<String> backupUrls,
+            long durationMs,
+            @Nullable Map<String, String> headers,
+            @Nullable String userAgent,
+            @Nullable String languageBucket,
+            @Nullable String subRegion,
+            @Nullable String subGenre,
+            @Nullable String formatMode
+        ) {
             this.trackId = trackId;
             this.title = title;
             this.artist = artist;
@@ -611,6 +657,10 @@ public class MusicPlaybackService extends Service {
             this.durationMs = durationMs;
             this.headers = headers != null ? new HashMap<>(headers) : new HashMap<>();
             this.userAgent = userAgent != null ? userAgent : "";
+            this.languageBucket = languageBucket != null ? languageBucket : "";
+            this.subRegion = subRegion != null ? subRegion : "";
+            this.subGenre = subGenre != null ? subGenre : "";
+            this.formatMode = formatMode != null ? formatMode : "";
         }
     }
 
@@ -628,6 +678,10 @@ public class MusicPlaybackService extends Service {
         final Map<String, String> headers;
         final List<String> backupUrls;
         final String userAgent;
+        final String languageBucket;
+        final String subRegion;
+        final String subGenre;
+        final String formatMode;
 
         QueuedTrackMeta(
             String trackId,
@@ -639,7 +693,7 @@ public class MusicPlaybackService extends Service {
             long durationMs,
             @Nullable Map<String, String> headers
         ) {
-            this(trackId, title, artist, album, artworkUrl, streamUrl, durationMs, headers, null, "");
+            this(trackId, title, artist, album, artworkUrl, streamUrl, durationMs, headers, null, "", "", "", "", "");
         }
 
         QueuedTrackMeta(
@@ -654,6 +708,25 @@ public class MusicPlaybackService extends Service {
             @Nullable List<String> backupUrls,
             @Nullable String userAgent
         ) {
+            this(trackId, title, artist, album, artworkUrl, streamUrl, durationMs, headers, backupUrls, userAgent, "", "", "", "");
+        }
+
+        QueuedTrackMeta(
+            String trackId,
+            String title,
+            String artist,
+            String album,
+            String artworkUrl,
+            String streamUrl,
+            long durationMs,
+            @Nullable Map<String, String> headers,
+            @Nullable List<String> backupUrls,
+            @Nullable String userAgent,
+            @Nullable String languageBucket,
+            @Nullable String subRegion,
+            @Nullable String subGenre,
+            @Nullable String formatMode
+        ) {
             this.trackId = trackId;
             this.title = title;
             this.artist = artist;
@@ -664,6 +737,10 @@ public class MusicPlaybackService extends Service {
             this.headers = headers != null ? new HashMap<>(headers) : new HashMap<>();
             this.backupUrls = backupUrls != null ? new ArrayList<>(backupUrls) : new ArrayList<>();
             this.userAgent = userAgent != null ? userAgent : "";
+            this.languageBucket = languageBucket != null ? languageBucket : "";
+            this.subRegion = subRegion != null ? subRegion : "";
+            this.subGenre = subGenre != null ? subGenre : "";
+            this.formatMode = formatMode != null ? formatMode : "";
         }
     }
 
@@ -676,6 +753,10 @@ public class MusicPlaybackService extends Service {
     private final List<String> streamCandidates = new ArrayList<>();
     private final Map<String, String> currentStreamHeaders = new HashMap<>();
     private String currentStreamUserAgent = "";
+    private String currentLanguageBucket = "";
+    private String currentSubRegion = "";
+    private String currentSubGenre = "";
+    private String currentFormatMode = "";
     private int currentCandidateIndex = 0;
 
     private String currentLyricLine = "";
@@ -713,6 +794,10 @@ public class MusicPlaybackService extends Service {
     private String nextArtworkUrl = "";
     private String nextStreamUrl = "";
     private long nextDurationMs = 0L;
+    private String nextLanguageBucket = "";
+    private String nextSubRegion = "";
+    private String nextSubGenre = "";
+    private String nextFormatMode = "";
     private final Map<String, String> nextStreamHeaders = new HashMap<>();
     private final List<QueuedTrackMeta> upNextQueue = new ArrayList<>();
     private final List<QueuedTrackMeta> prevTrackHistory = new ArrayList<>();
@@ -960,7 +1045,7 @@ public class MusicPlaybackService extends Service {
                     isDucked = true;
                     cancelVolumeRamp();
                     float baseVol = currentVolume > 0.01f ? Math.min(1.0f, currentVolume) : 1.0f;
-                    float duckVol = Math.max(0.15f, Math.min(0.25f, baseVol * 0.25f));
+                    float duckVol = Math.max(0.15f, Math.min(0.22f, baseVol * 0.22f));
                     synchronized (playerLock) {
                         if (nativePlayer != null) {
                             nativePlayer.setVolume(duckVol, duckVol);
@@ -1149,8 +1234,10 @@ public class MusicPlaybackService extends Service {
                         } else if (playbackWanted && isPlaying) {
                             startPositionTicker();
                             emitStateToBridge("PLAYING", null);
-                        } else if (takeoverActive) {
+                        } else if (takeoverActive && userExplicitlyPaused) {
                             emitStateToBridge("PAUSED", null);
+                        } else if (takeoverActive) {
+                            emitStateToBridge("LOADING", null);
                         }
                         updateOutsideAppOverlay();
                         emitScreenStateChanged(true);
@@ -1484,6 +1571,14 @@ public class MusicPlaybackService extends Service {
         if (nHeaders == null || nHeaders.trim().isEmpty()) {
             nHeaders = intent.getStringExtra(EXTRA_HEADERS);
         }
+        String nBucket = intent.getStringExtra(EXTRA_NEXT_LANGUAGE_BUCKET);
+        if (nBucket == null || nBucket.trim().isEmpty()) nBucket = intent.getStringExtra(EXTRA_LANGUAGE_BUCKET);
+        String nSubRegion = intent.getStringExtra(EXTRA_NEXT_SUB_REGION);
+        if (nSubRegion == null || nSubRegion.trim().isEmpty()) nSubRegion = intent.getStringExtra(EXTRA_SUB_REGION);
+        String nSubGenre = intent.getStringExtra(EXTRA_NEXT_SUB_GENRE);
+        if (nSubGenre == null || nSubGenre.trim().isEmpty()) nSubGenre = intent.getStringExtra(EXTRA_SUB_GENRE);
+        String nFormatMode = intent.getStringExtra(EXTRA_NEXT_FORMAT_MODE);
+        if (nFormatMode == null || nFormatMode.trim().isEmpty()) nFormatMode = intent.getStringExtra(EXTRA_FORMAT_MODE);
 
         nextTrackId = sanitizeServiceText(nTrackId, "", 200);
         nextTitle = sanitizeServiceText(nTitle, "", 200);
@@ -1492,6 +1587,10 @@ public class MusicPlaybackService extends Service {
         nextArtworkUrl = sanitizeServiceArtworkUrl(nArtwork);
         nextStreamUrl = nStream.trim();
         nextDurationMs = nDur;
+        nextLanguageBucket = sanitizeServiceText(nBucket, "", 48);
+        nextSubRegion = sanitizeServiceText(nSubRegion, "", 48);
+        nextSubGenre = sanitizeServiceText(nSubGenre, "", 64);
+        nextFormatMode = sanitizeServiceText(nFormatMode, "", 48);
         applyNextStreamHeadersJson(nHeaders);
         addToNativeRecentPool(
             nextTrackId,
@@ -1501,7 +1600,11 @@ public class MusicPlaybackService extends Service {
             nextArtworkUrl,
             nextStreamUrl,
             nextDurationMs,
-            nextStreamHeaders
+            nextStreamHeaders,
+            nextLanguageBucket,
+            nextSubRegion,
+            nextSubGenre,
+            nextFormatMode
         );
         persistCurrentTrackState();
         if (pendingAutoAdvanceOnRefill && !userExplicitlyPaused && isValidStreamUrl(nextStreamUrl)) {
@@ -1532,7 +1635,11 @@ public class MusicPlaybackService extends Service {
                     meta.artworkUrl,
                     meta.streamUrl,
                     meta.durationMs,
-                    meta.headers
+                    meta.headers,
+                    meta.languageBucket,
+                    meta.subRegion,
+                    meta.subGenre,
+                    meta.formatMode
                 );
             }
             if (!upNextQueue.isEmpty()) {
@@ -1544,6 +1651,10 @@ public class MusicPlaybackService extends Service {
                 nextArtworkUrl = head.artworkUrl;
                 nextStreamUrl = head.streamUrl;
                 nextDurationMs = head.durationMs;
+                nextLanguageBucket = head.languageBucket;
+                nextSubRegion = head.subRegion;
+                nextSubGenre = head.subGenre;
+                nextFormatMode = head.formatMode;
                 nextStreamHeaders.clear();
                 nextStreamHeaders.putAll(head.headers);
                 if (pendingAutoAdvanceOnRefill && !userExplicitlyPaused) {
@@ -1615,7 +1726,26 @@ public class MusicPlaybackService extends Service {
             }
         }
         String ua = sanitizeServiceText(obj.optString("userAgent", ""), "", 512);
-        return new QueuedTrackMeta(tId, tTitle, tArtist, tAlbum, tArt, sUrl.trim(), tDurMs, tHeaders, backups, ua);
+        String lBucket = sanitizeServiceText(obj.optString("languageBucket", ""), "", 48);
+        String sRegion = sanitizeServiceText(obj.optString("subRegion", ""), "", 48);
+        String sGenre = sanitizeServiceText(obj.optString("subGenre", ""), "", 64);
+        String fMode = sanitizeServiceText(obj.optString("formatMode", ""), "", 48);
+        return new QueuedTrackMeta(
+            tId,
+            tTitle,
+            tArtist,
+            tAlbum,
+            tArt,
+            sUrl.trim(),
+            tDurMs,
+            tHeaders,
+            backups,
+            ua,
+            lBucket,
+            sRegion,
+            sGenre,
+            fMode
+        );
     }
 
     private long extractSessionIdFromIntent(Intent intent) {
@@ -1660,6 +1790,14 @@ public class MusicPlaybackService extends Service {
         String nStream = intent.getStringExtra(EXTRA_NEXT_STREAM_URL);
         long nDur = Math.max(0L, intent.getLongExtra(EXTRA_NEXT_DURATION_MS, 0L));
         String nHeaders = intent.getStringExtra(EXTRA_NEXT_HEADERS);
+        String langBucket = intent.getStringExtra(EXTRA_LANGUAGE_BUCKET);
+        String subReg = intent.getStringExtra(EXTRA_SUB_REGION);
+        String subGen = intent.getStringExtra(EXTRA_SUB_GENRE);
+        String fmtMode = intent.getStringExtra(EXTRA_FORMAT_MODE);
+        String nLangBucket = intent.getStringExtra(EXTRA_NEXT_LANGUAGE_BUCKET);
+        String nSubReg = intent.getStringExtra(EXTRA_NEXT_SUB_REGION);
+        String nSubGen = intent.getStringExtra(EXTRA_NEXT_SUB_GENRE);
+        String nFmtMode = intent.getStringExtra(EXTRA_NEXT_FORMAT_MODE);
 
         stopPositionTicker();
         cancelEmptyQueueHoldTimeout();
@@ -1718,6 +1856,12 @@ public class MusicPlaybackService extends Service {
             currentArtist = sanitizeServiceText(artist, "Pemutar Musik", 200);
             currentAlbum = sanitizeServiceText(album, "Soundway", 200);
             currentArtworkUrl = sanitizeServiceArtworkUrl(artworkUrl);
+            currentLanguageBucket = sanitizeServiceText(langBucket, "", 48);
+            currentSubRegion = sanitizeServiceText(subReg, "", 48);
+            currentSubGenre = sanitizeServiceText(subGen, "", 64);
+            currentFormatMode = sanitizeServiceText(fmtMode, "", 48);
+            cachedArtworkBitmap = defaultLauncherBitmap;
+            loadedArtworkUrl = "";
             currentLyricLine = "";
             nextLyricLine = "";
             currentLyricWord = "";
@@ -1747,6 +1891,10 @@ public class MusicPlaybackService extends Service {
             nextArtworkUrl = sanitizeServiceArtworkUrl(nArtwork);
             nextStreamUrl = nStream != null ? nStream : "";
             nextDurationMs = nDur;
+            nextLanguageBucket = sanitizeServiceText(nLangBucket, "", 48);
+            nextSubRegion = sanitizeServiceText(nSubReg, "", 48);
+            nextSubGenre = sanitizeServiceText(nSubGen, "", 64);
+            nextFormatMode = sanitizeServiceText(nFmtMode, "", 48);
             applyNextStreamHeadersJson(nHeaders);
 
             streamCandidates.clear();
@@ -1773,7 +1921,11 @@ public class MusicPlaybackService extends Service {
                     streamCandidates.subList(1, streamCandidates.size()),
                     currentDurationMs,
                     currentStreamHeaders,
-                    currentStreamUserAgent
+                    currentStreamUserAgent,
+                    currentLanguageBucket,
+                    currentSubRegion,
+                    currentSubGenre,
+                    currentFormatMode
                 )
                 : null;
         }
@@ -1795,7 +1947,11 @@ public class MusicPlaybackService extends Service {
                 currentArtworkUrl,
                 currentStreamUrl,
                 currentDurationMs,
-                currentStreamHeaders
+                currentStreamHeaders,
+                currentLanguageBucket,
+                currentSubRegion,
+                currentSubGenre,
+                currentFormatMode
             );
             startNativeTakeoverPlayer(currentStreamUrl, positionMs, activePlaySessionId, activeTrackId);
         }
@@ -1860,6 +2016,12 @@ public class MusicPlaybackService extends Service {
         currentArtist = sanitizeServiceText(artist, "Pemutar Musik", 200);
         currentAlbum = sanitizeServiceText(album, "Soundway", 200);
         currentArtworkUrl = sanitizeServiceArtworkUrl(artworkUrl);
+        currentLanguageBucket = sanitizeServiceText(intent.getStringExtra(EXTRA_LANGUAGE_BUCKET), "", 48);
+        currentSubRegion = sanitizeServiceText(intent.getStringExtra(EXTRA_SUB_REGION), "", 48);
+        currentSubGenre = sanitizeServiceText(intent.getStringExtra(EXTRA_SUB_GENRE), "", 64);
+        currentFormatMode = sanitizeServiceText(intent.getStringExtra(EXTRA_FORMAT_MODE), "", 48);
+        cachedArtworkBitmap = defaultLauncherBitmap;
+        loadedArtworkUrl = "";
         currentStreamUrl = "";
         streamCandidates.clear();
         currentCandidateIndex = 0;
@@ -1891,6 +2053,10 @@ public class MusicPlaybackService extends Service {
         nextArtworkUrl = "";
         nextStreamUrl = "";
         nextDurationMs = 0L;
+        nextLanguageBucket = "";
+        nextSubRegion = "";
+        nextSubGenre = "";
+        nextFormatMode = "";
         nextStreamHeaders.clear();
         upNextQueue.clear();
 
@@ -1965,6 +2131,14 @@ public class MusicPlaybackService extends Service {
         String nArtwork = intent.getStringExtra(EXTRA_NEXT_ARTWORK_URL);
         String nStream = intent.getStringExtra(EXTRA_NEXT_STREAM_URL);
         long nDur = Math.max(0L, intent.getLongExtra(EXTRA_NEXT_DURATION_MS, 0L));
+        String langBucket = intent.getStringExtra(EXTRA_LANGUAGE_BUCKET);
+        String subReg = intent.getStringExtra(EXTRA_SUB_REGION);
+        String subGen = intent.getStringExtra(EXTRA_SUB_GENRE);
+        String fmtMode = intent.getStringExtra(EXTRA_FORMAT_MODE);
+        String nLangBucket = intent.getStringExtra(EXTRA_NEXT_LANGUAGE_BUCKET);
+        String nSubReg = intent.getStringExtra(EXTRA_NEXT_SUB_REGION);
+        String nSubGen = intent.getStringExtra(EXTRA_NEXT_SUB_GENRE);
+        String nFmtMode = intent.getStringExtra(EXTRA_NEXT_FORMAT_MODE);
 
         String nextSafeTitle = sanitizeServiceText(title, "Soundway", 200);
         String nextSafeArtist = sanitizeServiceText(artist, "Pemutar Musik", 200);
@@ -1989,6 +2163,20 @@ public class MusicPlaybackService extends Service {
         currentArtist = nextSafeArtist;
         currentAlbum = nextSafeAlbum;
         currentArtworkUrl = nextSafeArt;
+        if (langBucket != null && !langBucket.trim().isEmpty()) {
+            currentLanguageBucket = sanitizeServiceText(langBucket, "", 48);
+        }
+        if (subReg != null && !subReg.trim().isEmpty()) {
+            currentSubRegion = sanitizeServiceText(subReg, "", 48);
+        } else if (langBucket != null && !langBucket.trim().isEmpty() && !"daerah".equals(currentLanguageBucket)) {
+            currentSubRegion = "";
+        }
+        if (subGen != null && !subGen.trim().isEmpty()) {
+            currentSubGenre = sanitizeServiceText(subGen, "", 64);
+        }
+        if (fmtMode != null && !fmtMode.trim().isEmpty()) {
+            currentFormatMode = sanitizeServiceText(fmtMode, "", 48);
+        }
         if (deviceLabel != null && !deviceLabel.trim().isEmpty()) {
             currentDeviceLabel = sanitizeServiceText(deviceLabel, "Speaker Perangkat", 200);
         }
@@ -2040,6 +2228,10 @@ public class MusicPlaybackService extends Service {
             nextArtworkUrl = sanitizeServiceArtworkUrl(nArtwork);
             nextStreamUrl = nStream.trim();
             nextDurationMs = nDur;
+            nextLanguageBucket = sanitizeServiceText(nLangBucket, "", 48);
+            nextSubRegion = sanitizeServiceText(nSubReg, "", 48);
+            nextSubGenre = sanitizeServiceText(nSubGen, "", 64);
+            nextFormatMode = sanitizeServiceText(nFmtMode, "", 48);
             String nHeaders = intent.getStringExtra(EXTRA_NEXT_HEADERS);
             if (nHeaders != null && !nHeaders.trim().isEmpty()) {
                 applyNextStreamHeadersJson(nHeaders);
@@ -2052,7 +2244,11 @@ public class MusicPlaybackService extends Service {
                 nextArtworkUrl,
                 nextStreamUrl,
                 nextDurationMs,
-                nextStreamHeaders
+                nextStreamHeaders,
+                nextLanguageBucket,
+                nextSubRegion,
+                nextSubGenre,
+                nextFormatMode
             );
         } else if (!(takeoverActive || isTransitioning)
                 && intent.hasExtra(EXTRA_NEXT_STREAM_URL)
@@ -2067,6 +2263,10 @@ public class MusicPlaybackService extends Service {
             nextArtworkUrl = "";
             nextStreamUrl = "";
             nextDurationMs = 0L;
+            nextLanguageBucket = "";
+            nextSubRegion = "";
+            nextSubGenre = "";
+            nextFormatMode = "";
             nextStreamHeaders.clear();
         } else if (nTitle != null && !nTitle.isEmpty() && !isValidStreamUrl(nextStreamUrl)) {
             nextTrackId = sanitizeServiceText(nTrackId, "", 200);
@@ -2075,6 +2275,18 @@ public class MusicPlaybackService extends Service {
             nextAlbum = sanitizeServiceText(nAlbum, "Soundway", 200);
             nextArtworkUrl = sanitizeServiceArtworkUrl(nArtwork);
             nextDurationMs = nDur;
+            if (nLangBucket != null && !nLangBucket.trim().isEmpty()) {
+                nextLanguageBucket = sanitizeServiceText(nLangBucket, "", 48);
+            }
+            if (nSubReg != null && !nSubReg.trim().isEmpty()) {
+                nextSubRegion = sanitizeServiceText(nSubReg, "", 48);
+            }
+            if (nSubGen != null && !nSubGen.trim().isEmpty()) {
+                nextSubGenre = sanitizeServiceText(nSubGen, "", 64);
+            }
+            if (nFmtMode != null && !nFmtMode.trim().isEmpty()) {
+                nextFormatMode = sanitizeServiceText(nFmtMode, "", 48);
+            }
         }
 
         persistCurrentTrackState();
@@ -2127,8 +2339,16 @@ public class MusicPlaybackService extends Service {
             currentLyricLine = "";
             nextLyricLine = "";
             currentLyricWord = "";
+            currentLanguageBucket = "";
+            currentSubRegion = "";
+            currentSubGenre = "";
+            currentFormatMode = "";
             nextTrackId = "";
             nextStreamUrl = "";
+            nextLanguageBucket = "";
+            nextSubRegion = "";
+            nextSubGenre = "";
+            nextFormatMode = "";
             upNextQueue.clear();
             prevTrackHistory.clear();
             nativeRecentPool.clear();
@@ -3165,7 +3385,7 @@ public class MusicPlaybackService extends Service {
                 }
             } catch (Throwable ignored) {}
         };
-        mainHandler.postDelayed(startVerifyRunnable, 120L);
+        mainHandler.postDelayed(startVerifyRunnable, 150L);
     }
 
     private MediaPlayer recreateMediaPlayerLocked() {
@@ -3265,6 +3485,16 @@ public class MusicPlaybackService extends Service {
         final long expectedSessionId,
         @Nullable final String expectedTrackId
     ) {
+        startNativeTakeoverPlayer(streamUrl, startPositionMs, expectedSessionId, expectedTrackId, false);
+    }
+
+    private void startNativeTakeoverPlayer(
+        final String streamUrl,
+        long startPositionMs,
+        final long expectedSessionId,
+        @Nullable final String expectedTrackId,
+        final boolean bypassCacheAndProxy
+    ) {
         if (isShuttingDown || !isValidStreamUrl(streamUrl)) return;
         final long currentGen = nativePlayGeneration.incrementAndGet();
         final long seq = ++nativePlayerSeq;
@@ -3274,10 +3504,13 @@ public class MusicPlaybackService extends Service {
         }
         final long sessionGuard = activeNativeSessionId;
         final String trackGuard = sanitizeServiceText(expectedTrackId != null ? expectedTrackId : activeTrackId, "", 200);
+        final String titleSnapshot = currentTitle;
+        final String artistSnapshot = currentArtist;
         final long requestedStartMs = Math.max(0L, startPositionMs > 0L ? startPositionMs : pendingSeekMs);
         final int candidateIdxSnapshot = currentCandidateIndex;
         final String userAgentSnapshot = currentStreamUserAgent;
         final Map<String, String> headersSnapshot = new HashMap<>(currentStreamHeaders);
+        final boolean[] usedCacheOrProxyFlag = new boolean[] { false };
 
         cancelPrepareTimeout();
         cancelAdvanceTimeout();
@@ -3323,7 +3556,11 @@ public class MusicPlaybackService extends Service {
                 backups,
                 currentDurationMs,
                 headersSnapshot,
-                userAgentSnapshot
+                userAgentSnapshot,
+                currentLanguageBucket,
+                currentSubRegion,
+                currentSubGenre,
+                currentFormatMode
             );
         }
         acquireLocks();
@@ -3410,8 +3647,11 @@ public class MusicPlaybackService extends Service {
                         }
                     }
 
-                    File cachedAudio = getValidCachedAudioFile(trackGuard, streamUrl);
+                    File cachedAudio = bypassCacheAndProxy
+                        ? null
+                        : getValidCachedAudioFile(trackGuard, titleSnapshot, artistSnapshot, streamUrl);
                     if (cachedAudio != null) {
+                        usedCacheOrProxyFlag[0] = true;
                         try {
                             cachedAudio.setLastModified(System.currentTimeMillis());
                         } catch (Throwable ignored) {}
@@ -3419,14 +3659,25 @@ public class MusicPlaybackService extends Service {
                         lastBufferedPercent = 100;
                         releaseWifiLockOnly();
                     } else {
-                        String proxyUrl = startSinglePassAudioProxy(streamUrl, headers, trackGuard, currentGen);
+                        String proxyUrl = bypassCacheAndProxy
+                            ? null
+                            : startSinglePassAudioProxy(
+                                streamUrl,
+                                headers,
+                                trackGuard,
+                                titleSnapshot,
+                                artistSnapshot,
+                                currentGen
+                            );
                         boolean dataSourceBound = false;
                         if (proxyUrl != null) {
                             try {
                                 mp.setDataSource(proxyUrl);
                                 dataSourceBound = true;
+                                usedCacheOrProxyFlag[0] = true;
                             } catch (Exception proxyEx) {
                                 abortActiveAudioProxy();
+                                usedCacheOrProxyFlag[0] = false;
                                 try {
                                     mp.reset();
                                 } catch (Throwable ignored) {}
@@ -3799,7 +4050,7 @@ public class MusicPlaybackService extends Service {
                                 waitingForNetwork = true;
                                 isLoading = true;
                                 isBuffering = true;
-                                isPlaying = false;
+                                isPlaying = true;
                                 updateMediaSessionAndNotification();
                                 updateOutsideAppOverlay();
                                 emitStateToBridge("LOADING", "Memuat ulang stream penuh...");
@@ -3919,6 +4170,15 @@ public class MusicPlaybackService extends Service {
                             }
                             stopPositionTicker();
                             long resumePos = Math.max(requestedStartMs, lastKnownPositionMs);
+                            if (usedCacheOrProxyFlag[0] && !bypassCacheAndProxy) {
+                                deleteAudioCacheForEntry(trackGuard, titleSnapshot, artistSnapshot, streamUrl);
+                                releaseNativePlayerOnly();
+                                if (sessionGuard == activeNativeSessionId
+                                        && (trackGuard.isEmpty() || TextUtils.equals(trackGuard, activeTrackId))) {
+                                    startNativeTakeoverPlayer(streamUrl, resumePos, sessionGuard, trackGuard, true);
+                                    return true;
+                                }
+                            }
                             if (tryNextBackupStream(resumePos, sessionGuard, trackGuard)) {
                                 return true;
                             }
@@ -3958,8 +4218,16 @@ public class MusicPlaybackService extends Service {
                                 stopPositionTicker();
                                 releaseNativePlayerOnly();
                                 long resumePos = Math.max(expectedStartMs, lastKnownPositionMs);
+                                if (usedCacheOrProxyFlag[0] && !bypassCacheAndProxy) {
+                                    deleteAudioCacheForEntry(trackGuard, titleSnapshot, artistSnapshot, streamUrl);
+                                    if (sessionGuard == activeNativeSessionId
+                                            && (trackGuard.isEmpty() || TextUtils.equals(trackGuard, activeTrackId))) {
+                                        startNativeTakeoverPlayer(streamUrl, resumePos, sessionGuard, trackGuard, true);
+                                        return;
+                                    }
+                                }
                                 if (!tryNextBackupStream(resumePos, sessionGuard, trackGuard)) {
-                                    handleTrackPlaybackExhausted(resumePos, "MediaPlayer prepare timeout (5000ms)");
+                                    handleTrackPlaybackExhausted(resumePos, "MediaPlayer prepare timeout (6500ms)");
                                 }
                             } catch (Throwable ignored) {}
                         };
@@ -3978,6 +4246,14 @@ public class MusicPlaybackService extends Service {
                         return;
                     }
                     long resumePos = Math.max(requestedStartMs, lastKnownPositionMs);
+                    if (usedCacheOrProxyFlag[0] && !bypassCacheAndProxy) {
+                        deleteAudioCacheForEntry(trackGuard, titleSnapshot, artistSnapshot, streamUrl);
+                        if (sessionGuard == activeNativeSessionId
+                                && (trackGuard.isEmpty() || TextUtils.equals(trackGuard, activeTrackId))) {
+                            startNativeTakeoverPlayer(streamUrl, resumePos, sessionGuard, trackGuard, true);
+                            return;
+                        }
+                    }
                     if (!tryNextBackupStream(resumePos, sessionGuard, trackGuard)) {
                         handleTrackPlaybackExhausted(
                             resumePos,
@@ -4166,6 +4442,36 @@ public class MusicPlaybackService extends Service {
         long durationMs,
         @Nullable Map<String, String> headers
     ) {
+        addToNativeRecentPool(
+            trackId,
+            title,
+            artist,
+            album,
+            artworkUrl,
+            streamUrl,
+            durationMs,
+            headers,
+            "",
+            "",
+            "",
+            ""
+        );
+    }
+
+    private void addToNativeRecentPool(
+        @Nullable String trackId,
+        @Nullable String title,
+        @Nullable String artist,
+        @Nullable String album,
+        @Nullable String artworkUrl,
+        @Nullable String streamUrl,
+        long durationMs,
+        @Nullable Map<String, String> headers,
+        @Nullable String languageBucket,
+        @Nullable String subRegion,
+        @Nullable String subGenre,
+        @Nullable String formatMode
+    ) {
         if (!isValidStreamUrl(streamUrl)) return;
         String cleanUrl = streamUrl.trim();
         String cleanId = sanitizeServiceText(trackId, "", 200);
@@ -4189,7 +4495,13 @@ public class MusicPlaybackService extends Service {
                 sanitizeServiceArtworkUrl(artworkUrl),
                 cleanUrl,
                 Math.max(0L, durationMs),
-                headers
+                headers,
+                null,
+                "",
+                sanitizeServiceText(languageBucket, "", 48),
+                sanitizeServiceText(subRegion, "", 48),
+                sanitizeServiceText(subGenre, "", 64),
+                sanitizeServiceText(formatMode, "", 48)
             )
         );
         while (nativeRecentPool.size() > MAX_RECENT_POOL) {
@@ -4198,28 +4510,100 @@ public class MusicPlaybackService extends Service {
     }
 
     private boolean promoteNextFromRecentPool() {
-        int attempts = nativeRecentPool.size();
-        for (int i = 0; i < attempts; i++) {
-            QueuedTrackMeta candidate = nativeRecentPool.remove(0);
-            if (candidate == null || !isValidStreamUrl(candidate.streamUrl)) {
-                continue;
+        for (int i = nativeRecentPool.size() - 1; i >= 0; i--) {
+            QueuedTrackMeta item = nativeRecentPool.get(i);
+            if (item == null || !isValidStreamUrl(item.streamUrl)) {
+                nativeRecentPool.remove(i);
             }
-            nativeRecentPool.add(candidate);
-            if (!activeTrackId.isEmpty() && TextUtils.equals(candidate.trackId, activeTrackId) && nativeRecentPool.size() > 1) {
-                continue;
-            }
-            nextTrackId = candidate.trackId;
-            nextTitle = candidate.title;
-            nextArtist = candidate.artist;
-            nextAlbum = candidate.album;
-            nextArtworkUrl = candidate.artworkUrl;
-            nextStreamUrl = candidate.streamUrl;
-            nextDurationMs = candidate.durationMs;
-            nextStreamHeaders.clear();
-            nextStreamHeaders.putAll(candidate.headers);
-            return true;
         }
-        return false;
+        if (nativeRecentPool.isEmpty()) {
+            return false;
+        }
+        QueuedTrackMeta chosen = null;
+        int chosenIdx = -1;
+        String lockBucket = currentLanguageBucket != null ? currentLanguageBucket : "";
+        String lockSubRegion = currentSubRegion != null ? currentSubRegion : "";
+        String lockFormatMode = currentFormatMode != null ? currentFormatMode : "";
+
+        if (!lockBucket.isEmpty()) {
+            for (int i = 0; i < nativeRecentPool.size(); i++) {
+                QueuedTrackMeta candidate = nativeRecentPool.get(i);
+                if (!activeTrackId.isEmpty() && TextUtils.equals(candidate.trackId, activeTrackId)) {
+                    continue;
+                }
+                if (!lockBucket.equals(candidate.languageBucket)) {
+                    continue;
+                }
+                if ("daerah".equals(lockBucket) && !lockSubRegion.isEmpty() && !lockSubRegion.equals(candidate.subRegion)) {
+                    continue;
+                }
+                if (!lockFormatMode.isEmpty() && !candidate.formatMode.isEmpty() && !lockFormatMode.equals(candidate.formatMode)) {
+                    continue;
+                }
+                chosen = candidate;
+                chosenIdx = i;
+                break;
+            }
+            if (chosen == null && "daerah".equals(lockBucket) && !lockSubRegion.isEmpty()) {
+                for (int i = 0; i < nativeRecentPool.size(); i++) {
+                    QueuedTrackMeta candidate = nativeRecentPool.get(i);
+                    if (!activeTrackId.isEmpty() && TextUtils.equals(candidate.trackId, activeTrackId)) {
+                        continue;
+                    }
+                    if (lockBucket.equals(candidate.languageBucket) && lockSubRegion.equals(candidate.subRegion)) {
+                        chosen = candidate;
+                        chosenIdx = i;
+                        break;
+                    }
+                }
+            }
+            if (chosen == null) {
+                for (int i = 0; i < nativeRecentPool.size(); i++) {
+                    QueuedTrackMeta candidate = nativeRecentPool.get(i);
+                    if (!activeTrackId.isEmpty() && TextUtils.equals(candidate.trackId, activeTrackId)) {
+                        continue;
+                    }
+                    if (lockBucket.equals(candidate.languageBucket)) {
+                        chosen = candidate;
+                        chosenIdx = i;
+                        break;
+                    }
+                }
+            }
+            if (chosen == null) {
+                return false;
+            }
+        } else {
+            for (int i = 0; i < nativeRecentPool.size(); i++) {
+                QueuedTrackMeta candidate = nativeRecentPool.get(i);
+                if (!activeTrackId.isEmpty() && TextUtils.equals(candidate.trackId, activeTrackId) && nativeRecentPool.size() > 1) {
+                    continue;
+                }
+                chosen = candidate;
+                chosenIdx = i;
+                break;
+            }
+        }
+
+        if (chosen == null || chosenIdx < 0) {
+            return false;
+        }
+        nativeRecentPool.remove(chosenIdx);
+        nativeRecentPool.add(chosen);
+        nextTrackId = chosen.trackId;
+        nextTitle = chosen.title;
+        nextArtist = chosen.artist;
+        nextAlbum = chosen.album;
+        nextArtworkUrl = chosen.artworkUrl;
+        nextStreamUrl = chosen.streamUrl;
+        nextDurationMs = chosen.durationMs;
+        nextLanguageBucket = chosen.languageBucket;
+        nextSubRegion = chosen.subRegion;
+        nextSubGenre = chosen.subGenre;
+        nextFormatMode = chosen.formatMode;
+        nextStreamHeaders.clear();
+        nextStreamHeaders.putAll(chosen.headers);
+        return true;
     }
 
     private void promoteNextFromUpNextQueue() {
@@ -4238,6 +4622,10 @@ public class MusicPlaybackService extends Service {
             nextArtworkUrl = candidate.artworkUrl;
             nextStreamUrl = candidate.streamUrl;
             nextDurationMs = candidate.durationMs;
+            nextLanguageBucket = candidate.languageBucket;
+            nextSubRegion = candidate.subRegion;
+            nextSubGenre = candidate.subGenre;
+            nextFormatMode = candidate.formatMode;
             nextStreamHeaders.clear();
             nextStreamHeaders.putAll(candidate.headers);
             return;
@@ -4264,7 +4652,11 @@ public class MusicPlaybackService extends Service {
             currentDurationMs,
             currentStreamHeaders,
             backups,
-            ua
+            ua,
+            currentLanguageBucket,
+            currentSubRegion,
+            currentSubGenre,
+            currentFormatMode
         );
     }
 
@@ -4298,6 +4690,10 @@ public class MusicPlaybackService extends Service {
                 nextArtworkUrl = head.artworkUrl;
                 nextStreamUrl = head.streamUrl;
                 nextDurationMs = head.durationMs;
+                nextLanguageBucket = head.languageBucket;
+                nextSubRegion = head.subRegion;
+                nextSubGenre = head.subGenre;
+                nextFormatMode = head.formatMode;
                 nextStreamHeaders.clear();
                 nextStreamHeaders.putAll(head.headers);
                 return;
@@ -4314,6 +4710,10 @@ public class MusicPlaybackService extends Service {
         nextArtworkUrl = outgoing.artworkUrl;
         nextStreamUrl = outgoing.streamUrl;
         nextDurationMs = outgoing.durationMs;
+        nextLanguageBucket = outgoing.languageBucket;
+        nextSubRegion = outgoing.subRegion;
+        nextSubGenre = outgoing.subGenre;
+        nextFormatMode = outgoing.formatMode;
         nextStreamHeaders.clear();
         nextStreamHeaders.putAll(outgoing.headers);
     }
@@ -4367,7 +4767,13 @@ public class MusicPlaybackService extends Service {
             nextArtworkUrl,
             nextStreamUrl,
             nextDurationMs,
-            nextStreamHeaders
+            nextStreamHeaders,
+            null,
+            "",
+            nextLanguageBucket,
+            nextSubRegion,
+            nextSubGenre,
+            nextFormatMode
         );
         nextTrackId = "";
         nextTitle = "";
@@ -4376,6 +4782,10 @@ public class MusicPlaybackService extends Service {
         nextArtworkUrl = "";
         nextStreamUrl = "";
         nextDurationMs = 0L;
+        nextLanguageBucket = "";
+        nextSubRegion = "";
+        nextSubGenre = "";
+        nextFormatMode = "";
         nextStreamHeaders.clear();
         if (!upNextQueue.isEmpty()) {
             QueuedTrackMeta head = upNextQueue.get(0);
@@ -4383,20 +4793,22 @@ public class MusicPlaybackService extends Service {
                     && ((!target.trackId.isEmpty() && TextUtils.equals(head.trackId, target.trackId))
                         || TextUtils.equals(head.streamUrl, target.streamUrl))) {
                 upNextQueue.remove(0);
-                if (head.backupUrls != null && !head.backupUrls.isEmpty()) {
-                    target = new QueuedTrackMeta(
-                        target.trackId,
-                        target.title,
-                        target.artist,
-                        target.album,
-                        target.artworkUrl,
-                        target.streamUrl,
-                        target.durationMs,
-                        target.headers,
-                        head.backupUrls,
-                        head.userAgent
-                    );
-                }
+                target = new QueuedTrackMeta(
+                    target.trackId,
+                    target.title,
+                    target.artist,
+                    target.album,
+                    target.artworkUrl,
+                    target.streamUrl,
+                    target.durationMs,
+                    target.headers,
+                    head.backupUrls != null ? head.backupUrls : target.backupUrls,
+                    head.userAgent != null ? head.userAgent : target.userAgent,
+                    !target.languageBucket.isEmpty() ? target.languageBucket : head.languageBucket,
+                    !target.subRegion.isEmpty() ? target.subRegion : head.subRegion,
+                    !target.subGenre.isEmpty() ? target.subGenre : head.subGenre,
+                    !target.formatMode.isEmpty() ? target.formatMode : head.formatMode
+                );
             }
         }
         advanceToTrackNatively(target, false);
@@ -4443,6 +4855,12 @@ public class MusicPlaybackService extends Service {
             currentArtist = sanitizeServiceText(target.artist, "Pemutar Musik", 200);
             currentAlbum = sanitizeServiceText(target.album, "Soundway", 200);
             currentArtworkUrl = sanitizeServiceArtworkUrl(target.artworkUrl);
+            currentLanguageBucket = sanitizeServiceText(target.languageBucket, "", 48);
+            currentSubRegion = sanitizeServiceText(target.subRegion, "", 48);
+            currentSubGenre = sanitizeServiceText(target.subGenre, "", 64);
+            currentFormatMode = sanitizeServiceText(target.formatMode, "", 48);
+            cachedArtworkBitmap = defaultLauncherBitmap;
+            loadedArtworkUrl = "";
             currentStreamUrl = target.streamUrl.trim();
             currentDurationMs = Math.max(0L, target.durationMs);
             currentStreamHeaders.clear();
@@ -4474,7 +4892,11 @@ public class MusicPlaybackService extends Service {
                 streamCandidates.size() > 1 ? streamCandidates.subList(1, streamCandidates.size()) : null,
                 currentDurationMs,
                 currentStreamHeaders,
-                currentStreamUserAgent
+                currentStreamUserAgent,
+                currentLanguageBucket,
+                currentSubRegion,
+                currentSubGenre,
+                currentFormatMode
             );
             takeoverActive = true;
             currentEngineMode = "native";
@@ -4498,7 +4920,11 @@ public class MusicPlaybackService extends Service {
             currentArtworkUrl,
             currentStreamUrl,
             currentDurationMs,
-            currentStreamHeaders
+            currentStreamHeaders,
+            currentLanguageBucket,
+            currentSubRegion,
+            currentSubGenre,
+            currentFormatMode
         );
         startNativeTakeoverPlayer(currentStreamUrl, 0L, activePlaySessionId, activeTrackId);
         loadArtworkAsyncIfNeeded(currentArtworkUrl);
@@ -4642,6 +5068,18 @@ public class MusicPlaybackService extends Service {
             long effectiveDur = resolveEffectiveDurationMs();
             obj.put("durationMs", effectiveDur);
             obj.put("duration", effectiveDur / 1000.0d);
+            if (currentLanguageBucket != null && !currentLanguageBucket.isEmpty()) {
+                obj.put("languageBucket", currentLanguageBucket);
+            }
+            if (currentSubRegion != null && !currentSubRegion.isEmpty()) {
+                obj.put("subRegion", currentSubRegion);
+            }
+            if (currentSubGenre != null && !currentSubGenre.isEmpty()) {
+                obj.put("subGenre", currentSubGenre);
+            }
+            if (currentFormatMode != null && !currentFormatMode.isEmpty()) {
+                obj.put("formatMode", currentFormatMode);
+            }
             return obj.toString();
         } catch (Throwable ignored) {
             return "{}";
@@ -4667,6 +5105,18 @@ public class MusicPlaybackService extends Service {
                 obj.put("streamUrl", item.streamUrl);
                 obj.put("durationMs", item.durationMs);
                 obj.put("duration", item.durationMs / 1000.0d);
+                if (item.languageBucket != null && !item.languageBucket.isEmpty()) {
+                    obj.put("languageBucket", item.languageBucket);
+                }
+                if (item.subRegion != null && !item.subRegion.isEmpty()) {
+                    obj.put("subRegion", item.subRegion);
+                }
+                if (item.subGenre != null && !item.subGenre.isEmpty()) {
+                    obj.put("subGenre", item.subGenre);
+                }
+                if (item.formatMode != null && !item.formatMode.isEmpty()) {
+                    obj.put("formatMode", item.formatMode);
+                }
                 arr.put(obj);
             }
         } catch (Throwable ignored) {}
@@ -4685,7 +5135,13 @@ public class MusicPlaybackService extends Service {
                     nextArtworkUrl,
                     nextStreamUrl,
                     nextDurationMs,
-                    nextStreamHeaders
+                    nextStreamHeaders,
+                    null,
+                    "",
+                    nextLanguageBucket,
+                    nextSubRegion,
+                    nextSubGenre,
+                    nextFormatMode
                 )
             );
         }
@@ -5568,9 +6024,9 @@ public class MusicPlaybackService extends Service {
             pill.setLayoutParams(pillFrameLp);
 
             GradientDrawable bg = new GradientDrawable();
-            bg.setColor(Color.parseColor("#0B0B0E"));
+            bg.setColor(Color.parseColor("#000000"));
             bg.setCornerRadius(dp(17));
-            bg.setStroke(dp(1), Color.parseColor("#26FFFFFF"));
+            bg.setStroke(dp(1), Color.parseColor("#26262E"));
             pill.setBackground(bg);
 
             FrameLayout artHolder = new FrameLayout(this);
@@ -5615,7 +6071,7 @@ public class MusicPlaybackService extends Service {
             lineLp.setMarginStart(dp(6));
             lineLp.setMarginEnd(dp(8));
             lineTv.setLayoutParams(lineLp);
-            lineTv.setTextColor(Color.parseColor("#FFFFFF"));
+            lineTv.setTextColor(Color.parseColor("#F4F4F5"));
             lineTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
             lineTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
             lineTv.setSingleLine(true);
@@ -5648,9 +6104,9 @@ public class MusicPlaybackService extends Service {
             card.setLayoutParams(cardFrameLp);
 
             GradientDrawable cardBg = new GradientDrawable();
-            cardBg.setColor(Color.parseColor("#141417"));
+            cardBg.setColor(Color.parseColor("#000000"));
             cardBg.setCornerRadius(dp(28));
-            cardBg.setStroke(dp(1), Color.parseColor("#2A2A30"));
+            cardBg.setStroke(dp(1), Color.parseColor("#26262E"));
             card.setBackground(cardBg);
 
             LinearLayout headerRow = new LinearLayout(this);
@@ -5699,7 +6155,7 @@ public class MusicPlaybackService extends Service {
             metaCol.setOnClickListener(v -> openMainActivityFromIsland());
 
             TextView titleTv = new TextView(this);
-            titleTv.setTextColor(Color.parseColor("#FFFFFF"));
+            titleTv.setTextColor(Color.parseColor("#F4F4F5"));
             titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
             titleTv.setTypeface(Typeface.DEFAULT_BOLD);
             titleTv.setSingleLine(true);
@@ -5715,7 +6171,7 @@ public class MusicPlaybackService extends Service {
             );
             artistLp.topMargin = dp(2);
             artistTv.setLayoutParams(artistLp);
-            artistTv.setTextColor(Color.parseColor("#A0A0A8"));
+            artistTv.setTextColor(Color.parseColor("#A1A1AA"));
             artistTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
             artistTv.setSingleLine(true);
             artistTv.setEllipsize(TextUtils.TruncateAt.END);
@@ -5751,13 +6207,14 @@ public class MusicPlaybackService extends Service {
             controlPill.setLayoutParams(controlLp);
 
             GradientDrawable controlBg = new GradientDrawable();
-            controlBg.setColor(Color.parseColor("#1E1E23"));
+            controlBg.setColor(Color.parseColor("#121216"));
             controlBg.setCornerRadius(dp(20));
+            controlBg.setStroke(dp(1), Color.parseColor("#26262E"));
             controlPill.setBackground(controlBg);
 
             ImageView hpIcon = new ImageView(this);
             hpIcon.setLayoutParams(new LinearLayout.LayoutParams(dp(16), dp(16)));
-            hpIcon.setImageDrawable(createHeadphoneDrawable(Color.parseColor("#E4E4E7"), dp(16)));
+            hpIcon.setImageDrawable(createHeadphoneDrawable(Color.parseColor("#E4E4EA"), dp(16)));
 
             TextView deviceTv = new TextView(this);
             LinearLayout.LayoutParams devLp = new LinearLayout.LayoutParams(
@@ -5768,7 +6225,7 @@ public class MusicPlaybackService extends Service {
             devLp.setMarginStart(dp(8));
             devLp.setMarginEnd(dp(8));
             deviceTv.setLayoutParams(devLp);
-            deviceTv.setTextColor(Color.parseColor("#E4E4E7"));
+            deviceTv.setTextColor(Color.parseColor("#F4F4F5"));
             deviceTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
             deviceTv.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
             deviceTv.setSingleLine(true);
@@ -5779,7 +6236,7 @@ public class MusicPlaybackService extends Service {
             playBtn.setLayoutParams(playBtnLp);
             GradientDrawable whiteCircle = new GradientDrawable();
             whiteCircle.setShape(GradientDrawable.OVAL);
-            whiteCircle.setColor(Color.parseColor("#FFFFFF"));
+            whiteCircle.setColor(Color.parseColor("#F4F4F5"));
             playBtn.setBackground(whiteCircle);
             playBtn.setPadding(0, 0, 0, 0);
             playBtn.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
@@ -5796,11 +6253,12 @@ public class MusicPlaybackService extends Service {
             nextBtn.setLayoutParams(nextLp);
             GradientDrawable darkCircle = new GradientDrawable();
             darkCircle.setShape(GradientDrawable.OVAL);
-            darkCircle.setColor(Color.parseColor("#2C2C33"));
+            darkCircle.setColor(Color.parseColor("#1A1A22"));
+            darkCircle.setStroke(dp(1), Color.parseColor("#26262E"));
             nextBtn.setBackground(darkCircle);
             nextBtn.setPadding(0, 0, 0, 0);
             nextBtn.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-            nextBtn.setImageDrawable(createNextDrawable(Color.WHITE, dp(14)));
+            nextBtn.setImageDrawable(createNextDrawable(Color.parseColor("#F4F4F5"), dp(14)));
             nextBtn.setContentDescription("Lagu berikutnya");
             nextBtn.setClickable(true);
             nextBtn.setFocusable(true);
@@ -5825,12 +6283,13 @@ public class MusicPlaybackService extends Service {
             lyricsBox.setLayoutParams(lyricsBoxLp);
 
             GradientDrawable lyricsBg = new GradientDrawable();
-            lyricsBg.setColor(Color.parseColor("#1E1E23"));
+            lyricsBg.setColor(Color.parseColor("#0B0B0F"));
             lyricsBg.setCornerRadius(dp(20));
+            lyricsBg.setStroke(dp(1), Color.parseColor("#26262E"));
             lyricsBox.setBackground(lyricsBg);
 
             TextView curLyricTv = new TextView(this);
-            curLyricTv.setTextColor(Color.parseColor("#FFFFFF"));
+            curLyricTv.setTextColor(Color.parseColor("#F4F4F5"));
             curLyricTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
             curLyricTv.setTypeface(Typeface.DEFAULT_BOLD);
             curLyricTv.setMaxLines(2);
@@ -5843,7 +6302,7 @@ public class MusicPlaybackService extends Service {
             );
             nextLyricLp.topMargin = dp(4);
             nextLyricTv.setLayoutParams(nextLyricLp);
-            nextLyricTv.setTextColor(Color.parseColor("#8E8E98"));
+            nextLyricTv.setTextColor(Color.parseColor("#A1A1AA"));
             nextLyricTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
             nextLyricTv.setMaxLines(2);
             nextLyricTv.setEllipsize(TextUtils.TruncateAt.END);
@@ -6547,7 +7006,7 @@ public class MusicPlaybackService extends Service {
                     return;
                 }
                 this.playing = active;
-                int color = active ? Color.parseColor("#FFFFFF") : Color.parseColor("#71717A");
+                int color = active ? Color.parseColor("#E4E4EA") : Color.parseColor("#71717A");
                 for (GradientDrawable d : barDrawables) {
                     if (d != null) {
                         d.setColor(color);
@@ -6635,12 +7094,12 @@ public class MusicPlaybackService extends Service {
             float strokePx = Math.max(2f, dp(2));
             trackPaint.setStyle(Paint.Style.STROKE);
             trackPaint.setStrokeWidth(strokePx);
-            trackPaint.setColor(Color.parseColor("#2EFFFFFF"));
+            trackPaint.setColor(Color.parseColor("#26262E"));
 
             arcPaint.setStyle(Paint.Style.STROKE);
             arcPaint.setStrokeWidth(strokePx);
             arcPaint.setStrokeCap(Paint.Cap.ROUND);
-            arcPaint.setColor(Color.parseColor("#FFFFFFFF"));
+            arcPaint.setColor(Color.parseColor("#E4E4EA"));
         }
 
         void setProgress(float nextProgress) {
@@ -6678,10 +7137,10 @@ public class MusicPlaybackService extends Service {
         IslandLinearProgressView(Context context) {
             super(context);
             trackPaint.setStyle(Paint.Style.FILL);
-            trackPaint.setColor(Color.parseColor("#26FFFFFF"));
+            trackPaint.setColor(Color.parseColor("#26262E"));
 
             fillPaint.setStyle(Paint.Style.FILL);
-            fillPaint.setColor(Color.parseColor("#FFFFFFFF"));
+            fillPaint.setColor(Color.parseColor("#E4E4EA"));
         }
 
         void setProgress(float nextProgress) {
@@ -6809,19 +7268,169 @@ public class MusicPlaybackService extends Service {
         return dir;
     }
 
-    private String resolveAudioCacheKey(@Nullable String trackId, @Nullable String streamUrl) {
-        if (trackId != null && !trackId.trim().isEmpty()) {
-            return sha256Hex("track:" + trackId.trim());
+    private static String normalizeAudioCacheCoreTitle(@Nullable String raw) {
+        if (raw == null) return "";
+        String cleaned = raw.toLowerCase(Locale.ROOT)
+            .replaceAll("\\(.*?\\)|\\[.*?\\]", " ")
+            .replaceAll("\\b(feat\\.?|ft\\.?|featuring)\\b.*$", " ")
+            .replaceAll("[^\\p{L}\\p{N}\\s]", " ")
+            .replaceAll("\\s+", " ")
+            .trim();
+        return cleaned;
+    }
+
+    private static String extractAudioCachePrimaryArtist(@Nullable String raw) {
+        if (raw == null) return "";
+        String primary = raw.toLowerCase(Locale.ROOT)
+            .split(",|&|/|\\bfeat\\.?\\b|\\bft\\.?\\b|\\bx\\b")[0]
+            .replaceAll("[^\\p{L}\\p{N}\\s]", " ")
+            .replaceAll("\\s+", " ")
+            .trim();
+        return primary;
+    }
+
+    private String resolveAudioCacheKey(
+        @Nullable String trackId,
+        @Nullable String title,
+        @Nullable String artist,
+        @Nullable String streamUrl
+    ) {
+        String coreTitle = normalizeAudioCacheCoreTitle(title);
+        String primaryArtist = extractAudioCachePrimaryArtist(artist);
+        String cleanId = trackId != null ? trackId.trim() : "";
+        if (!coreTitle.isEmpty() || !primaryArtist.isEmpty() || !cleanId.isEmpty()) {
+            return sha256Hex("v2:" + coreTitle + "::" + primaryArtist + "::" + cleanId);
         }
         return sha256Hex("url:" + (streamUrl != null ? streamUrl.trim() : ""));
     }
 
-    @Nullable
-    private File getValidCachedAudioFile(@Nullable String trackId, @Nullable String streamUrl) {
+    private boolean hasValidAudioMagicBytes(@Nullable File file) {
+        if (file == null || !file.exists() || !file.isFile() || file.length() < 16L) {
+            return false;
+        }
+        byte[] hdr = new byte[16];
+        try (FileInputStream fis = new FileInputStream(file)) {
+            int n = fis.read(hdr);
+            if (n < 12) {
+                return false;
+            }
+            int b0 = hdr[0] & 0xFF;
+            int b1 = hdr[1] & 0xFF;
+            int b2 = hdr[2] & 0xFF;
+            int b3 = hdr[3] & 0xFF;
+            if (b0 == '<' || b0 == '{' || b0 == '[') {
+                return false;
+            }
+            if (hdr[4] == 'f' && hdr[5] == 't' && hdr[6] == 'y' && hdr[7] == 'p') {
+                return true;
+            }
+            if (hdr[0] == 'I' && hdr[1] == 'D' && hdr[2] == '3') {
+                return true;
+            }
+            if (b0 == 0xFF && (b1 & 0xE0) == 0xE0) {
+                return true;
+            }
+            if (hdr[0] == 'O' && hdr[1] == 'g' && hdr[2] == 'g' && hdr[3] == 'S') {
+                return true;
+            }
+            if (b0 == 0x1A && b1 == 0x45 && b2 == 0xDF && b3 == 0xA3) {
+                return true;
+            }
+            if (hdr[0] == 'f' && hdr[1] == 'L' && hdr[2] == 'a' && hdr[3] == 'C') {
+                return true;
+            }
+            if (hdr[0] == 'R' && hdr[1] == 'I' && hdr[2] == 'F' && hdr[3] == 'F') {
+                return true;
+            }
+            if (hdr[0] == 'A' && hdr[1] == 'D' && hdr[2] == 'I' && hdr[3] == 'F') {
+                return true;
+            }
+            return false;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private String sniffAudioMimeType(@Nullable File file) {
+        if (file == null || !file.exists() || !file.isFile()) {
+            return "audio/mp4";
+        }
+        byte[] hdr = new byte[12];
+        try (FileInputStream fis = new FileInputStream(file)) {
+            int n = fis.read(hdr);
+            if (n < 8) return "audio/mp4";
+            int b0 = hdr[0] & 0xFF;
+            int b1 = hdr[1] & 0xFF;
+            int b2 = hdr[2] & 0xFF;
+            int b3 = hdr[3] & 0xFF;
+            if (hdr[4] == 'f' && hdr[5] == 't' && hdr[6] == 'y' && hdr[7] == 'p') {
+                return "audio/mp4";
+            }
+            if (hdr[0] == 'I' && hdr[1] == 'D' && hdr[2] == '3') {
+                return "audio/mpeg";
+            }
+            if (b0 == 0xFF && (b1 & 0xE0) == 0xE0) {
+                return (b1 & 0xF6) == 0xF0 ? "audio/aac" : "audio/mpeg";
+            }
+            if (hdr[0] == 'A' && hdr[1] == 'D' && hdr[2] == 'I' && hdr[3] == 'F') {
+                return "audio/aac";
+            }
+            if (hdr[0] == 'O' && hdr[1] == 'g' && hdr[2] == 'g' && hdr[3] == 'S') {
+                return "audio/ogg";
+            }
+            if (b0 == 0x1A && b1 == 0x45 && b2 == 0xDF && b3 == 0xA3) {
+                return "audio/webm";
+            }
+            if (hdr[0] == 'f' && hdr[1] == 'L' && hdr[2] == 'a' && hdr[3] == 'C') {
+                return "audio/flac";
+            }
+            if (hdr[0] == 'R' && hdr[1] == 'I' && hdr[2] == 'F' && hdr[3] == 'F') {
+                return "audio/wav";
+            }
+        } catch (Throwable ignored) {}
+        return "audio/mp4";
+    }
+
+    private void deleteAudioCacheForEntry(
+        @Nullable String trackId,
+        @Nullable String title,
+        @Nullable String artist,
+        @Nullable String streamUrl
+    ) {
         try {
-            File file = new File(getAudioCacheDir(), resolveAudioCacheKey(trackId, streamUrl) + ".audio");
-            if (file.exists() && file.isFile() && file.length() > AUDIO_CACHE_MIN_COMPLETE_BYTES) {
-                return file;
+            String key = resolveAudioCacheKey(trackId, title, artist, streamUrl);
+            synchronized (audioCacheWriteLock) {
+                File audioFile = new File(getAudioCacheDir(), key + ".audio");
+                if (audioFile.exists()) {
+                    audioFile.delete();
+                }
+                File partFile = new File(getAudioCacheDir(), key + ".part");
+                if (partFile.exists()) {
+                    partFile.delete();
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    @Nullable
+    private File getValidCachedAudioFile(
+        @Nullable String trackId,
+        @Nullable String title,
+        @Nullable String artist,
+        @Nullable String streamUrl
+    ) {
+        try {
+            String key = resolveAudioCacheKey(trackId, title, artist, streamUrl);
+            File file = new File(getAudioCacheDir(), key + ".audio");
+            if (file.exists() && file.isFile()) {
+                if (file.length() > AUDIO_CACHE_MIN_COMPLETE_BYTES && hasValidAudioMagicBytes(file)) {
+                    return file;
+                }
+                synchronized (audioCacheWriteLock) {
+                    if (file.exists()) {
+                        file.delete();
+                    }
+                }
             }
         } catch (Throwable ignored) {}
         return null;
@@ -6895,6 +7504,8 @@ public class MusicPlaybackService extends Service {
         final String upstreamUrl,
         final Map<String, String> upstreamHeaders,
         final String trackId,
+        final String title,
+        final String artist,
         final long expectedGen
     ) {
         if (isShuttingDown || !isValidStreamUrl(upstreamUrl)) return null;
@@ -6906,7 +7517,7 @@ public class MusicPlaybackService extends Service {
             );
             activeProxyServerSocket = server;
             final int port = server.getLocalPort();
-            final String cacheKey = resolveAudioCacheKey(trackId, upstreamUrl);
+            final String cacheKey = resolveAudioCacheKey(trackId, title, artist, upstreamUrl);
 
             audioProxyExecutor.execute(() -> {
                 try {
@@ -6979,9 +7590,16 @@ public class MusicPlaybackService extends Service {
             }
 
             File completedFile = new File(getAudioCacheDir(), cacheKey + ".audio");
-            if (!isHead && completedFile.exists() && completedFile.length() > AUDIO_CACHE_MIN_COMPLETE_BYTES) {
-                serveCachedAudioFileToSocket(client, completedFile, requestedRange);
-                return;
+            if (!isHead && completedFile.exists()) {
+                if (completedFile.length() > AUDIO_CACHE_MIN_COMPLETE_BYTES && hasValidAudioMagicBytes(completedFile)) {
+                    serveCachedAudioFileToSocket(client, completedFile, requestedRange);
+                    return;
+                }
+                synchronized (audioCacheWriteLock) {
+                    if (completedFile.exists()) {
+                        completedFile.delete();
+                    }
+                }
             }
 
             long rangeStart = 0L;
@@ -7138,7 +7756,9 @@ public class MusicPlaybackService extends Service {
             }
             if (completeMatch && partFile != null) {
                 synchronized (audioCacheWriteLock) {
-                    if (partFile.exists() && partFile.length() > AUDIO_CACHE_MIN_COMPLETE_BYTES) {
+                    if (partFile.exists()
+                            && partFile.length() > AUDIO_CACHE_MIN_COMPLETE_BYTES
+                            && hasValidAudioMagicBytes(partFile)) {
                         if (completedFile.exists()) {
                             completedFile.delete();
                         }
@@ -7188,9 +7808,13 @@ public class MusicPlaybackService extends Service {
     ) {
         try (FileInputStream fis = new FileInputStream(cachedFile)) {
             long totalLen = cachedFile.length();
+            if (totalLen <= 0L) {
+                return;
+            }
             long start = 0L;
             long end = totalLen - 1L;
             boolean isPartial = false;
+            boolean rangeUnsatisfiable = false;
             if (requestedRange != null && requestedRange.toLowerCase(Locale.ROOT).startsWith("bytes=")) {
                 String spec = requestedRange.substring(6).trim();
                 int comma = spec.indexOf(',');
@@ -7200,11 +7824,41 @@ public class MusicPlaybackService extends Service {
                     String sPart = spec.substring(0, dash).trim();
                     String ePart = spec.substring(dash + 1).trim();
                     try {
-                        if (!sPart.isEmpty()) start = Math.max(0L, Math.min(totalLen - 1L, Long.parseLong(sPart)));
-                        if (!ePart.isEmpty()) end = Math.max(start, Math.min(totalLen - 1L, Long.parseLong(ePart)));
-                        isPartial = true;
-                    } catch (NumberFormatException ignored) {}
+                        if (sPart.isEmpty() && !ePart.isEmpty()) {
+                            long suffixLen = Long.parseLong(ePart);
+                            if (suffixLen <= 0L) {
+                                rangeUnsatisfiable = true;
+                            } else {
+                                start = Math.max(0L, totalLen - suffixLen);
+                                end = totalLen - 1L;
+                                isPartial = true;
+                            }
+                        } else if (!sPart.isEmpty()) {
+                            start = Long.parseLong(sPart);
+                            end = !ePart.isEmpty()
+                                ? Math.min(totalLen - 1L, Long.parseLong(ePart))
+                                : (totalLen - 1L);
+                            isPartial = true;
+                            if (start < 0L || start >= totalLen || end < start) {
+                                rangeUnsatisfiable = true;
+                            }
+                        }
+                    } catch (NumberFormatException ignored) {
+                        rangeUnsatisfiable = true;
+                    }
                 }
+            }
+            BufferedOutputStream out = new BufferedOutputStream(client.getOutputStream(), 16384);
+            if (rangeUnsatisfiable) {
+                StringBuilder errHdr = new StringBuilder();
+                errHdr.append("HTTP/1.1 416 Range Not Satisfiable\r\n");
+                errHdr.append("Content-Range: bytes */").append(totalLen).append("\r\n");
+                errHdr.append("Accept-Ranges: bytes\r\n");
+                errHdr.append("Content-Length: 0\r\n");
+                errHdr.append("Connection: close\r\n\r\n");
+                out.write(errHdr.toString().getBytes(StandardCharsets.ISO_8859_1));
+                out.flush();
+                return;
             }
             long sendLen = Math.max(0L, (end - start) + 1L);
             if (start > 0L) {
@@ -7215,7 +7869,7 @@ public class MusicPlaybackService extends Service {
                     skipped += s;
                 }
             }
-            BufferedOutputStream out = new BufferedOutputStream(client.getOutputStream(), 16384);
+            String mimeType = sniffAudioMimeType(cachedFile);
             StringBuilder hdr = new StringBuilder();
             if (isPartial) {
                 hdr.append("HTTP/1.1 206 Partial Content\r\n");
@@ -7223,7 +7877,7 @@ public class MusicPlaybackService extends Service {
             } else {
                 hdr.append("HTTP/1.1 200 OK\r\n");
             }
-            hdr.append("Content-Type: audio/mp4\r\n");
+            hdr.append("Content-Type: ").append(mimeType).append("\r\n");
             hdr.append("Accept-Ranges: bytes\r\n");
             hdr.append("Content-Length: ").append(sendLen).append("\r\n");
             hdr.append("Connection: close\r\n\r\n");
@@ -7334,6 +7988,7 @@ public class MusicPlaybackService extends Service {
         if (isShuttingDown) return;
         try {
             final long artGen = nativePlayGeneration.get();
+            final String artTrackGuard = activeTrackId != null ? activeTrackId : "";
             if (artworkUrl == null || artworkUrl.trim().isEmpty()) {
                 loadedArtworkUrl = "";
                 cachedArtworkBitmap = defaultLauncherBitmap;
@@ -7383,10 +8038,10 @@ public class MusicPlaybackService extends Service {
                         mainHandler.post(() -> {
                             if (isShuttingDown) return;
                             try {
-                                String expectedNow = normalizeServiceArtworkResolution(currentArtworkUrl);
-                                boolean urlMatches = targetUrl.equals(loadedArtworkUrl) || targetUrl.equals(expectedNow);
-                                boolean genMatches = artGen == nativePlayGeneration.get() || targetUrl.equals(expectedNow);
-                                if (urlMatches && genMatches && !resolvedBitmap.isRecycled()) {
+                                boolean genMatches = artGen == nativePlayGeneration.get();
+                                boolean trackMatches = artTrackGuard.isEmpty() || TextUtils.equals(artTrackGuard, activeTrackId);
+                                boolean urlMatches = targetUrl.equals(loadedArtworkUrl);
+                                if (genMatches && trackMatches && urlMatches && !resolvedBitmap.isRecycled()) {
                                     loadedArtworkUrl = targetUrl;
                                     cachedArtworkBitmap = resolvedBitmap;
                                     updateMediaSessionAndNotification();

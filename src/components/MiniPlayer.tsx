@@ -55,11 +55,14 @@ function InstantCoverImage({
 
   useEffect(() => subscribeCoverBlobReady(() => setBlobTick((n) => n + 1)), []);
 
-  const resolvedSrc = optimizeArtworkUrl(resolveCoverDisplayUrl(src), 256);
-  if (failed) {
+  const cachedOrRaw = resolveCoverDisplayUrl(src);
+  const resolvedSrc = cachedOrRaw.startsWith('blob:')
+    ? cachedOrRaw
+    : optimizeArtworkUrl(cachedOrRaw, 256) || cachedOrRaw;
+  if (!resolvedSrc || failed) {
     return (
       <div
-        className={`flex items-center justify-center bg-gradient-to-br from-[#232329] to-[#121216] text-zinc-400 select-none ${className}`}
+        className={`flex items-center justify-center bg-[#121216] text-[#71717A] select-none ${className}`}
       >
         <Disc3 size={iconSize} />
       </div>
@@ -74,13 +77,13 @@ function InstantCoverImage({
       decoding="async"
       fetchPriority="high"
       onError={() => setFailed(true)}
-      className={`object-cover bg-[#141418] ${className}`}
+      className={`object-cover bg-[#121216] ${className}`}
     />
   );
 }
 
-const RING_SIZE = 44;
-const RING_STROKE = 2.4;
+const RING_SIZE = 42;
+const RING_STROKE = 2.2;
 const RING_RADIUS = (RING_SIZE - RING_STROKE * 2) / 2;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
@@ -94,12 +97,10 @@ function LiveMicroEqualizer({
   isPlaying,
   isLoading,
   effect,
-  glowColor,
 }: {
   isPlaying: boolean;
   isLoading: boolean;
   effect: SoundEffectMode;
-  glowColor: string;
 }) {
   const activeAnimating = isPlaying && !isLoading;
   const speedClass =
@@ -110,26 +111,23 @@ function LiveMicroEqualizer({
       : effect === 'bass_boost'
       ? '0.52s'
       : '0.68s';
-  const eqAnimNames = ['eq-bar-1', 'eq-bar-2', 'eq-bar-3', 'eq-bar-4'];
+  const eqAnimNames = ['eq-bar-1', 'eq-bar-2', 'eq-bar-3'];
 
   return (
-    <span
-      className="inline-flex items-end gap-[2px] h-3 shrink-0 pr-0.5"
-      aria-hidden="true"
-    >
-      {[0, 1, 2, 3].map((idx) => (
+    <span className="inline-flex items-end gap-[2px] h-3 shrink-0 pr-0.5" aria-hidden="true">
+      {[0, 1, 2].map((idx) => (
         <span
           key={idx}
           className="w-[2px] h-full rounded-full origin-bottom transition-opacity duration-200"
           style={{
-            background: `linear-gradient(to top, ${glowColor}, #F4F4F5)`,
-            opacity: activeAnimating ? 0.95 : 0.36,
+            backgroundColor: 'var(--accent)',
+            opacity: activeAnimating ? 0.95 : 0.35,
             willChange: 'transform',
-            animationName: eqAnimNames[idx % eqAnimNames.length],
+            animationName: eqAnimNames[idx],
             animationDuration: speedClass,
             animationTimingFunction: 'ease-in-out',
             animationIterationCount: 'infinite',
-            animationDelay: `${idx * 100}ms`,
+            animationDelay: `${idx * 110}ms`,
             animationPlayState: activeAnimating ? 'running' : 'paused',
           }}
         />
@@ -166,11 +164,7 @@ function resolveEffectiveDurationSec(
   return currentTimeSec > 0 ? 180 : 0;
 }
 
-function MiniPlayerProgressRing({
-  progress,
-}: {
-  progress: number;
-}) {
+function MiniPlayerProgressRing({ progress }: { progress: number }) {
   const clampedProgress = Math.max(0, Math.min(1, Number.isFinite(progress) ? progress : 0));
   const dashOffset = RING_CIRCUMFERENCE * (1 - clampedProgress);
   const dotAngleDeg = clampedProgress * 360;
@@ -190,8 +184,8 @@ function MiniPlayerProgressRing({
           cx={RING_SIZE / 2}
           cy={RING_SIZE / 2}
           r={RING_RADIUS}
-          fill="rgba(255,255,255,0.05)"
-          stroke="rgba(255,255,255,0.14)"
+          fill="#1A1A22"
+          stroke="rgba(255,255,255,0.12)"
           strokeWidth={RING_STROKE}
         />
         <circle
@@ -200,7 +194,7 @@ function MiniPlayerProgressRing({
           cy={RING_SIZE / 2}
           r={RING_RADIUS}
           fill="none"
-          stroke="#F4F4F5"
+          stroke="var(--accent)"
           strokeWidth={RING_STROKE}
           strokeLinecap="round"
           strokeDasharray={RING_CIRCUMFERENCE}
@@ -222,8 +216,8 @@ function MiniPlayerProgressRing({
         }}
       >
         <span
-          className="absolute left-1/2 -translate-x-1/2 w-[5px] h-[5px] rounded-full bg-[#FFFFFF] shadow-[0_0_6px_rgba(255,255,255,0.85)]"
-          style={{ top: `${(RING_STROKE - 2.5).toFixed(1)}px` }}
+          className="absolute left-1/2 -translate-x-1/2 w-[4.5px] h-[4.5px] rounded-full bg-[#F4F4F5]"
+          style={{ top: `${(RING_STROKE - 2.25).toFixed(1)}px` }}
         />
       </span>
     </>
@@ -239,7 +233,6 @@ export function MiniPlayer({
   eightDActive = false,
   progressPercent = 0,
   duration = 0,
-  glowColor = '#E4E4E7',
   onExpand,
   onTogglePlay,
   onNext,
@@ -278,7 +271,6 @@ export function MiniPlayer({
     ? computedProgress
     : fallbackProgress;
 
-  // Synced lyrics hydration & live ticker alternation
   const [lyricsData, setLyricsData] = useState<LyricsResult | null>(() =>
     getCachedLyrics(track.title, track.artist)
   );
@@ -335,7 +327,6 @@ export function MiniPlayer({
     });
   }, [lyricsData, isPlaying, isLoading, duration, track.duration]);
 
-  // Periodically alternate between Live Lyric Ticker and Artist · Sonic Mode
   useEffect(() => {
     if (!activeLyricLine || !isPlaying || isLoading) {
       setShowArtistSlice(false);
@@ -355,7 +346,6 @@ export function MiniPlayer({
     return () => window.clearTimeout(timeoutId);
   }, [Boolean(activeLyricLine), isPlaying, isLoading, track.id]);
 
-  // Horizontal swipe gestures (left = next, right = previous) with spring physics
   const dragX = useMotionValue(0);
   const prevHintOpacity = useTransform(dragX, [14, 56], [0, 1]);
   const nextHintOpacity = useTransform(dragX, [-56, -14], [1, 0]);
@@ -384,7 +374,9 @@ export function MiniPlayer({
     onExpand();
   };
 
-  const displayingLyric = Boolean(isPlaying && !showLoadingSpinner && activeLyricLine && !showArtistSlice);
+  const displayingLyric = Boolean(
+    isPlaying && !showLoadingSpinner && activeLyricLine && !showArtistSlice
+  );
   const subtitleKey = showLoadingSpinner
     ? 'loading'
     : displayingLyric
@@ -393,18 +385,6 @@ export function MiniPlayer({
 
   return (
     <div className="relative">
-      {/* Lightweight GPU CSS ambient underglow */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute -inset-x-1 -bottom-2 top-1.5 rounded-full transition-[background,opacity,transform] duration-500"
-        style={{
-          background: `radial-gradient(62% 115% at 18% 60%, ${glowColor}5C 0%, ${glowColor}24 44%, rgba(10,10,12,0) 76%)`,
-          opacity: isPlaying && !showLoadingSpinner ? 0.55 : 0.32,
-          transform: isPlaying && !showLoadingSpinner ? 'scale(1.01)' : 'scale(0.985)',
-        }}
-      />
-
-      {/* Swipe directional feedback behind capsule */}
       <motion.div
         aria-hidden="true"
         style={{ opacity: prevHintOpacity }}
@@ -422,7 +402,6 @@ export function MiniPlayer({
         <SkipForward size={13} />
       </motion.div>
 
-      {/* Floating Sonic Pill Capsule */}
       <motion.div
         drag="x"
         dragConstraints={{ left: 0, right: 0 }}
@@ -435,32 +414,23 @@ export function MiniPlayer({
         transition={{ type: 'spring', stiffness: 420, damping: 28, mass: 0.75 }}
         style={{
           x: dragX,
-          border: '1px solid rgba(255,255,255,0.12)',
-          backgroundColor: 'rgba(18, 18, 22, 0.94)',
-          backgroundImage: `radial-gradient(circle at 12% 50%, ${glowColor}22 0%, transparent 56%)`,
+          border: '1px solid var(--accent-border)',
+          backgroundColor: '#121216',
         }}
-        className={`relative rounded-full overflow-hidden touch-pan-y select-none cursor-grab active:cursor-grabbing transition-[opacity,transform] duration-240 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+        className={`relative rounded-full overflow-hidden touch-pan-y select-none cursor-grab active:cursor-grabbing transition-[opacity,transform] duration-220 ease-[cubic-bezier(0.22,1,0.36,1)] ${
           isDraggingCapsule ? 'will-change-transform' : ''
         }`}
       >
-        {/* Subtle top inner glass specular highlight */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-x-6 top-0 h-px bg-gradient-to-r from-transparent via-white/25 to-transparent"
-        />
-
-        <div className="flex items-center justify-between gap-2.5 pl-2 pr-2 py-2">
-          {/* Rotating Vinyl Disc + Title & Live Lyric/Equalizer Row */}
+        <div className="flex items-center justify-between gap-2.5 pl-2 pr-2 py-1.5">
           <button
             type="button"
             onClick={handleExpandClick}
             aria-label={`Buka pemutar penuh untuk ${track.title}. Geser kiri untuk lagu berikutnya, kanan untuk sebelumnya.`}
-            className="flex items-center gap-3 flex-1 min-w-0 text-left min-h-[44px] rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/35"
+            className="flex items-center gap-2.5 flex-1 min-w-0 text-left min-h-[44px] rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/35"
           >
-            {/* Minimalist Rotating Vinyl Disc Thumbnail */}
-            <div className="relative w-11 h-11 rounded-full shrink-0 p-[1.5px] bg-gradient-to-br from-white/25 via-white/8 to-transparent shadow-[0_4px_14px_rgba(0,0,0,0.65)]">
+            <div className="relative w-[42px] h-[42px] rounded-full shrink-0 border border-white/[0.12] overflow-hidden bg-[#000000]">
               <div
-                className="relative w-full h-full rounded-full overflow-hidden bg-[#0A0A0C] animate-vinyl-spin"
+                className="relative w-full h-full rounded-full overflow-hidden animate-vinyl-spin"
                 style={{
                   animationPlayState:
                     isPlaying && !showLoadingSpinner && (typeof document === 'undefined' || !document.hidden)
@@ -485,28 +455,15 @@ export function MiniPlayer({
                     />
                   </motion.div>
                 </AnimatePresence>
-
-                {/* Subtle concentric vinyl grooves */}
-                <div
-                  aria-hidden="true"
-                  className="pointer-events-none absolute inset-0 rounded-full"
-                  style={{
-                    background:
-                      'repeating-radial-gradient(circle at center, transparent 0px, transparent 3px, rgba(0,0,0,0.22) 3.5px, transparent 4px)',
-                  }}
-                />
               </div>
-
-              {/* Center Vinyl Spindle */}
               <span
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-0 m-auto w-2.5 h-2.5 rounded-full bg-[#0A0A0C] ring-1 ring-white/40 shadow-[0_0_4px_rgba(0,0,0,0.9)]"
+                className="pointer-events-none absolute inset-0 m-auto w-2 h-2 rounded-full bg-[#000000] ring-1 ring-white/35"
               />
             </div>
 
-            {/* Track Title + 4-Bar Micro-Equalizer + Alternating Artist/Lyric Ticker */}
             <div className="min-w-0 flex-1 pr-1">
-              <p className="text-[13.5px] font-semibold text-[#F4F4F5] truncate leading-tight tracking-tight">
+              <p className="text-[13.5px] font-semibold text-[#F4F4F5] truncate leading-tight tracking-[-0.02em]">
                 {track.title}
               </p>
 
@@ -515,21 +472,18 @@ export function MiniPlayer({
                   isPlaying={isPlaying}
                   isLoading={showLoadingSpinner}
                   effect={effect}
-                  glowColor={glowColor}
                 />
 
                 <div className="min-w-0 flex-1 overflow-hidden">
                   <AnimatePresence mode="wait" initial={false}>
                     <motion.p
                       key={subtitleKey}
-                      initial={{ opacity: 0, y: 5 }}
+                      initial={{ opacity: 0, y: 4 }}
                       animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, y: -5 }}
-                      transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+                      exit={{ opacity: 0, y: -4 }}
+                      transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
                       className={`text-xs truncate leading-tight ${
-                        displayingLyric
-                          ? 'text-[#F4F4F5]/92 font-medium'
-                          : 'text-[#A1A1AA]'
+                        displayingLyric ? 'text-[#F4F4F5] font-medium' : 'text-[#A1A1AA]'
                       }`}
                     >
                       {showLoadingSpinner
@@ -544,13 +498,12 @@ export function MiniPlayer({
             </div>
           </button>
 
-          {/* Interactive Circular SVG Progress Ring + Play/Pause Button */}
           <button
             type="button"
             onPointerDown={(e) => e.stopPropagation()}
             onClick={onTogglePlay}
             aria-label={showLoadingSpinner ? 'Menyiapkan audio' : isPlaying ? 'Jeda lagu' : 'Putar lagu'}
-            className="relative w-11 h-11 rounded-full flex items-center justify-center text-[#F4F4F5] hover:bg-white/[0.06] active:scale-95 transition-transform shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
+            className="relative w-[42px] h-[42px] rounded-full flex items-center justify-center text-[#F4F4F5] hover:bg-[#1A1A22] active:scale-[0.95] transition-transform shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
           >
             <MiniPlayerProgressRing progress={progress} />
 
@@ -571,25 +524,24 @@ export function MiniPlayer({
                   />
                 </span>
               ) : isPlaying ? (
-                <Pause size={16} fill="currentColor" strokeWidth={1.8} />
+                <Pause size={15} fill="currentColor" strokeWidth={1.8} />
               ) : (
-                <Play size={16} fill="currentColor" strokeWidth={1.8} className="ml-0.5" />
+                <Play size={15} fill="currentColor" strokeWidth={1.8} className="ml-0.5" />
               )}
             </span>
           </button>
         </div>
 
-        {/* Bottom Mini Progress Bar */}
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-x-6 bottom-0 h-[2px] rounded-full bg-white/[0.08] overflow-hidden"
+          className="pointer-events-none absolute inset-x-7 bottom-0 h-[2px] rounded-full bg-white/[0.08] overflow-hidden"
         >
           <div
             data-testid="miniplayer-progress-bar"
             data-progress={progress.toFixed(4)}
             className="h-full w-full origin-left rounded-full"
             style={{
-              backgroundColor: '#F4F4F5',
+              backgroundColor: 'var(--accent)',
               transform: `scaleX(${progress})`,
               transition: progress <= 0.001 ? 'none' : 'transform 140ms linear',
             }}

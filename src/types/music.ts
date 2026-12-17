@@ -14,6 +14,26 @@ export type CapsuleDisplayMode = 'auto' | 'always_mini' | 'notification_only';
 
 export type CapsuleCornerPosition = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
 
+export type SmartLanguageBucket =
+  | 'dj_edm_jj'
+  | 'japan'
+  | 'korea'
+  | 'daerah'
+  | 'indo'
+  | 'western'
+  | 'other_intl';
+
+export type SmartSubRegion = 'jawa' | 'sunda' | 'timur' | 'minang_melayu_batak';
+
+export type SmartFormatMode =
+  | 'dj_remix'
+  | 'koplo'
+  | 'live'
+  | 'acoustic'
+  | 'sped_up'
+  | 'slowed'
+  | 'studio';
+
 export interface Track {
   id: string;
   title: string;
@@ -38,6 +58,12 @@ export interface Track {
   streamHeaders?: Record<string, string>;
   streamHeadersByUrl?: Record<string, Record<string, string>>;
   skipSegments?: Array<{ start: number; end: number }>;
+  languageBucket?: SmartLanguageBucket;
+  subRegion?: SmartSubRegion;
+  subGenre?: string;
+  formatMode?: SmartFormatMode;
+  energyLevel?: number;
+  moodTag?: string;
 }
 
 export interface PlaylistTrackItem {

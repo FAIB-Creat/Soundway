@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { ChevronUp, Disc3, Headphones, Pause, Play, SkipForward } from 'lucide-react';
+import { ChevronUp, Headphones, Pause, Play, SkipForward } from 'lucide-react';
 import { soundclubEngine } from '../audio/soundclubEngine';
 import {
   buildLineWordTimings,
@@ -41,13 +41,11 @@ function FluidSpectrumWaveform({
   isPlaying,
   isLoading,
   effect,
-  glowColor,
   barCount = 5,
 }: {
   isPlaying: boolean;
   isLoading: boolean;
   effect: SoundEffectMode;
-  glowColor: string;
   barCount?: 3 | 5;
 }) {
   const activeAnimating = isPlaying && !isLoading;
@@ -62,20 +60,13 @@ function FluidSpectrumWaveform({
   const eqAnimNames = ['eq-bar-1', 'eq-bar-2', 'eq-bar-3', 'eq-bar-4', 'eq-bar-5'];
 
   return (
-    <span
-      className="flex items-center gap-[2.5px] h-4 shrink-0 pl-0.5"
-      aria-hidden="true"
-    >
+    <span className="flex items-center gap-[2.5px] h-4 shrink-0 pl-0.5" aria-hidden="true">
       {Array.from({ length: barCount }, (_, idx) => (
         <span
           key={idx}
           className="w-[2.5px] h-full rounded-full origin-center transition-opacity duration-200"
           style={{
-            background:
-              idx === Math.floor(barCount / 2)
-                ? '#FFFFFF'
-                : `linear-gradient(to top, ${glowColor}, #F4F4F5)`,
-            boxShadow: activeAnimating ? `0 0 8px ${glowColor}C0` : 'none',
+            backgroundColor: idx === Math.floor(barCount / 2) ? '#F4F4F5' : 'var(--accent)',
             opacity: activeAnimating ? 0.96 : 0.36,
             willChange: 'transform',
             animationName: eqAnimNames[idx % eqAnimNames.length],
@@ -97,7 +88,6 @@ export const DynamicIsland = memo(function DynamicIsland({
   isLoading = false,
   effect,
   deviceStatus,
-  glowColor = '#E4E4E7',
   activeLyricText = '',
   syncedLines = [],
   matchedLyricDuration: _matchedLyricDuration,
@@ -151,7 +141,6 @@ export const DynamicIsland = memo(function DynamicIsland({
     startedOnButton: false,
   });
 
-  // Strict original-language lyrics filter (CJK guard blocks Mandarin leak on non-CJK songs)
   const cleanSyncedLines = useMemo(
     () => filterMandarinLyricLines(syncedLines, currentTrack?.title, currentTrack?.artist),
     [syncedLines, currentTrack?.title, currentTrack?.artist]
@@ -192,11 +181,7 @@ export const DynamicIsland = memo(function DynamicIsland({
       }
       const totalDur = durSec > 20 ? durSec : trackDuration > 20 ? trackDuration : currentTrack.duration;
       const calibrated = Math.max(0, timeSec);
-      const timeline = evaluateLyricsTimeline(
-        cleanSyncedLines,
-        calibrated,
-        totalDur
-      );
+      const timeline = evaluateLyricsTimeline(cleanSyncedLines, calibrated, totalDur);
       const activeLineObj =
         timeline.mode === 'line' && timeline.activeIndex >= 0
           ? cleanSyncedLines[timeline.activeIndex]
@@ -264,7 +249,6 @@ export const DynamicIsland = memo(function DynamicIsland({
     }
   }, []);
 
-  // Expanded card stays open until user taps outside or swipes up (no CAPSULE_EXPANDED_AUTO_COLLAPSE_MS timer)
   const resetExpandedAutoCollapseTimer = useCallback(() => {
     clearExpandedCollapseTimer();
   }, [clearExpandedCollapseTimer]);
@@ -286,7 +270,6 @@ export const DynamicIsland = memo(function DynamicIsland({
     scheduleAutoShrink();
   }, [scheduleAutoShrink]);
 
-  // Reset lyrics trackers when track changes
   useEffect(() => {
     activeLineIdxRef.current = -1;
     isLineGapRef.current = false;
@@ -298,7 +281,6 @@ export const DynamicIsland = memo(function DynamicIsland({
     wakeAndResetShrinkTimer();
   }, [currentTrack?.id, currentTrack?.title, currentTrack?.artist, wakeAndResetShrinkTimer]);
 
-  // Manage collapsed auto-shrink (4s) & expanded untouched auto-collapse (5s)
   useEffect(() => {
     if (expanded) {
       setIsCompact(false);
@@ -336,7 +318,6 @@ export const DynamicIsland = memo(function DynamicIsland({
     }
   }, [deviceStatus.twsConnected, deviceStatus.deviceLabel, scheduleAutoShrink]);
 
-  // 60fps Hardware-Clock Calibrated & Vocal-Band Synced 2-Line Live Lyrics Stage inside Expanded Island
   useEffect(() => {
     if (!expanded || !currentTrack || !canDisplayLyrics || cleanSyncedLines.length === 0) {
       syncSweepRef.current = null;
@@ -355,7 +336,6 @@ export const DynamicIsland = memo(function DynamicIsland({
         const s = spans[i];
         if (!s) continue;
         s.style.setProperty('--p', '0%');
-        s.style.filter = '';
       }
     };
 
@@ -424,18 +404,6 @@ export const DynamicIsland = memo(function DynamicIsland({
           const wordProg = computeExactEnhancedWordProgress(meta.words[wPos], calibratedTime);
           const pct = (Math.max(0, Math.min(1, wordProg)) * 100).toFixed(2);
           span.style.setProperty('--p', `${pct}%`);
-
-          const isBeingSung = wordProg > 0.01 && wordProg < 0.99;
-          if (isBeingSung) {
-            span.style.filter = 'brightness(1.10) drop-shadow(0 0 6px rgba(255,255,255,0.45))';
-          } else {
-            span.style.filter = '';
-          }
-        }
-      } else if (timeline.mode !== 'line') {
-        const spans = activeWordSpansRef.current;
-        for (let i = 0; i < spans.length; i++) {
-          if (spans[i]) spans[i]!.style.filter = '';
         }
       }
     };
@@ -485,7 +453,6 @@ export const DynamicIsland = memo(function DynamicIsland({
     syncSweepRef.current?.();
   }, [expanded, activeLineIdx, isLineGap, cleanSyncedLines]);
 
-  // Measure the compact in-app Dynamic Island pill and mirror exact dimensions 1:1 to Android overlay
   useLayoutEffect(() => {
     if (expanded || !currentTrack) return;
     const el = compactPillRef.current;
@@ -572,7 +539,6 @@ export const DynamicIsland = memo(function DynamicIsland({
     }
 
     if (st.moved) {
-      // Center-locked: only track upward/slight vertical swipe, never drift sideways
       const clampedDy = Math.max(-72, Math.min(18, dy));
       setDragOffsetY(clampedDy);
       setDismissPreview(shouldDismissCapsuleOnSwipe(dy, st.vy, 'top-center'));
@@ -668,48 +634,35 @@ export const DynamicIsland = memo(function DynamicIsland({
 
   return (
     <>
-      {/* Tap outside expanded Dynamic Island to collapse back smoothly */}
       {expanded && (
         <button
           type="button"
           aria-label="Ketuk area luar untuk menutup Dynamic Island"
           onClick={() => setExpanded(false)}
-          className="fixed inset-0 z-[45] bg-black/30 cursor-default"
+          className="fixed inset-0 z-[45] bg-black/50 cursor-default"
         />
       )}
 
-      {/* Center-Locked Top Dynamic Island Container (cleanly below status bar) */}
       <div className="fixed top-[6px] left-1/2 -translate-x-1/2 z-50 flex justify-center w-[calc(100vw-24px)] max-w-[392px] pointer-events-none">
-        <motion.div
+        <div
           ref={!expanded ? compactPillRef : undefined}
-          layout={!isDragging}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={(e) => finishPointerInteraction(e, false)}
           onPointerCancel={(e) => finishPointerInteraction(e, true)}
-          transition={{ duration: 0.45, ease: [0.22, 1, 0.36, 1] }}
           style={{
             transformOrigin: 'top center',
-            backgroundColor: expanded ? 'rgba(18, 18, 21, 0.95)' : '#0B0B0E',
+            backgroundColor: expanded ? '#0B0B0F' : '#000000',
             transform: isDragging
               ? `translate3d(0px, ${dragOffsetY}px, 0) scale(${dismissPreview ? 0.94 : 1.01})`
-              : undefined,
+              : 'translate3d(0px, 0px, 0) scale(1)',
             opacity: dismissPreview ? 0.55 : 1,
             touchAction: 'none',
-            borderColor: expanded
-              ? currentTrack
-                ? `${glowColor}38`
-                : 'rgba(255, 255, 255, 0.14)'
-              : 'rgba(255, 255, 255, 0.15)',
-            boxShadow: '0 10px 24px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255,255,255,0.08)',
+            borderColor: expanded ? 'var(--accent-border)' : 'rgba(255, 255, 255, 0.14)',
           }}
           className={`pointer-events-auto border overflow-hidden select-none ${
             isDragging || expanded ? 'will-change-transform' : ''
-          } ${
-            isDragging
-              ? ''
-              : 'transition-[box-shadow,opacity,border-color] duration-[450ms] ease-[cubic-bezier(0.22,1,0.36,1)]'
-          } ${
+          } transition-[transform,opacity,border-color] duration-240 ease-[cubic-bezier(0.22,1,0.36,1)] ${
             expanded
               ? 'w-full rounded-[28px] p-4'
               : isCompact
@@ -721,7 +674,6 @@ export const DynamicIsland = memo(function DynamicIsland({
         >
           {!expanded ? (
             isCompact || !hasLiveLyricPreview ? (
-              /* Centered 176x34 compact pill: 22dp circular art + 12sp marquee title + 18dp 3-bar equalizer */
               <div
                 role="button"
                 tabIndex={0}
@@ -736,7 +688,7 @@ export const DynamicIsland = memo(function DynamicIsland({
                 className="flex items-center justify-between w-full min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 rounded-full"
               >
                 <span
-                  className="w-[22px] h-[22px] rounded-full overflow-hidden shrink-0 ring-1 ring-white/25 animate-slow-spin"
+                  className="w-[22px] h-[22px] rounded-full overflow-hidden shrink-0 ring-1 ring-white/20 animate-slow-spin"
                   style={{
                     animationPlayState: isPlaying && !isLoading ? 'running' : 'paused',
                   }}
@@ -751,7 +703,7 @@ export const DynamicIsland = memo(function DynamicIsland({
 
                 <div className="min-w-0 flex-1 overflow-hidden mx-2">
                   <p
-                    className={`text-[12px] font-semibold text-[#FFFFFF] tracking-tight whitespace-nowrap ${
+                    className={`text-[12px] font-semibold text-[#F4F4F5] tracking-[-0.02em] whitespace-nowrap ${
                       currentTrack.title.length > 14 ? 'soundway-marquee' : 'truncate'
                     }`}
                   >
@@ -780,14 +732,12 @@ export const DynamicIsland = memo(function DynamicIsland({
                       isPlaying={isPlaying}
                       isLoading={isLoading}
                       effect={effect}
-                      glowColor={glowColor}
                       barCount={3}
                     />
                   )}
                 </div>
               </div>
             ) : (
-              /* Centered Compact Pill with locked track.title & optional live lyric preview */
               <div
                 role="button"
                 tabIndex={0}
@@ -808,7 +758,7 @@ export const DynamicIsland = memo(function DynamicIsland({
                 ) : (
                   <div className="flex items-center justify-center gap-2.5 min-w-0 flex-1">
                     <span
-                      className="w-5 h-5 rounded-full overflow-hidden shrink-0 ring-1 ring-white/25 animate-slow-spin"
+                      className="w-5 h-5 rounded-full overflow-hidden shrink-0 ring-1 ring-white/20 animate-slow-spin"
                       style={{
                         animationPlayState: isPlaying && !isLoading ? 'running' : 'paused',
                       }}
@@ -822,7 +772,7 @@ export const DynamicIsland = memo(function DynamicIsland({
                     </span>
 
                     <div className="min-w-0 flex-1">
-                      <p className="text-xs font-medium text-[#F4F4F5] tracking-tight whitespace-nowrap truncate max-w-[140px]">
+                      <p className="text-xs font-semibold text-[#F4F4F5] tracking-[-0.02em] whitespace-nowrap truncate max-w-[140px]">
                         {currentTrack.title}
                       </p>
                       {twsBannerActive ? (
@@ -888,7 +838,6 @@ export const DynamicIsland = memo(function DynamicIsland({
                         isPlaying={isPlaying}
                         isLoading={isLoading}
                         effect={effect}
-                        glowColor={glowColor}
                         barCount={5}
                       />
                     )}
@@ -897,248 +846,239 @@ export const DynamicIsland = memo(function DynamicIsland({
               </div>
             )
           ) : (
-            /* Expanded Live Lyrics Dynamic Island (No X button, No effect buttons) */
             <AnimatePresence mode="wait" initial={false}>
               <motion.div
                 key={currentTrack?.id || 'idle_expanded'}
                 initial={{ opacity: 0, y: 4 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -4 }}
-                transition={{ duration: 0.45, ease: [0.22, 1, 0.36, 1] }}
+                transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
                 className="space-y-3"
               >
-              {/* Top Header: Left = Circular Artwork + Title & Artist | Right = 5-bar Live Spectral Waveform */}
-              <div className="flex items-center justify-between gap-3 min-w-0">
-                <div className="flex items-center gap-2.5 flex-1 min-w-0">
-                  <div
-                    className={`w-10 h-10 rounded-full overflow-hidden shrink-0 ring-1 ring-white/25 ${
-                      currentTrack ? 'animate-slow-spin' : ''
-                    }`}
-                    style={{
-                      animationPlayState:
-                        currentTrack && isPlaying && !isLoading ? 'running' : 'paused',
-                    }}
-                  >
-                    <TrackArtwork
-                      src={currentTrack?.artworkUrl}
-                      alt={currentTrack?.title || 'Soundway'}
-                      className="w-full h-full"
-                      iconSize={16}
+                <div className="flex items-center justify-between gap-3 min-w-0">
+                  <div className="flex items-center gap-2.5 flex-1 min-w-0">
+                    <div
+                      className={`w-10 h-10 rounded-full overflow-hidden shrink-0 ring-1 ring-white/20 ${
+                        currentTrack ? 'animate-slow-spin' : ''
+                      }`}
+                      style={{
+                        animationPlayState:
+                          currentTrack && isPlaying && !isLoading ? 'running' : 'paused',
+                      }}
+                    >
+                      <TrackArtwork
+                        src={currentTrack?.artworkUrl}
+                        alt={currentTrack?.title || 'Soundway'}
+                        className="w-full h-full"
+                        iconSize={16}
+                      />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-semibold tracking-[-0.02em] text-[#F4F4F5] truncate leading-tight">
+                        {currentTrack ? currentTrack.title : 'Soundway'}
+                      </p>
+                      <p className="text-xs text-[#A1A1AA] truncate mt-0.5 leading-tight">
+                        {currentTrack
+                          ? currentTrack.artist
+                          : deviceStatus.twsConnected
+                          ? `${deviceStatus.deviceLabel} · 8D Ready`
+                          : 'Pilih lagu untuk mulai memutar'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center shrink-0 pl-1">
+                    <FluidSpectrumWaveform
+                      isPlaying={isPlaying && Boolean(currentTrack)}
+                      isLoading={isLoading}
+                      effect={effect}
+                      barCount={5}
                     />
                   </div>
-                  <div className="min-w-0 flex-1">
-                    <p className="text-sm font-semibold text-[#F4F4F5] truncate leading-tight">
-                      {currentTrack ? currentTrack.title : 'Soundway'}
-                    </p>
-                    <p className="text-xs text-[#A1A1AA] truncate mt-0.5 leading-tight">
-                      {currentTrack
-                        ? currentTrack.artist
-                        : deviceStatus.twsConnected
-                        ? `${deviceStatus.deviceLabel} · 8D Ready`
-                        : 'Pilih lagu untuk mulai memutar'}
-                    </p>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 bg-[#121216] border border-white/[0.08] rounded-2xl px-3 py-2">
+                  <div className="flex items-center gap-2 min-w-0 flex-1">
+                    <Headphones
+                      size={13}
+                      className={
+                        deviceStatus.twsConnected
+                          ? 'text-[#F4F4F5] shrink-0'
+                          : 'text-[#A1A1AA] shrink-0'
+                      }
+                      aria-hidden="true"
+                    />
+                    <span className="text-[11px] font-medium text-[#E4E4E7] truncate">
+                      {activeDeviceSummary}
+                    </span>
+                    {deviceStatus.twsConnected && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          resetExpandedAutoCollapseTimer();
+                          onToggleEightD();
+                        }}
+                        aria-pressed={deviceStatus.eightDActive}
+                        aria-label={deviceStatus.eightDActive ? 'Matikan 8D Audio' : 'Nyalakan 8D Audio'}
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-semibold transition-colors shrink-0 inline-flex items-center gap-1 ${
+                          deviceStatus.eightDActive
+                            ? 'bg-[#F4F4F5] text-[#000000]'
+                            : 'bg-[#1A1A22] text-[#D4D4D8] border border-white/[0.08]'
+                        }`}
+                      >
+                        {deviceStatus.eightDActive ? '8D ON' : '8D Ready'}
+                      </button>
+                    )}
                   </div>
-                </div>
 
-                {/* Right Header: 5-bar Live Spectral Waveform Visualizer */}
-                <div className="flex items-center shrink-0 pl-1">
-                  <FluidSpectrumWaveform
-                    isPlaying={isPlaying && Boolean(currentTrack)}
-                    isLoading={isLoading}
-                    effect={effect}
-                    glowColor={glowColor}
-                    barCount={5}
-                  />
-                </div>
-              </div>
-
-              {/* Middle Row: Active Audio Device Status + Minimalist Play/Pause & Next Controls */}
-              <div className="flex items-center justify-between gap-2 bg-white/[0.05] border border-white/10 rounded-2xl px-3 py-2">
-                <div className="flex items-center gap-2 min-w-0 flex-1">
-                  <Headphones
-                    size={13}
-                    className={
-                      deviceStatus.twsConnected
-                        ? 'text-[#F4F4F5] shrink-0'
-                        : 'text-[#A1A1AA] shrink-0'
-                    }
-                    aria-hidden="true"
-                  />
-                  <span className="text-[11px] font-medium text-[#E4E4E7] truncate">
-                    {activeDeviceSummary}
-                  </span>
-                  {deviceStatus.twsConnected && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        resetExpandedAutoCollapseTimer();
-                        onToggleEightD();
-                      }}
-                      aria-pressed={deviceStatus.eightDActive}
-                      aria-label={deviceStatus.eightDActive ? 'Matikan 8D Audio' : 'Nyalakan 8D Audio'}
-                      className={`px-2 py-0.5 rounded-full text-[10px] font-semibold transition-all shrink-0 inline-flex items-center gap-1 ${
-                        deviceStatus.eightDActive
-                          ? 'bg-[#F4F4F5] text-[#0A0A0C]'
-                          : 'bg-white/10 text-[#D4D4D8] hover:bg-white/15'
-                      }`}
-                    >
-                      {deviceStatus.eightDActive ? '8D ON' : '8D Ready'}
-                    </button>
+                  {currentTrack && (
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          resetExpandedAutoCollapseTimer();
+                          onTogglePlay();
+                        }}
+                        aria-label={isPlaying ? 'Jeda lagu' : 'Putar lagu'}
+                        className="w-8 h-8 rounded-full bg-[#F4F4F5] text-[#000000] flex items-center justify-center active:scale-95 transition-transform"
+                      >
+                        {isLoading ? (
+                          <span className="flex items-center justify-center gap-0.5" aria-hidden="true">
+                            <span
+                              className="w-1 h-1 rounded-full bg-[#000000] micro-wave-dot"
+                              style={{ animationDelay: '0ms' }}
+                            />
+                            <span
+                              className="w-1 h-1 rounded-full bg-[#000000] micro-wave-dot"
+                              style={{ animationDelay: '150ms' }}
+                            />
+                            <span
+                              className="w-1 h-1 rounded-full bg-[#000000] micro-wave-dot"
+                              style={{ animationDelay: '300ms' }}
+                            />
+                          </span>
+                        ) : isPlaying ? (
+                          <Pause size={14} />
+                        ) : (
+                          <Play size={14} className="ml-0.5" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          resetExpandedAutoCollapseTimer();
+                          onNext();
+                        }}
+                        aria-label="Lagu berikutnya"
+                        className="w-8 h-8 rounded-full bg-[#1A1A22] border border-white/[0.08] text-[#F4F4F5] flex items-center justify-center active:scale-95 transition-transform"
+                      >
+                        <SkipForward size={14} />
+                      </button>
+                    </div>
                   )}
                 </div>
 
-                {currentTrack && (
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        resetExpandedAutoCollapseTimer();
-                        onTogglePlay();
-                      }}
-                      aria-label={isPlaying ? 'Jeda lagu' : 'Putar lagu'}
-                      className="w-8 h-8 rounded-full bg-[#F4F4F5] text-[#0A0A0C] flex items-center justify-center active:scale-95 transition-transform"
-                    >
-                      {isLoading ? (
-                        <span className="flex items-center justify-center gap-0.5" aria-hidden="true">
-                          <span
-                            className="w-1 h-1 rounded-full bg-[#0A0A0C] micro-wave-dot"
-                            style={{ animationDelay: '0ms' }}
-                          />
-                          <span
-                            className="w-1 h-1 rounded-full bg-[#0A0A0C] micro-wave-dot"
-                            style={{ animationDelay: '150ms' }}
-                          />
-                          <span
-                            className="w-1 h-1 rounded-full bg-[#0A0A0C] micro-wave-dot"
-                            style={{ animationDelay: '300ms' }}
-                          />
-                        </span>
-                      ) : isPlaying ? (
-                        <Pause size={14} />
-                      ) : (
-                        <Play size={14} className="ml-0.5" />
-                      )}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        resetExpandedAutoCollapseTimer();
-                        onNext();
-                      }}
-                      aria-label="Lagu berikutnya"
-                      className="w-8 h-8 rounded-full bg-white/10 text-[#F4F4F5] flex items-center justify-center hover:bg-white/16 active:scale-95 transition-all"
-                    >
-                      <SkipForward size={14} />
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              {/* Bottom Stage: Real-Time 2-Line Active Lyrics (60fps Word-by-Word Highlighting, CJK-Guarded) */}
-              <div
-                aria-live="polite"
-                className="rounded-2xl bg-white/[0.04] border border-white/[0.08] px-3.5 py-2.5 min-h-[60px] flex flex-col justify-center gap-1"
-              >
-                {currentTrack && isLoading ? (
-                  <div className="flex flex-col justify-center gap-0.5">
-                    <p className="text-xs font-medium text-white/85 leading-snug">
-                      Menyiapkan audio...
-                    </p>
-                    <p className="text-[11px] text-white/45 leading-snug truncate">
-                      {currentTrack.artist}
-                    </p>
-                  </div>
-                ) : currentTrack && (!isPlaying || !hasPlaybackAdvanced) ? (
-                  <div className="flex flex-col justify-center gap-0.5">
-                    <p className="text-xs font-medium text-white/80 leading-snug truncate">
-                      {currentTrack.artist}
-                    </p>
-                    <p className="text-[11px] text-white/40 leading-snug">
-                      Ketuk Putar untuk melanjutkan
-                    </p>
-                  </div>
-                ) : canDisplayLyrics && currentTrack && primaryLine ? (
-                  <>
-                    <div
-                      className={`text-[13.5px] font-semibold leading-snug transition-all duration-300 ${
-                        isLineGap ? 'text-white/55 scale-[0.99]' : 'text-white scale-100'
-                      }`}
-                    >
-                      {primaryMeta && primaryMeta.words.length > 0 ? (
-                        (() => {
-                          let wSlot = 0;
-                          return (
-                            <span>
-                              {primaryMeta.tokens.map((tok, tIdx) => {
-                                if (tok.trim().length === 0) {
-                                  return <span key={tIdx}>{tok}</span>;
-                                }
-                                const wIdx = wSlot++;
-                                return (
-                                  <span
-                                    key={`${primaryLineIndex}_${tIdx}`}
-                                    ref={(el) => {
-                                      activeWordSpansRef.current[wIdx] = el;
-                                    }}
-                                    className="inline-block"
-                                    style={{
-                                      ['--p' as string]: isLineGap ? '0%' : '0%',
-                                      transition: 'filter 240ms ease-out',
-                                      backgroundImage:
-                                        'linear-gradient(90deg, #ffffff calc(var(--p, 0%) * 1.12 - 12%), rgba(255,255,255,0.36) calc(var(--p, 0%) * 1.12))',
-                                      WebkitBackgroundClip: 'text',
-                                      backgroundClip: 'text',
-                                      color: 'transparent',
-                                      WebkitTextFillColor: 'transparent',
-                                    }}
-                                  >
-                                    {tok}
-                                  </span>
-                                );
-                              })}
-                            </span>
-                          );
-                        })()
-                      ) : (
-                        <span className={isLineGap ? 'text-white/55' : 'text-white'}>
-                          {primaryLine.text}
-                        </span>
-                      )}
+                <div
+                  aria-live="polite"
+                  className="rounded-2xl bg-[#121216] border border-white/[0.08] px-3.5 py-2.5 min-h-[60px] flex flex-col justify-center gap-1"
+                >
+                  {currentTrack && isLoading ? (
+                    <div className="flex flex-col justify-center gap-0.5">
+                      <p className="text-xs font-medium text-white/85 leading-snug">
+                        Menyiapkan audio...
+                      </p>
+                      <p className="text-[11px] text-white/45 leading-snug truncate">
+                        {currentTrack.artist}
+                      </p>
                     </div>
+                  ) : currentTrack && (!isPlaying || !hasPlaybackAdvanced) ? (
+                    <div className="flex flex-col justify-center gap-0.5">
+                      <p className="text-xs font-medium text-white/80 leading-snug truncate">
+                        {currentTrack.artist}
+                      </p>
+                      <p className="text-[11px] text-white/40 leading-snug">
+                        Ketuk Putar untuk melanjutkan
+                      </p>
+                    </div>
+                  ) : canDisplayLyrics && currentTrack && primaryLine ? (
+                    <>
+                      <div
+                        className={`text-[13.5px] font-semibold leading-snug transition-[transform,opacity] duration-240 ${
+                          isLineGap ? 'text-white/55 scale-[0.99]' : 'text-white scale-100'
+                        }`}
+                      >
+                        {primaryMeta && primaryMeta.words.length > 0 ? (
+                          (() => {
+                            let wSlot = 0;
+                            return (
+                              <span>
+                                {primaryMeta.tokens.map((tok, tIdx) => {
+                                  if (tok.trim().length === 0) {
+                                    return <span key={tIdx}>{tok}</span>;
+                                  }
+                                  const wIdx = wSlot++;
+                                  return (
+                                    <span
+                                      key={`${primaryLineIndex}_${tIdx}`}
+                                      ref={(el) => {
+                                        activeWordSpansRef.current[wIdx] = el;
+                                      }}
+                                      className="inline-block"
+                                      style={{
+                                        ['--p' as string]: '0%',
+                                        backgroundImage:
+                                          'linear-gradient(90deg, #ffffff calc(var(--p, 0%) * 1.12 - 12%), rgba(255,255,255,0.36) calc(var(--p, 0%) * 1.12))',
+                                        WebkitBackgroundClip: 'text',
+                                        backgroundClip: 'text',
+                                        color: 'transparent',
+                                        WebkitTextFillColor: 'transparent',
+                                      }}
+                                    >
+                                      {tok}
+                                    </span>
+                                  );
+                                })}
+                              </span>
+                            );
+                          })()
+                        ) : (
+                          <span className={isLineGap ? 'text-white/55' : 'text-white'}>
+                            {primaryLine.text}
+                          </span>
+                        )}
+                      </div>
 
-                    {secondaryLine ? (
-                      <p className="text-xs text-white/45 leading-snug truncate">
-                        {secondaryLine.text}
-                      </p>
-                    ) : (
-                      <p className="text-[11px] text-white/35 leading-snug truncate">
-                        {isLineGap ? '♪ Menunggu bait berikutnya...' : '♪ Live Lyrics'}
-                      </p>
-                    )}
-                  </>
-                ) : canDisplayLyrics && currentTrack && cleanFallbackLyric ? (
-                  <>
+                      {secondaryLine ? (
+                        <p className="text-xs text-white/45 leading-snug truncate">
+                          {secondaryLine.text}
+                        </p>
+                      ) : (
+                        <p className="text-[11px] text-white/35 leading-snug truncate">
+                          {isLineGap ? 'Menunggu bait berikutnya...' : 'Live Lyrics'}
+                        </p>
+                      )}
+                    </>
+                  ) : canDisplayLyrics && currentTrack && cleanFallbackLyric ? (
                     <p className="text-[13.5px] font-semibold text-white leading-snug line-clamp-2">
                       {cleanFallbackLyric}
                     </p>
-                  </>
-                ) : (
-                  <div className="flex flex-col justify-center gap-0.5">
-                    <p className="text-xs font-medium text-white/75 leading-snug">
-                      {currentTrack
-                        ? 'Lirik belum tersedia untuk lagu ini'
-                        : 'Ketuk lagu untuk menampilkan lirik live'}
-                    </p>
-                    <p className="text-[11px] text-white/40 leading-snug">
-                      Geser ke atas atau ketuk luar untuk memperkecil
-                    </p>
-                  </div>
-                )}
-              </div>
+                  ) : (
+                    <div className="flex flex-col justify-center gap-0.5">
+                      <p className="text-xs font-medium text-white/75 leading-snug">
+                        {currentTrack
+                          ? 'Lirik belum tersedia untuk lagu ini'
+                          : 'Ketuk lagu untuk menampilkan lirik live'}
+                      </p>
+                      <p className="text-[11px] text-white/40 leading-snug">
+                        Geser ke atas atau ketuk luar untuk memperkecil
+                      </p>
+                    </div>
+                  )}
+                </div>
               </motion.div>
             </AnimatePresence>
           )}
-        </motion.div>
+        </div>
       </div>
     </>
   );

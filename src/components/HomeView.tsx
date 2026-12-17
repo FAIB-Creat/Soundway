@@ -1,5 +1,6 @@
-import { memo, useEffect, useMemo, useState, type CSSProperties } from 'react';
-import { SlidersHorizontal, Play, Pause, Headphones, Loader2, Disc3 } from 'lucide-react';
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type TouchEvent } from 'react';
+import { motion } from 'motion/react';
+import { Disc3, Headphones, Loader2, Pause, Play, RefreshCw, SlidersHorizontal } from 'lucide-react';
 import { MOOD_CATEGORIES, STARTER_TRACKS_BY_MOOD } from '../data/starterTracks';
 import {
   filterDistinctHomeTracks,
@@ -15,7 +16,9 @@ import type {
   SoundEffectMode,
   Track,
 } from '../types/music';
-import { formatDuration, getEffectLabel } from '../utils/musicHelpers';
+import { formatTrackCardDuration, getEffectLabel } from '../utils/musicHelpers';
+
+const UI_EASE = [0.22, 1, 0.36, 1] as const;
 
 function InstantCoverImage({
   src,
@@ -38,10 +41,10 @@ function InstantCoverImage({
   useEffect(() => subscribeCoverBlobReady(() => setBlobTick((n) => n + 1)), []);
 
   const resolvedSrc = resolveCoverDisplayUrl(src);
-  if (failed) {
+  if (!resolvedSrc || failed) {
     return (
       <div
-        className={`flex items-center justify-center bg-gradient-to-br from-[#232329] to-[#121216] text-zinc-400 select-none ${className}`}
+        className={`flex items-center justify-center bg-[#141418] text-[#71717A] select-none ${className}`}
       >
         <Disc3 size={iconSize} />
       </div>
@@ -58,6 +61,25 @@ function InstantCoverImage({
       onError={() => setFailed(true)}
       className={`object-cover bg-[#141418] ${className}`}
     />
+  );
+}
+
+function AccentPlayingBars({ className = 'h-3.5' }: { className?: string }) {
+  return (
+    <span className={`inline-flex items-end gap-[2px] shrink-0 ${className}`} aria-hidden="true">
+      <span
+        className="w-[2.5px] h-full rounded-full eq-bar-1"
+        style={{ backgroundColor: 'var(--accent)' }}
+      />
+      <span
+        className="w-[2.5px] h-full rounded-full eq-bar-2"
+        style={{ backgroundColor: 'var(--accent)' }}
+      />
+      <span
+        className="w-[2.5px] h-full rounded-full eq-bar-3"
+        style={{ backgroundColor: 'var(--accent)' }}
+      />
+    </span>
   );
 }
 
@@ -79,6 +101,8 @@ interface HomeViewProps {
   isPlaying: boolean;
   isLoading: boolean;
   isHomeLoading?: boolean;
+  isRefreshingHome?: boolean;
+  onRefreshHome?: () => void;
   effect: SoundEffectMode;
   deviceStatus: AudioDeviceStatus;
   onPlayTrack: (track: Track, queue: Track[]) => void;
@@ -102,6 +126,8 @@ export const HomeView = memo(function HomeView({
   isPlaying,
   isLoading,
   isHomeLoading = false,
+  isRefreshingHome = false,
+  onRefreshHome,
   effect,
   deviceStatus,
   onPlayTrack,
@@ -117,30 +143,43 @@ export const HomeView = memo(function HomeView({
       : STARTER_TRACKS_BY_MOOD['Viral TikTok'];
 
   const {
+    quickLaunchTracks,
+    featuredTrack,
+    featuredQueue,
     forYouTracks,
-    speedDialTracks,
     visibleYoutubeTrending,
     visibleCrossPlatformHits,
     visibleEraTracks,
   } = useMemo(() => {
     const usedIds = new Set<string>();
     const usedCoreTitles = new Set<string>();
+
+    const quickCandidates = filterDistinctHomeTracks(activeMoodTracks, usedIds, usedCoreTitles, 5);
+    const quickLaunch = quickCandidates.slice(0, 4);
+    const heroCandidate = quickCandidates[4] || null;
+
     const forYou = personalizedShelves?.enabled
       ? filterDistinctHomeTracks(
           personalizedShelves.topShelfTracks || [],
           usedIds,
           usedCoreTitles,
-          6
+          8
         )
       : [];
-    const speedDial = filterDistinctHomeTracks(activeMoodTracks, usedIds, usedCoreTitles, 9);
-    const ytTrending = filterDistinctHomeTracks(youtubeTrendingTracks, usedIds, usedCoreTitles, 12);
+
+    const ytTrending = filterDistinctHomeTracks(youtubeTrendingTracks, usedIds, usedCoreTitles, 10);
     const topHits = filterDistinctHomeTracks(crossPlatformHitTracks, usedIds, usedCoreTitles, 10);
     const era = filterDistinctHomeTracks(eraTracks, usedIds, usedCoreTitles, 8);
+
+    const featured = heroCandidate || ytTrending[0] || quickLaunch[0] || null;
+    const fQueue = featured ? [featured, ...quickLaunch, ...ytTrending] : quickLaunch;
+
     return {
+      quickLaunchTracks: quickLaunch,
+      featuredTrack: featured,
+      featuredQueue: fQueue,
       forYouTracks: forYou,
-      speedDialTracks: speedDial,
-      visibleYoutubeTrending: ytTrending,
+      visibleYoutubeTrending: heroCandidate ? ytTrending : ytTrending.slice(1),
       visibleCrossPlatformHits: topHits,
       visibleEraTracks: era,
     };
@@ -168,258 +207,280 @@ export const HomeView = memo(function HomeView({
     }
   };
 
+  const pullStartYRef = useRef<number | null>(null);
+  const [pullOffsetPx, setPullOffsetPx] = useState(0);
+
+  const handleTouchStart = (e: TouchEvent<HTMLDivElement>) => {
+    if (!onRefreshHome || isRefreshingHome || e.touches.length !== 1) return;
+    const scrollParent = e.currentTarget.closest('main');
+    if (scrollParent && scrollParent.scrollTop > 4) return;
+    pullStartYRef.current = e.touches[0].clientY;
+  };
+
+  const handleTouchMove = (e: TouchEvent<HTMLDivElement>) => {
+    if (pullStartYRef.current === null || !onRefreshHome || isRefreshingHome) return;
+    const delta = e.touches[0].clientY - pullStartYRef.current;
+    if (delta <= 8) {
+      if (pullOffsetPx !== 0) setPullOffsetPx(0);
+      return;
+    }
+    const damped = Math.min(68, Math.round((delta - 8) * 0.45));
+    setPullOffsetPx(damped);
+  };
+
+  const handleTouchEnd = () => {
+    if (pullStartYRef.current === null) return;
+    const shouldTrigger = pullOffsetPx >= 48 && Boolean(onRefreshHome) && !isRefreshingHome;
+    pullStartYRef.current = null;
+    setPullOffsetPx(0);
+    if (shouldTrigger) {
+      onRefreshHome?.();
+    }
+  };
+
+  const showPullIndicator = isRefreshingHome || pullOffsetPx > 14;
+
   return (
-    <div className="space-y-7 pb-36">
-      {/* Clean Top Header: Left standalone "Beranda", Right borderless Equalizer & Profile icons */}
-      <header className="flex items-center justify-between gap-4 pt-2">
-        <h1 className="text-[28px] sm:text-3xl font-bold tracking-tight text-[#F4F4F5] truncate">
+    <div
+      className="space-y-6 pb-36"
+      onTouchStart={handleTouchStart}
+      onTouchMove={handleTouchMove}
+      onTouchEnd={handleTouchEnd}
+      onTouchCancel={handleTouchEnd}
+    >
+      {showPullIndicator && (
+        <div
+          style={{
+            transform: `translate3d(0, ${isRefreshingHome ? 0 : Math.min(10, Math.round(pullOffsetPx * 0.25))}px, 0)`,
+            opacity: isRefreshingHome ? 1 : Math.min(1, pullOffsetPx / 48),
+          }}
+          className="flex items-center justify-center gap-2 pt-1 text-[11px] font-medium text-[#A1A1AA] transition-[transform,opacity] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]"
+          aria-live="polite"
+        >
+          {isRefreshingHome ? (
+            <Loader2 size={14} className="animate-spin text-[#F4F4F5]" />
+          ) : (
+            <RefreshCw
+              size={14}
+              style={{ transform: `rotate(${Math.round(pullOffsetPx * 3)}deg)` }}
+              className="text-[#F4F4F5]"
+            />
+          )}
+          <span>
+            {isRefreshingHome
+              ? 'Memperbarui lagu viral...'
+              : pullOffsetPx >= 48
+              ? 'Lepas untuk perbarui'
+              : 'Tarik untuk perbarui'}
+          </span>
+        </div>
+      )}
+      <header className="flex items-center justify-between gap-4 pt-1">
+        <h1 className="text-[30px] sm:text-[32px] font-bold tracking-[-0.025em] text-[#F4F4F5] leading-tight truncate">
           Beranda
         </h1>
-        <div className="flex items-center gap-0.5 shrink-0">
-          <button
-            type="button"
-            onClick={onOpenEffects}
-            aria-label="Pengaturan Efek Suara"
-            className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-[#D4D4D8] hover:text-white hover:bg-white/[0.06] active:scale-[0.94] active:opacity-75 transition-all duration-150"
-          >
-            <SlidersHorizontal size={20} strokeWidth={1.8} />
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={onOpenEffects}
+          aria-label="Pengaturan Efek Suara"
+          className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-[#A1A1AA] hover:text-[#F4F4F5] hover:bg-[#141418] active:scale-[0.96] transition-[transform,background-color,color] duration-150 shrink-0"
+        >
+          <SlidersHorizontal size={20} strokeWidth={1.8} />
+        </button>
       </header>
 
-      {/* Borderless Horizontal Mood Filter Chips */}
-      <div
-        className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5"
-        role="tablist"
-        aria-label="Filter suasana musik"
-      >
-        {MOOD_CATEGORIES.map((mood) => {
-          const active = selectedMood === mood;
-          return (
-            <button
-              key={mood}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              onClick={() => onSelectMood(mood)}
-              className={`px-3.5 py-2 rounded-full text-xs sm:text-[13px] font-medium whitespace-nowrap shrink-0 min-h-[36px] transition-all duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96] ${
-                active
-                  ? 'bg-[#F4F4F5] text-[#0A0A0C]'
-                  : 'bg-white/[0.08] text-[#A1A1AA] hover:bg-white/[0.14] hover:text-[#F4F4F5]'
-              }`}
-            >
-              {mood}
-            </button>
-          );
-        })}
+      <div className="relative">
+        <div
+          className="flex items-center gap-2 overflow-x-auto no-scrollbar pr-8 pb-0.5"
+          role="tablist"
+          aria-label="Filter suasana musik"
+        >
+          {MOOD_CATEGORIES.map((mood) => {
+            const active = selectedMood === mood;
+            return (
+              <button
+                key={mood}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => onSelectMood(mood)}
+                className={`relative px-4 py-1.5 rounded-full text-[13px] font-semibold whitespace-nowrap shrink-0 min-h-[34px] transition-colors duration-200 active:scale-[0.96] ${
+                  active
+                    ? 'text-[#000000]'
+                    : 'bg-[#141418] text-[#A1A1AA] hover:bg-[#1B1B21] hover:text-[#F4F4F5]'
+                }`}
+              >
+                {active && (
+                  <motion.span
+                    layoutId="home-mood-pill"
+                    transition={{ duration: 0.24, ease: UI_EASE }}
+                    className="absolute inset-0 rounded-full bg-[#FFFFFF] -z-0"
+                  />
+                )}
+                <span className="relative z-10">{mood}</span>
+              </button>
+            );
+          })}
+        </div>
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0 right-0 w-10 bg-gradient-to-l from-[#000000] via-[#000000]/75 to-transparent"
+        />
       </div>
 
-      {/* At most ONE compact personalized shelf (hidden until user has repeat plays or likes) */}
-      {forYouTracks.length > 0 && (
-        <section className="space-y-3" aria-label={personalizedShelves?.topShelfTitle || 'Untuk Kamu'}>
-          <div className="min-w-0">
-            <h2 className="text-base sm:text-lg font-bold text-[#F4F4F5] tracking-tight truncate">
-              {personalizedShelves?.topShelfTitle || 'Untuk Kamu'}
-            </h2>
-            {personalizedShelves?.topShelfSubtitle && (
-              <p className="text-xs text-[#71717A] truncate mt-0.5">
-                {personalizedShelves.topShelfSubtitle}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <div className="lg:col-span-7 space-y-5">
+          {isHomeLoading && quickLaunchTracks.length === 0 ? (
+            <div className="h-[116px] flex flex-col items-center justify-center bg-[#0D0D11] rounded-xl p-4 text-center gap-2">
+              <Loader2 size={22} className="animate-spin text-[#F4F4F5]" />
+              <p className="text-xs font-medium text-[#A1A1AA]">
+                Menyiapkan lagu pilihan Soundway...
               </p>
-            )}
-          </div>
-
-          <div className="flex items-stretch gap-2.5 overflow-x-auto no-scrollbar pb-1 snap-x">
-            {forYouTracks.map((track, idx) => {
-              const isCurrent = currentTrack?.id === track.id;
-              return (
-                <div
-                  key={`top_shelf_${track.id}`}
-                  style={{ '--stagger-delay': `${Math.min(idx, 6) * 30}ms` } as CSSProperties}
-                  className={`snap-start w-[244px] sm:w-[264px] shrink-0 rounded-xl p-2 flex items-center gap-2.5 animate-stagger-in perf-dial-card active:scale-[0.97] transition-all duration-150 ${
-                    isCurrent
-                      ? 'bg-white/[0.10]'
-                      : 'bg-white/[0.04] hover:bg-white/[0.07]'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => handleCardMainTap(track, forYouTracks)}
-                    className="flex items-center gap-2.5 flex-1 min-w-0 text-left min-h-[44px]"
-                    aria-label={
-                      isCurrent
-                        ? `Buka pemutar penuh ${track.title}`
-                        : `Putar ${track.title}`
-                    }
-                  >
-                    <InstantCoverImage
-                      src={track.artworkUrl}
-                      alt={track.title}
-                      className="w-12 h-12 rounded-lg shrink-0"
-                      iconSize={18}
-                    />
-                    <div className="min-w-0 flex-1">
-                      <p className="text-[13px] font-medium text-[#E4E4E7] truncate leading-snug">
-                        {track.title}
-                      </p>
-                      <p className="text-xs text-[#71717A] truncate mt-0.5 tabular-nums">
-                        {track.artist} · {formatDuration(track.duration)}
-                      </p>
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => handleRightPlayButtonTap(track, forYouTracks)}
-                    aria-label={
-                      isCurrent && isPlaying ? `Jeda ${track.title}` : `Putar ${track.title}`
-                    }
-                    className="min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center shrink-0 text-[#E4E4E7] hover:text-white hover:bg-white/[0.08] active:scale-95 transition-all"
-                  >
-                    {isCurrent && isLoading ? (
-                      <span className="flex items-center justify-center gap-0.5" aria-hidden="true">
-                        <span className="w-1 h-1 rounded-full bg-[#F4F4F5] micro-wave-dot" style={{ animationDelay: '0ms' }} />
-                        <span className="w-1 h-1 rounded-full bg-[#F4F4F5] micro-wave-dot" style={{ animationDelay: '150ms' }} />
-                        <span className="w-1 h-1 rounded-full bg-[#F4F4F5] micro-wave-dot" style={{ animationDelay: '300ms' }} />
-                      </span>
-                    ) : isCurrent && isPlaying ? (
-                      <Pause size={15} />
-                    ) : (
-                      <Play size={15} className="ml-0.5" />
-                    )}
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-      )}
-
-      {/* Main Content: Mobile 3x3 Speed Dial Grid, Desktop balanced 2-column layout */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-        <section className="lg:col-span-7 space-y-3" aria-label="Grid Utama 9 Kotak Cepat">
-          <div>
-            <h2 className="text-base sm:text-lg font-bold text-[#F4F4F5] tracking-tight leading-snug">
-              {selectedMood === 'Viral TikTok' ? 'Viral TikTok Hari Ini' : `Pilihan ${selectedMood}`}
-            </h2>
-            <p className="text-xs text-[#71717A] mt-0.5">
-              {selectedMood === 'Viral TikTok'
-                ? 'Pilihan Teratas · Diperbarui Otomatis'
-                : '9 Kotak Cepat'}
-            </p>
-          </div>
-
-          {isHomeLoading && speedDialTracks.length === 0 ? (
-            <div className="aspect-square w-full max-w-sm mx-auto flex flex-col items-center justify-center bg-white/[0.03] rounded-2xl space-y-3 p-6 text-center">
-              <Loader2 size={30} className="animate-spin text-[#F4F4F5]" />
-              <p className="text-sm font-medium text-[#F4F4F5]">Memuat lagu pilihan Soundway...</p>
-              <p className="text-xs text-[#71717A]">Menyiapkan lagu terpopuler yang paling banyak diputar</p>
             </div>
           ) : (
-            <div className="grid grid-cols-3 gap-2.5 sm:gap-3.5" data-testid="speed-dial-grid">
-              {speedDialTracks.map((track, idx) => {
-                const isCurrent = currentTrack?.id === track.id;
-                return (
-                  <div
-                    key={track.id}
-                    style={{ '--stagger-delay': `${idx * 30}ms` } as CSSProperties}
-                    className="group min-w-0 w-full relative animate-stagger-in perf-dial-card"
-                  >
+            <section className="space-y-4" aria-label="Putar Cepat">
+              <div className="grid grid-cols-2 gap-2" data-testid="speed-dial-grid">
+                {quickLaunchTracks.map((track, idx) => {
+                  const isCurrent = currentTrack?.id === track.id;
+                  return (
                     <button
+                      key={`quick_${track.id}`}
                       type="button"
+                      onClick={() => handleCardMainTap(track, quickLaunchTracks)}
                       aria-label={
                         isCurrent
                           ? `Buka pemutar penuh untuk ${track.title}`
                           : `Putar ${track.title} oleh ${track.artist}`
                       }
-                      onClick={() => handleCardMainTap(track, speedDialTracks)}
-                      className="w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 rounded-[10px]"
+                      style={{ '--stagger-delay': `${idx * 25}ms` } as CSSProperties}
+                      className={`h-[56px] w-full rounded-lg p-1 pr-2 flex items-center gap-2 text-left animate-stagger-in transition-[transform,background-color] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96] ${
+                        isCurrent ? 'bg-[#18181F]' : 'bg-[#111115] hover:bg-[#17171D]'
+                      }`}
                     >
-                      <div
-                        className={`relative aspect-square w-full rounded-[10px] overflow-hidden bg-[#141418] transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] group-active:scale-[0.96] ${
-                          isCurrent
-                            ? 'ring-1 ring-white/45 shadow-[0_10px_28px_rgba(0,0,0,0.62)]'
-                            : ''
-                        }`}
-                      >
-                        <InstantCoverImage
-                          src={track.artworkUrl}
-                          alt={track.title}
-                          className="w-full h-full transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:scale-[1.03]"
-                          iconSize={26}
-                        />
-                        {isCurrent && isPlaying && !isLoading && (
-                          <div className="absolute top-1.5 left-1.5 px-1.5 py-1 rounded bg-black/75 flex items-end gap-[2px] h-4">
-                            <span className="w-[2px] h-full bg-[#F4F4F5] rounded-full eq-bar-1" />
-                            <span className="w-[2px] h-full bg-[#F4F4F5] rounded-full eq-bar-2" />
-                            <span className="w-[2px] h-full bg-[#D4D4D8] rounded-full eq-bar-3" />
-                          </div>
-                        )}
-                        <div
-                          className={`pointer-events-none absolute inset-0 transition-opacity duration-200 ${
-                            isCurrent
-                              ? 'bg-gradient-to-t from-black/45 via-transparent to-transparent opacity-100'
-                              : 'bg-gradient-to-t from-black/35 via-transparent to-transparent opacity-0 group-hover:opacity-100'
+                      <InstantCoverImage
+                        src={track.artworkUrl}
+                        alt={track.title}
+                        className="w-12 h-12 rounded-[6px] shrink-0"
+                        iconSize={16}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p
+                          className={`text-[12.5px] font-semibold tracking-[-0.02em] truncate leading-tight ${
+                            isCurrent ? 'text-[#FFFFFF]' : 'text-[#F4F4F5]'
                           }`}
-                        />
-                      </div>
-                      <div className="mt-1.5 space-y-0.5 min-w-0">
-                        <div className="flex items-center gap-1 min-w-0">
-                          <span className="text-[11px] font-mono tabular-nums text-[#71717A] shrink-0">
-                            {idx + 1}.
-                          </span>
-                          <p
-                            className={`text-[13px] font-medium truncate leading-snug ${
-                              isCurrent ? 'text-white' : 'text-[#E4E4E7]'
-                            }`}
-                          >
-                            {track.title}
-                          </p>
-                        </div>
-                        <p className="text-[11px] text-[#71717A] truncate leading-tight pl-4">
+                        >
+                          {track.title}
+                        </p>
+                        <p className="text-[11px] text-[#71717A] truncate leading-tight mt-0.5">
                           {track.artist}
                         </p>
                       </div>
-                    </button>
-
-                    {/* Separate Play/Pause button on bottom-right of cover */}
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleRightPlayButtonTap(track, speedDialTracks);
-                      }}
-                      aria-label={
-                        isCurrent && isPlaying
-                          ? `Jeda ${track.title}`
-                          : `Putar ${track.title}`
-                      }
-                      className={`absolute right-1.5 bottom-[46px] w-7 h-7 rounded-full bg-[#F4F4F5] text-[#0A0A0C] flex items-center justify-center shadow-md transition-all active:scale-90 ${
-                        isCurrent ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
-                      }`}
-                    >
-                      {isCurrent && isLoading ? (
-                        <span className="flex items-center justify-center gap-0.5" aria-hidden="true">
-                          <span className="w-1 h-1 rounded-full bg-[#0A0A0C] micro-wave-dot" style={{ animationDelay: '0ms' }} />
-                          <span className="w-1 h-1 rounded-full bg-[#0A0A0C] micro-wave-dot" style={{ animationDelay: '150ms' }} />
-                          <span className="w-1 h-1 rounded-full bg-[#0A0A0C] micro-wave-dot" style={{ animationDelay: '300ms' }} />
-                        </span>
-                      ) : isCurrent && isPlaying ? (
-                        <Pause size={12} />
-                      ) : (
-                        <Play size={12} className="ml-0.5" />
+                      {isCurrent && (
+                        <div className="shrink-0">
+                          {isLoading ? (
+                            <span className="flex items-center gap-0.5" aria-hidden="true">
+                              <span
+                                className="w-1 h-1 rounded-full micro-wave-dot"
+                                style={{ backgroundColor: 'var(--accent)', animationDelay: '0ms' }}
+                              />
+                              <span
+                                className="w-1 h-1 rounded-full micro-wave-dot"
+                                style={{ backgroundColor: 'var(--accent)', animationDelay: '150ms' }}
+                              />
+                              <span
+                                className="w-1 h-1 rounded-full micro-wave-dot"
+                                style={{ backgroundColor: 'var(--accent)', animationDelay: '300ms' }}
+                              />
+                            </span>
+                          ) : isPlaying ? (
+                            <AccentPlayingBars className="h-3" />
+                          ) : (
+                            <Play size={12} className="text-[#A1A1AA]" />
+                          )}
+                        </div>
                       )}
                     </button>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
+                  );
+                })}
+              </div>
 
-        {/* Desktop companion panel */}
-        <aside className="hidden lg:flex lg:col-span-5 flex-col gap-4 bg-white/[0.03] rounded-2xl p-5">
+              {featuredTrack && (
+                <div
+                  style={{
+                    backgroundColor: '#0B0B0F',
+                    backgroundImage:
+                      'radial-gradient(85% 130% at 0% 0%, var(--accent-soft) 0%, rgba(11,11,15,0.65) 52%, #000000 100%)',
+                  }}
+                  className="rounded-xl p-3 flex items-center gap-3.5 transition-transform duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.985]"
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleCardMainTap(featuredTrack, featuredQueue)}
+                    className="flex items-center gap-3.5 flex-1 min-w-0 text-left"
+                    aria-label={`Putar pilihan utama ${featuredTrack.title}`}
+                  >
+                    <InstantCoverImage
+                      src={featuredTrack.artworkUrl}
+                      alt={featuredTrack.title}
+                      className="w-[72px] h-[72px] rounded-lg shrink-0"
+                      iconSize={24}
+                    />
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <span
+                        className="inline-block text-[11px] font-semibold tracking-wide"
+                        style={{ color: 'var(--accent)' }}
+                      >
+                        {selectedMood === 'Viral TikTok' ? 'Pilihan Utama' : selectedMood}
+                      </span>
+                      <p className="text-[16px] font-bold tracking-[-0.025em] text-[#F4F4F5] truncate leading-snug">
+                        {featuredTrack.title}
+                      </p>
+                      {(() => {
+                        const cardDur = formatTrackCardDuration(featuredTrack.duration);
+                        return (
+                          <div className="flex items-center gap-1.5 min-w-0 text-xs text-[#A1A1AA]">
+                            <span className="truncate">{featuredTrack.artist}</span>
+                            {cardDur && (
+                              <>
+                                <span aria-hidden="true" className="shrink-0">·</span>
+                                <span className="shrink-0 font-mono tabular-nums text-[#D4D4D8]">
+                                  {cardDur}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                        );
+                      })()}
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleRightPlayButtonTap(featuredTrack, featuredQueue)}
+                    aria-label={
+                      currentTrack?.id === featuredTrack.id && isPlaying
+                        ? `Jeda ${featuredTrack.title}`
+                        : `Putar ${featuredTrack.title}`
+                    }
+                    className="w-11 h-11 rounded-full bg-[#FFFFFF] text-[#000000] flex items-center justify-center shrink-0 hover:bg-[#F4F4F5] active:scale-[0.96] transition-transform duration-150"
+                  >
+                    {currentTrack?.id === featuredTrack.id && isLoading ? (
+                      <Loader2 size={16} className="animate-spin" />
+                    ) : currentTrack?.id === featuredTrack.id && isPlaying ? (
+                      <Pause size={17} fill="currentColor" />
+                    ) : (
+                      <Play size={17} fill="currentColor" className="ml-0.5" />
+                    )}
+                  </button>
+                </div>
+              )}
+            </section>
+          )}
+        </div>
+
+        <aside className="hidden lg:flex lg:col-span-5 flex-col gap-4 bg-[#0D0D11] rounded-xl p-5">
           <div className="flex items-center justify-between">
-            <h2 className="text-base font-semibold tracking-tight text-[#F4F4F5]">
+            <h2 className="text-base font-semibold tracking-[-0.025em] text-[#F4F4F5]">
               {currentTrack ? 'Sedang Diputar' : 'Siap Diputar'}
             </h2>
             <span className="text-xs text-[#71717A]">{getEffectLabel(effect)}</span>
@@ -429,35 +490,34 @@ export const HomeView = memo(function HomeView({
             <button
               type="button"
               onClick={onOpenFullPlayer}
-              className="flex items-center gap-3.5 text-left p-2.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.07] active:scale-[0.98] transition-all duration-150"
+              className="flex items-center gap-3.5 text-left p-2.5 rounded-lg bg-[#141418] hover:bg-[#1B1B22] active:scale-[0.97] transition-[transform,background-color] duration-150"
             >
               <InstantCoverImage
                 src={currentTrack.artworkUrl}
                 alt={currentTrack.title}
-                className="w-18 h-18 rounded-lg shrink-0"
-                iconSize={24}
+                className="w-16 h-16 rounded-lg shrink-0"
+                iconSize={22}
               />
               <div className="min-w-0 flex-1">
-                <p className="text-base font-semibold text-[#F4F4F5] truncate">
+                <p className="text-base font-semibold tracking-[-0.02em] text-[#F4F4F5] truncate">
                   {currentTrack.title}
                 </p>
-                <p className="text-sm text-[#A1A1AA] truncate mt-0.5">
-                  {currentTrack.artist}
-                </p>
-                <p className="text-xs text-[#71717A] mt-1.5">
-                  Ketuk untuk buka layar penuh
-                </p>
+                <p className="text-sm text-[#A1A1AA] truncate mt-0.5">{currentTrack.artist}</p>
+                <p className="text-xs text-[#71717A] mt-1">Ketuk untuk buka layar penuh</p>
               </div>
             </button>
           ) : (
-            <div className="p-3.5 rounded-xl bg-white/[0.02] text-sm text-[#A1A1AA]">
-              Pilih salah satu dari 9 lagu pilihan di samping atau jelajahi lagu viral dan rekomendasi personal di bawah.
+            <div className="p-3.5 rounded-lg bg-[#141418] text-sm text-[#A1A1AA]">
+              Pilih lagu cepat di samping atau jelajahi tangga lagu dan rekomendasi di bawah.
             </div>
           )}
 
           <div className="pt-2.5 border-t border-white/[0.06] flex items-center justify-between text-xs text-[#71717A]">
             <span className="flex items-center gap-2 truncate">
-              <Headphones size={14} className={deviceStatus.twsConnected ? 'text-[#E4E4E7] shrink-0' : 'shrink-0'} />
+              <Headphones
+                size={14}
+                className={deviceStatus.twsConnected ? 'text-[#E4E4E7] shrink-0' : 'shrink-0'}
+              />
               <span className="truncate">{deviceStatus.deviceLabel}</span>
             </span>
             <span className="shrink-0">
@@ -471,39 +531,357 @@ export const HomeView = memo(function HomeView({
         </aside>
       </div>
 
-      {/* Section 1: Sedang Viral di TikTok */}
-      {visibleYoutubeTrending.length > 0 && (
-        <section className="space-y-3" aria-label="Sedang Viral di TikTok">
-          <div className="min-w-0">
-            <h2 className="text-base sm:text-lg font-bold text-[#F4F4F5] tracking-tight truncate">
-              Sedang Viral di TikTok
+      {forYouTracks.length > 0 && (
+        <section className="space-y-3" aria-label={personalizedShelves?.topShelfTitle || 'Untuk Kamu'}>
+          <div className="flex items-baseline justify-between gap-2 min-w-0">
+            <h2 className="text-[17px] font-bold text-[#F4F4F5] tracking-[-0.025em] truncate">
+              {personalizedShelves?.topShelfTitle || 'Untuk Kamu'}
             </h2>
-            <p className="text-xs text-[#71717A] truncate mt-0.5">
-              Lagu paling viral di TikTok Indonesia &amp; Global saat ini
-            </p>
+            {personalizedShelves?.topShelfSubtitle && (
+              <span className="text-[11px] text-[#71717A] truncate">
+                {personalizedShelves.topShelfSubtitle}
+              </span>
+            )}
           </div>
 
-          <div className="flex items-stretch gap-2.5 overflow-x-auto no-scrollbar pb-1 snap-x">
-            {visibleYoutubeTrending.map((track, idx) => {
+          <div className="flex items-stretch gap-3 overflow-x-auto no-scrollbar pb-1 snap-x">
+            {forYouTracks.map((track) => {
               const isCurrent = currentTrack?.id === track.id;
               return (
                 <div
+                  key={`top_shelf_${track.id}`}
+                  className="snap-start w-[144px] shrink-0 flex flex-col gap-2 active:scale-[0.96] transition-transform duration-150"
+                >
+                  <div className="relative aspect-square w-full rounded-lg overflow-hidden bg-[#141418]">
+                    <button
+                      type="button"
+                      onClick={() => handleCardMainTap(track, forYouTracks)}
+                      className="w-full h-full block"
+                      aria-label={
+                        isCurrent ? `Buka pemutar penuh ${track.title}` : `Putar ${track.title}`
+                      }
+                    >
+                      <InstantCoverImage
+                        src={track.artworkUrl}
+                        alt={track.title}
+                        className="w-full h-full"
+                        iconSize={24}
+                      />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleRightPlayButtonTap(track, forYouTracks)}
+                      aria-label={
+                        isCurrent && isPlaying ? `Jeda ${track.title}` : `Putar ${track.title}`
+                      }
+                      className="absolute right-2 bottom-2 w-8 h-8 rounded-full bg-[#FFFFFF] text-[#000000] flex items-center justify-center active:scale-95 transition-transform"
+                    >
+                      {isCurrent && isLoading ? (
+                        <Loader2 size={13} className="animate-spin" />
+                      ) : isCurrent && isPlaying ? (
+                        <Pause size={13} fill="currentColor" />
+                      ) : (
+                        <Play size={13} fill="currentColor" className="ml-0.5" />
+                      )}
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleCardMainTap(track, forYouTracks)}
+                    className="min-w-0 text-left px-0.5"
+                  >
+                    <p
+                      className={`text-[13px] font-semibold tracking-[-0.02em] truncate leading-snug ${
+                        isCurrent ? 'text-[#FFFFFF]' : 'text-[#F4F4F5]'
+                      }`}
+                    >
+                      {track.title}
+                    </p>
+                    <p className="text-[11px] text-[#71717A] truncate mt-0.5">{track.artist}</p>
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {visibleYoutubeTrending.length > 0 && (
+        <section className="space-y-2" aria-label="Sedang Viral di TikTok">
+          <div className="flex items-baseline justify-between gap-2 min-w-0">
+            <h2 className="text-[17px] font-bold text-[#F4F4F5] tracking-[-0.025em] truncate">
+              Sedang Viral di TikTok
+            </h2>
+            <span className="text-[11px] text-[#71717A] shrink-0">Indonesia &amp; Global</span>
+          </div>
+
+          <div className="divide-y divide-white/[0.06]">
+            {visibleYoutubeTrending.slice(0, 6).map((track, idx) => {
+              const isCurrent = currentTrack?.id === track.id;
+              const rankStr = String(idx + 1).padStart(2, '0');
+              const isTopThree = idx < 3;
+              return (
+                <div
                   key={`yt_trending_${track.id}`}
-                  style={{ '--stagger-delay': `${Math.min(idx, 10) * 30}ms` } as CSSProperties}
-                  className={`snap-start w-[244px] sm:w-[264px] shrink-0 rounded-xl p-2 flex items-center gap-2.5 animate-stagger-in perf-dial-card active:scale-[0.97] transition-all duration-150 ${
-                    isCurrent
-                      ? 'bg-white/[0.10]'
-                      : 'bg-white/[0.04] hover:bg-white/[0.07]'
-                  }`}
+                  style={
+                    idx < 6
+                      ? ({ '--stagger-delay': `${idx * 25}ms` } as CSSProperties)
+                      : undefined
+                  }
+                  className={`flex items-center gap-2.5 py-2.5 perf-track-card transition-colors duration-150 ${
+                    idx < 6 ? 'animate-stagger-in' : ''
+                  } ${isCurrent ? 'bg-[#0D0D11] -mx-2 px-2 rounded-lg' : ''}`}
                 >
                   <button
                     type="button"
                     onClick={() => handleCardMainTap(track, visibleYoutubeTrending)}
-                    className="flex items-center gap-2.5 flex-1 min-w-0 text-left min-h-[44px]"
+                    className="flex items-center gap-3 flex-1 min-w-0 text-left min-h-[48px] active:scale-[0.98] transition-transform duration-150"
                     aria-label={
-                      isCurrent
-                        ? `Buka pemutar penuh ${track.title}`
-                        : `Putar ${track.title}`
+                      isCurrent ? `Buka pemutar penuh ${track.title}` : `Putar ${track.title}`
+                    }
+                  >
+                    <span
+                      className="w-6 text-xs font-mono font-semibold tabular-nums text-center shrink-0"
+                      style={{
+                        color: isCurrent
+                          ? 'var(--accent)'
+                          : isTopThree
+                          ? 'var(--accent)'
+                          : '#71717A',
+                        opacity: isCurrent || isTopThree ? 1 : 0.8,
+                      }}
+                    >
+                      {rankStr}
+                    </span>
+                    <InstantCoverImage
+                      src={track.artworkUrl}
+                      alt={track.title}
+                      className="w-12 h-12 rounded-lg shrink-0"
+                      iconSize={18}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        {isCurrent && isPlaying && !isLoading && (
+                          <AccentPlayingBars className="h-3" />
+                        )}
+                        <p
+                          className={`text-[14px] font-semibold tracking-[-0.02em] truncate ${
+                            isCurrent ? 'text-[#FFFFFF]' : 'text-[#F4F4F5]'
+                          }`}
+                        >
+                          {track.title}
+                        </p>
+                      </div>
+                      <p className="text-xs text-[#71717A] truncate mt-0.5">{track.artist}</p>
+                    </div>
+                  </button>
+
+                  {(() => {
+                    const cardDur = formatTrackCardDuration(track.duration);
+                    return cardDur ? (
+                      <span className="text-xs font-mono tabular-nums text-[#71717A] shrink-0">
+                        {cardDur}
+                      </span>
+                    ) : null;
+                  })()}
+
+                  <button
+                    type="button"
+                    onClick={() => handleRightPlayButtonTap(track, visibleYoutubeTrending)}
+                    aria-label={
+                      isCurrent && isPlaying ? `Jeda ${track.title}` : `Putar ${track.title}`
+                    }
+                    className="min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center shrink-0 text-[#D4D4D8] hover:text-white hover:bg-[#141418] active:scale-[0.94] transition-[transform,background-color] duration-150"
+                  >
+                    {isCurrent && isLoading ? (
+                      <Loader2 size={15} className="animate-spin" />
+                    ) : isCurrent && isPlaying ? (
+                      <Pause size={15} />
+                    ) : (
+                      <Play size={15} className="ml-0.5" />
+                    )}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {visibleCrossPlatformHits.length > 0 && (
+        <section className="space-y-2" aria-label="Soundway Top Hits">
+          <div className="flex items-baseline justify-between gap-2 min-w-0">
+            <h2 className="text-[17px] font-bold text-[#F4F4F5] tracking-[-0.025em] truncate">
+              Soundway Top Hits
+            </h2>
+            <span className="text-[11px] font-mono tabular-nums text-[#71717A] shrink-0">
+              01–{String(Math.min(10, visibleCrossPlatformHits.length)).padStart(2, '0')}
+            </span>
+          </div>
+
+          <div className="divide-y divide-white/[0.06]">
+            {visibleCrossPlatformHits.slice(0, 10).map((track, idx) => {
+              const isCurrent = currentTrack?.id === track.id;
+              const rankStr = String(idx + 1).padStart(2, '0');
+              const isTopThree = idx < 3;
+              return (
+                <div
+                  key={`cross_hit_${track.id}`}
+                  style={
+                    idx < 6
+                      ? ({ '--stagger-delay': `${idx * 25}ms` } as CSSProperties)
+                      : undefined
+                  }
+                  className={`flex items-center gap-2.5 py-2.5 perf-track-card transition-colors duration-150 ${
+                    idx < 6 ? 'animate-stagger-in' : ''
+                  } ${isCurrent ? 'bg-[#0D0D11] -mx-2 px-2 rounded-lg' : ''}`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleCardMainTap(track, visibleCrossPlatformHits)}
+                    className="flex items-center gap-3 flex-1 min-w-0 text-left min-h-[48px] active:scale-[0.98] transition-transform duration-150"
+                    aria-label={
+                      isCurrent ? `Buka pemutar penuh ${track.title}` : `Putar ${track.title}`
+                    }
+                  >
+                    <span
+                      className="w-6 text-xs font-mono font-semibold tabular-nums text-center shrink-0"
+                      style={{
+                        color: isCurrent
+                          ? 'var(--accent)'
+                          : isTopThree
+                          ? 'var(--accent)'
+                          : '#71717A',
+                        opacity: isCurrent || isTopThree ? 1 : 0.8,
+                      }}
+                    >
+                      {rankStr}
+                    </span>
+                    <InstantCoverImage
+                      src={track.artworkUrl}
+                      alt={track.title}
+                      className="w-12 h-12 rounded-lg shrink-0"
+                      iconSize={18}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        {isCurrent && isPlaying && !isLoading && (
+                          <AccentPlayingBars className="h-3" />
+                        )}
+                        <p
+                          className={`text-[14px] font-semibold tracking-[-0.02em] truncate ${
+                            isCurrent ? 'text-[#FFFFFF]' : 'text-[#F4F4F5]'
+                          }`}
+                        >
+                          {track.title}
+                        </p>
+                      </div>
+                      <p className="text-xs text-[#71717A] truncate mt-0.5">{track.artist}</p>
+                    </div>
+                  </button>
+
+                  {(() => {
+                    const cardDur = formatTrackCardDuration(track.duration);
+                    return cardDur ? (
+                      <span className="text-xs font-mono tabular-nums text-[#71717A] shrink-0">
+                        {cardDur}
+                      </span>
+                    ) : null;
+                  })()}
+
+                  <button
+                    type="button"
+                    onClick={() => handleRightPlayButtonTap(track, visibleCrossPlatformHits)}
+                    aria-label={
+                      isCurrent && isPlaying ? `Jeda ${track.title}` : `Putar ${track.title}`
+                    }
+                    className="min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center shrink-0 text-[#D4D4D8] hover:text-white hover:bg-[#141418] active:scale-[0.94] transition-[transform,background-color] duration-150"
+                  >
+                    {isCurrent && isLoading ? (
+                      <Loader2 size={15} className="animate-spin" />
+                    ) : isCurrent && isPlaying ? (
+                      <Pause size={15} />
+                    ) : (
+                      <Play size={15} className="ml-0.5" />
+                    )}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      <section className="space-y-3" aria-label="Jelajahi Era dan Genre">
+        <div className="min-w-0">
+          <h2 className="text-[17px] font-bold text-[#F4F4F5] tracking-[-0.025em] truncate">
+            Jelajahi Era &amp; Genre
+          </h2>
+          <p className="text-xs text-[#71717A] truncate mt-0.5">
+            {HOME_ERA_OPTIONS.find((e) => e.id === selectedEra)?.subtitle}
+          </p>
+        </div>
+
+        <div className="relative">
+          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pr-8 pb-0.5">
+            {HOME_ERA_OPTIONS.map((era) => {
+              const active = selectedEra === era.id;
+              return (
+                <button
+                  key={era.id}
+                  type="button"
+                  onClick={() => onSelectEra(era.id)}
+                  className={`relative px-4 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 min-h-[34px] transition-colors duration-200 active:scale-[0.96] ${
+                    active
+                      ? 'text-[#000000]'
+                      : 'bg-[#141418] text-[#A1A1AA] hover:bg-[#1B1B21] hover:text-[#F4F4F5]'
+                  }`}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="home-era-pill"
+                      transition={{ duration: 0.24, ease: UI_EASE }}
+                      className="absolute inset-0 rounded-full bg-[#FFFFFF] -z-0"
+                    />
+                  )}
+                  <span className="relative z-10">{era.label}</span>
+                </button>
+              );
+            })}
+          </div>
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-y-0 right-0 w-10 bg-gradient-to-l from-[#000000] via-[#000000]/75 to-transparent"
+          />
+        </div>
+
+        {isEraLoading && visibleEraTracks.length === 0 ? (
+          <div className="py-8 flex items-center justify-center gap-2.5 text-xs text-[#A1A1AA]">
+            <Loader2 size={16} className="animate-spin text-[#F4F4F5]" />
+            <span>Memuat koleksi lagu pilihan...</span>
+          </div>
+        ) : (
+          <div className="divide-y divide-white/[0.06]">
+            {visibleEraTracks.map((track, idx) => {
+              const isCurrent = currentTrack?.id === track.id;
+              return (
+                <div
+                  key={`era_${selectedEra}_${track.id}`}
+                  style={
+                    idx < 6
+                      ? ({ '--stagger-delay': `${idx * 25}ms` } as CSSProperties)
+                      : undefined
+                  }
+                  className={`flex items-center gap-2.5 py-2.5 perf-track-card transition-colors duration-150 ${
+                    idx < 6 ? 'animate-stagger-in' : ''
+                  } ${isCurrent ? 'bg-[#0D0D11] -mx-2 px-2 rounded-lg' : ''}`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleCardMainTap(track, visibleEraTracks)}
+                    className="flex items-center gap-3 flex-1 min-w-0 text-left min-h-[48px] active:scale-[0.98] transition-transform duration-150"
+                    aria-label={
+                      isCurrent ? `Buka pemutar penuh ${track.title}` : `Putar ${track.title}`
                     }
                   >
                     <InstantCoverImage
@@ -513,205 +891,30 @@ export const HomeView = memo(function HomeView({
                       iconSize={18}
                     />
                     <div className="min-w-0 flex-1">
-                      <p className="text-[13px] font-medium text-[#E4E4E7] truncate leading-snug">
-                        {track.title}
-                      </p>
-                      <p className="text-xs text-[#71717A] truncate mt-0.5 tabular-nums">
-                        #{idx + 1} · {track.artist} · {formatDuration(track.duration)}
-                      </p>
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => handleRightPlayButtonTap(track, visibleYoutubeTrending)}
-                    aria-label={
-                      isCurrent && isPlaying ? `Jeda ${track.title}` : `Putar ${track.title}`
-                    }
-                    className="min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center shrink-0 text-[#E4E4E7] hover:text-white hover:bg-white/[0.08] active:scale-95 transition-all"
-                  >
-                    {isCurrent && isLoading ? (
-                      <span className="flex items-center justify-center gap-0.5" aria-hidden="true">
-                        <span className="w-1 h-1 rounded-full bg-[#F4F4F5] micro-wave-dot" style={{ animationDelay: '0ms' }} />
-                        <span className="w-1 h-1 rounded-full bg-[#F4F4F5] micro-wave-dot" style={{ animationDelay: '150ms' }} />
-                        <span className="w-1 h-1 rounded-full bg-[#F4F4F5] micro-wave-dot" style={{ animationDelay: '300ms' }} />
-                      </span>
-                    ) : isCurrent && isPlaying ? (
-                      <Pause size={15} />
-                    ) : (
-                      <Play size={15} className="ml-0.5" />
-                    )}
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-      )}
-
-      {/* Section 2: Soundway Top Hits */}
-      {visibleCrossPlatformHits.length > 0 && (
-        <section className="space-y-3" aria-label="Soundway Top Hits">
-          <div className="min-w-0">
-            <h2 className="text-base sm:text-lg font-bold text-[#F4F4F5] tracking-tight truncate">
-              Soundway Top Hits
-            </h2>
-            <p className="text-xs text-[#71717A] truncate mt-0.5">
-              Lagu terpopuler yang paling banyak diputar saat ini
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-            {visibleCrossPlatformHits.map((track, idx) => {
-              const isCurrent = currentTrack?.id === track.id;
-              return (
-                <div
-                  key={`cross_hit_${track.id}`}
-                  style={{ '--stagger-delay': `${Math.min(idx, 10) * 30}ms` } as CSSProperties}
-                  className={`flex items-center gap-2.5 px-2.5 py-2 rounded-xl animate-stagger-in perf-track-card active:scale-[0.98] transition-all duration-150 ${
-                    isCurrent
-                      ? 'bg-white/[0.09]'
-                      : 'hover:bg-white/[0.05]'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => handleCardMainTap(track, visibleCrossPlatformHits)}
-                    className="flex items-center gap-3 flex-1 min-w-0 text-left min-h-[44px]"
-                    aria-label={
-                      isCurrent
-                        ? `Buka pemutar penuh ${track.title}`
-                        : `Putar ${track.title}`
-                    }
-                  >
-                    <span className="w-5 text-xs font-mono tabular-nums text-[#71717A] text-center shrink-0">
-                      {idx + 1}
-                    </span>
-                    <InstantCoverImage
-                      src={track.artworkUrl}
-                      alt={track.title}
-                      className="w-11 h-11 rounded-lg shrink-0"
-                      iconSize={18}
-                    />
-                    <div className="min-w-0 flex-1">
-                      <p className={`text-sm font-medium truncate ${isCurrent ? 'text-white' : 'text-[#E4E4E7]'}`}>
-                        {track.title}
-                      </p>
-                      <p className="text-xs text-[#71717A] truncate mt-0.5 tabular-nums">
-                        {track.artist} · {formatDuration(track.duration)}
-                      </p>
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => handleRightPlayButtonTap(track, visibleCrossPlatformHits)}
-                    aria-label={
-                      isCurrent && isPlaying ? `Jeda ${track.title}` : `Putar ${track.title}`
-                    }
-                    className="min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center shrink-0 text-[#D4D4D8] hover:text-white hover:bg-white/[0.08] active:scale-95 transition-all"
-                  >
-                    {isCurrent && isLoading ? (
-                      <span className="flex items-center justify-center gap-0.5" aria-hidden="true">
-                        <span className="w-1 h-1 rounded-full bg-[#F4F4F5] micro-wave-dot" style={{ animationDelay: '0ms' }} />
-                        <span className="w-1 h-1 rounded-full bg-[#F4F4F5] micro-wave-dot" style={{ animationDelay: '150ms' }} />
-                        <span className="w-1 h-1 rounded-full bg-[#F4F4F5] micro-wave-dot" style={{ animationDelay: '300ms' }} />
-                      </span>
-                    ) : isCurrent && isPlaying ? (
-                      <Pause size={15} />
-                    ) : (
-                      <Play size={15} className="ml-0.5" />
-                    )}
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-      )}
-
-      {/* Section 3: Jelajahi Era & Genre */}
-      <section className="space-y-3" aria-label="Jelajahi Era dan Genre">
-        <div className="min-w-0">
-          <h2 className="text-base sm:text-lg font-bold text-[#F4F4F5] tracking-tight truncate">
-            Jelajahi Era &amp; Genre
-          </h2>
-          <p className="text-xs text-[#71717A] truncate mt-0.5">
-            {HOME_ERA_OPTIONS.find((e) => e.id === selectedEra)?.subtitle}
-          </p>
-        </div>
-
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-          {HOME_ERA_OPTIONS.map((era) => {
-            const active = selectedEra === era.id;
-            return (
-              <button
-                key={era.id}
-                type="button"
-                onClick={() => onSelectEra(era.id)}
-                className={`px-3.5 py-2 rounded-full text-xs font-medium whitespace-nowrap shrink-0 min-h-[36px] transition-all duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96] ${
-                  active
-                    ? 'bg-[#F4F4F5] text-[#0A0A0C]'
-                    : 'bg-white/[0.08] text-[#A1A1AA] hover:bg-white/[0.14] hover:text-[#F4F4F5]'
-                }`}
-              >
-                {era.label}
-              </button>
-            );
-          })}
-        </div>
-
-        {isEraLoading && visibleEraTracks.length === 0 ? (
-          <div className="bg-white/[0.03] rounded-2xl p-6 flex items-center justify-center gap-2.5 text-xs text-[#A1A1AA]">
-            <Loader2 size={16} className="animate-spin text-[#F4F4F5]" />
-            <span>Memuat koleksi lagu pilihan...</span>
-          </div>
-        ) : (
-          <div className="divide-y divide-white/[0.05]">
-            {visibleEraTracks.map((track, idx) => {
-              const isCurrent = currentTrack?.id === track.id;
-              return (
-                <div
-                  key={`era_${selectedEra}_${track.id}`}
-                  style={{ '--stagger-delay': `${Math.min(idx, 8) * 30}ms` } as CSSProperties}
-                  className={`flex items-center gap-3 px-2 py-2.5 rounded-xl animate-stagger-in perf-track-card active:scale-[0.98] transition-all duration-150 ${
-                    isCurrent ? 'bg-white/[0.08]' : 'hover:bg-white/[0.04]'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => handleCardMainTap(track, visibleEraTracks)}
-                    className="flex items-center gap-3 flex-1 min-w-0 text-left min-h-[44px]"
-                    aria-label={
-                      isCurrent
-                        ? `Buka pemutar penuh ${track.title}`
-                        : `Putar ${track.title}`
-                    }
-                  >
-                    <InstantCoverImage
-                      src={track.artworkUrl}
-                      alt={track.title}
-                      className="w-11 h-11 rounded-lg shrink-0"
-                      iconSize={17}
-                    />
-                    <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5 min-w-0">
                         {isCurrent && isPlaying && !isLoading && (
-                          <span className="flex items-end gap-[2px] h-3 shrink-0" aria-hidden="true">
-                            <span className="w-[2px] h-full bg-[#F4F4F5] rounded-full eq-bar-1" />
-                            <span className="w-[2px] h-full bg-[#F4F4F5] rounded-full eq-bar-2" />
-                            <span className="w-[2px] h-full bg-[#D4D4D8] rounded-full eq-bar-3" />
-                          </span>
+                          <AccentPlayingBars className="h-3" />
                         )}
-                        <p className={`text-sm font-medium truncate ${isCurrent ? 'text-white' : 'text-[#E4E4E7]'}`}>
+                        <p
+                          className={`text-[14px] font-semibold tracking-[-0.02em] truncate ${
+                            isCurrent ? 'text-[#FFFFFF]' : 'text-[#F4F4F5]'
+                          }`}
+                        >
                           {track.title}
                         </p>
                       </div>
-                      <p className="text-xs text-[#71717A] truncate mt-0.5 tabular-nums">
-                        {track.artist} · {formatDuration(track.duration)}
-                      </p>
+                      <p className="text-xs text-[#71717A] truncate mt-0.5">{track.artist}</p>
                     </div>
                   </button>
+
+                  {(() => {
+                    const cardDur = formatTrackCardDuration(track.duration);
+                    return cardDur ? (
+                      <span className="text-xs font-mono tabular-nums text-[#71717A] shrink-0">
+                        {cardDur}
+                      </span>
+                    ) : null;
+                  })()}
 
                   <button
                     type="button"
@@ -719,18 +922,14 @@ export const HomeView = memo(function HomeView({
                     aria-label={
                       isCurrent && isPlaying ? `Jeda ${track.title}` : `Putar ${track.title}`
                     }
-                    className="min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center text-[#D4D4D8] hover:text-white hover:bg-white/[0.08] active:scale-95 transition-all shrink-0"
+                    className="min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center text-[#D4D4D8] hover:text-white hover:bg-[#141418] active:scale-[0.94] transition-[transform,background-color] duration-150 shrink-0"
                   >
                     {isCurrent && isLoading ? (
-                      <span className="flex items-center justify-center gap-0.5" aria-hidden="true">
-                        <span className="w-1 h-1 rounded-full bg-[#F4F4F5] micro-wave-dot" style={{ animationDelay: '0ms' }} />
-                        <span className="w-1 h-1 rounded-full bg-[#F4F4F5] micro-wave-dot" style={{ animationDelay: '150ms' }} />
-                        <span className="w-1 h-1 rounded-full bg-[#F4F4F5] micro-wave-dot" style={{ animationDelay: '300ms' }} />
-                      </span>
+                      <Loader2 size={15} className="animate-spin" />
                     ) : isCurrent && isPlaying ? (
-                      <Pause size={16} />
+                      <Pause size={15} />
                     ) : (
-                      <Play size={16} className="ml-0.5" />
+                      <Play size={15} className="ml-0.5" />
                     )}
                   </button>
                 </div>

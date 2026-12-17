@@ -41,10 +41,16 @@ export function AddToPlaylistModal({
       role="dialog"
       aria-label="Simpan ke Playlist"
     >
-      <div className="w-full max-w-md bg-[#121216] border-t sm:border border-white/10 rounded-t-3xl sm:rounded-3xl p-6 space-y-4">
+      <div className="w-full max-w-md bg-[#0D0D12] border-t sm:border border-white/[0.08] rounded-t-[28px] sm:rounded-[28px] p-5 pt-3 space-y-4">
+        <div className="flex justify-center pb-1">
+          <span className="w-10 h-1 rounded-full bg-white/25" aria-hidden="true" />
+        </div>
+
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
-            <h2 className="text-lg font-bold text-[#F4F4F5]">Simpan ke Playlist</h2>
+            <h2 className="text-lg font-bold tracking-[-0.025em] text-[#F4F4F5]">
+              Simpan ke Playlist
+            </h2>
             <p className="text-xs text-[#A1A1AA] truncate">
               {track.title} · Efek: {getEffectLabel(activeEffect)}
             </p>
@@ -53,7 +59,7 @@ export function AddToPlaylistModal({
             type="button"
             onClick={onClose}
             aria-label="Tutup dialog simpan playlist"
-            className="min-w-[40px] min-h-[40px] rounded-full bg-white/8 flex items-center justify-center text-[#F4F4F5] shrink-0"
+            className="min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center text-[#A1A1AA] hover:text-[#F4F4F5] hover:bg-[#15151B] shrink-0 active:scale-[0.96] transition-colors"
           >
             <X size={18} />
           </button>
@@ -67,19 +73,19 @@ export function AddToPlaylistModal({
             onChange={(e) => setNewName(e.target.value)}
             placeholder="Buat playlist baru..."
             aria-label="Nama playlist baru"
-            className="flex-1 h-11 px-3.5 rounded-xl bg-[#0A0A0C] border border-white/12 text-sm text-[#F4F4F5] placeholder:text-[#71717A] focus:outline-none focus:border-white/30"
+            className="flex-1 h-11 px-3.5 rounded-xl bg-[#15151B] border border-transparent focus:border-[var(--accent-border)] text-sm text-[#F4F4F5] placeholder:text-[#71717A] focus:outline-none transition-colors"
           />
           <button
             type="submit"
             disabled={!newName.trim()}
-            className="px-4 h-11 rounded-xl bg-[#F4F4F5] text-[#0A0A0C] text-xs font-semibold flex items-center gap-1 disabled:opacity-40"
+            className="px-4 h-11 rounded-xl bg-[#FFFFFF] text-[#000000] text-xs font-semibold flex items-center gap-1 disabled:opacity-40 active:scale-[0.96] transition-transform"
           >
             <Plus size={15} />
             <span>Buat</span>
           </button>
         </form>
 
-        <div className="space-y-1.5 max-h-60 overflow-y-auto">
+        <div className="divide-y divide-white/[0.06] max-h-60 overflow-y-auto no-scrollbar">
           {playlists.length === 0 ? (
             <p className="text-xs text-[#71717A] py-4 text-center">
               Belum ada playlist. Ketik nama di atas untuk membuat dan langsung menyimpan lagu ini.
@@ -95,13 +101,11 @@ export function AddToPlaylistModal({
                     onAddTrack(pl.id, track, activeEffect);
                     onClose();
                   }}
-                  className="w-full flex items-center justify-between px-4 py-3 rounded-xl bg-[#18181D] hover:bg-[#1F1F26] text-left transition-colors min-h-[48px]"
+                  className="w-full flex items-center justify-between px-1 py-3 hover:bg-[#15151B] text-left transition-colors min-h-[48px] active:scale-[0.98]"
                 >
                   <div className="min-w-0">
                     <p className="text-sm font-medium text-[#F4F4F5] truncate">{pl.name}</p>
-                    <p className="text-xs text-[#A1A1AA] tabular-nums">
-                      {pl.tracks.length} lagu
-                    </p>
+                    <p className="text-xs text-[#71717A] tabular-nums">{pl.tracks.length} lagu</p>
                   </div>
                   {alreadySaved ? (
                     <Check size={16} className="text-[#F4F4F5] shrink-0" />

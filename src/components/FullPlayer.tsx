@@ -51,8 +51,6 @@ import type {
   Track,
 } from '../types/music';
 import { formatDuration } from '../utils/musicHelpers';
-import { AmbientMeshGlow } from './AmbientMeshGlow';
-import { useAdaptiveGlowColor } from './TrackArtwork';
 
 function InstantCoverImage({
   src,
@@ -74,11 +72,14 @@ function InstantCoverImage({
 
   useEffect(() => subscribeCoverBlobReady(() => setBlobTick((n) => n + 1)), []);
 
-  const resolvedSrc = optimizeArtworkUrl(resolveCoverDisplayUrl(src), 500);
-  if (failed) {
+  const cachedOrRaw = resolveCoverDisplayUrl(src);
+  const resolvedSrc = cachedOrRaw.startsWith('blob:')
+    ? cachedOrRaw
+    : optimizeArtworkUrl(cachedOrRaw, 500) || cachedOrRaw;
+  if (!resolvedSrc || failed) {
     return (
       <div
-        className={`flex items-center justify-center bg-gradient-to-br from-[#232329] to-[#121216] text-zinc-400 select-none ${className}`}
+        className={`flex items-center justify-center bg-[#121216] text-[#71717A] select-none ${className}`}
       >
         <Disc3 size={iconSize} />
       </div>
@@ -93,7 +94,7 @@ function InstantCoverImage({
       decoding="async"
       fetchPriority="high"
       onError={() => setFailed(true)}
-      className={`object-cover bg-[#141418] ${className}`}
+      className={`object-cover bg-[#121216] ${className}`}
     />
   );
 }
@@ -109,6 +110,7 @@ interface FullPlayerProps {
   duration: number;
   effect: SoundEffectMode;
   deviceStatus: AudioDeviceStatus;
+  glowColor?: string;
   isLiked: boolean;
   repeatMode: RepeatMode;
   lyricsTextSize: LyricsTextSize;
@@ -133,7 +135,7 @@ interface FullPlayerProps {
 
 const COVER_TRANSITION_VARIANTS = {
   enter: {
-    opacity: 1,
+    opacity: 0.7,
     scale: 0.96,
   },
   center: {
@@ -149,7 +151,7 @@ const COVER_TRANSITION_VARIANTS = {
 const METADATA_TRANSITION_VARIANTS = {
   enter: {
     opacity: 0.6,
-    scale: 0.96,
+    scale: 0.98,
   },
   center: {
     opacity: 1,
@@ -157,7 +159,7 @@ const METADATA_TRANSITION_VARIANTS = {
   },
   exit: {
     opacity: 0,
-    scale: 0.96,
+    scale: 0.98,
   },
 };
 
@@ -166,26 +168,26 @@ const EFFECT_CARDS: Array<{
   label: string;
   caption: string;
 }> = [
-  { id: 'original', label: 'Original', caption: 'Studio Master • Multi-band Clarity EQ & Limiter' },
-  { id: 'sped_up', label: 'Sped Up', caption: '1.22x Viral Pitch • Punchy Drum Boost' },
-  { id: 'slowed_reverb', label: 'Slowed + Reverb', caption: '0.85x Slowed • Cathedral Reverb 2.2s' },
-  { id: 'bass_boost', label: 'Bass Boost', caption: 'Sub-Bass 65Hz +7dB • Mode Jedag-Jedug' },
+  { id: 'original', label: 'Original', caption: 'Studio Master · Multi-band Clarity EQ & Limiter' },
+  { id: 'sped_up', label: 'Sped Up', caption: '1.22x Viral Pitch · Punchy Drum Boost' },
+  { id: 'slowed_reverb', label: 'Slowed + Reverb', caption: '0.85x Slowed · Cathedral Reverb 2.2s' },
+  { id: 'bass_boost', label: 'Bass Boost', caption: 'Sub-Bass 65Hz +7dB · Mode Jedag-Jedug' },
 ];
 
-function SmoothLiquidAuroraWave({
-  trackId,
+const EQ_BAR_COUNT = 13;
+const EQ_ANIMS = ['eq-bar-1', 'eq-bar-2', 'eq-bar-3', 'eq-bar-4', 'eq-bar-5'];
+const EQ_WEIGHTS = [0.42, 0.64, 0.82, 0.95, 0.72, 1.0, 0.88, 1.0, 0.74, 0.92, 0.78, 0.62, 0.44];
+
+function OledEqualizerBars({
   isPlaying,
   isLoading,
   paused = false,
   effect,
-  glowColor,
 }: {
-  trackId: string;
   isPlaying: boolean;
   isLoading: boolean;
   paused?: boolean;
   effect: SoundEffectMode;
-  glowColor: string;
 }) {
   const [isDocHidden, setIsDocHidden] = useState(
     () => typeof document !== 'undefined' && document.hidden
@@ -206,133 +208,41 @@ function SmoothLiquidAuroraWave({
       : effect === 'bass_boost'
       ? 0.82
       : 1;
-  const playState = activeAnimating ? 'running' : 'paused';
-
-  const triggerHapticTap = () => {
-    if (typeof window !== 'undefined' && navigator.vibrate) {
-      try {
-        navigator.vibrate(12);
-      } catch {
-        // ignore unsupported vibrate environments
-      }
-    }
-  };
 
   return (
-    <div className="w-full flex flex-col items-center justify-center py-0.5 select-none">
+    <div className="w-full flex flex-col items-center justify-center gap-1 select-none shrink-0">
       <div
-        key={trackId}
-        role="button"
-        tabIndex={0}
-        aria-label="Smooth Liquid Aurora Character"
-        onClick={triggerHapticTap}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            triggerHapticTap();
-          }
-        }}
-        className="relative w-full max-w-[340px] h-[74px] mx-auto px-4 flex items-center justify-center overflow-hidden cursor-pointer active:scale-[0.98] transition-transform duration-150"
+        className="flex items-end justify-center gap-[5px] h-[22px]"
+        aria-hidden="true"
       >
-        {/* 3 Layered Translucent Aurora Wave Ribbons (pure GPU transform animations) */}
-        <svg
-          aria-hidden="true"
-          viewBox="0 0 360 72"
-          preserveAspectRatio="none"
-          className="pointer-events-none absolute inset-0 w-full h-full overflow-visible"
-        >
-          <path
-            d="M-24 44 C 46 20, 124 62, 180 38 C 238 14, 314 58, 384 36 L 384 74 L -24 74 Z"
-            fill={glowColor}
-            fillOpacity={activeAnimating ? 0.18 : 0.08}
-            className="aurora-wave-1"
-            style={{
-              animationDuration: `${(3.4 * speedMultiplier).toFixed(2)}s`,
-              animationPlayState: playState,
-            }}
-          />
-          <path
-            d="M-24 48 C 58 64, 118 22, 182 42 C 250 62, 310 24, 384 44 L 384 74 L -24 74 Z"
-            fill="#FFFFFF"
-            fillOpacity={activeAnimating ? 0.14 : 0.06}
-            className="aurora-wave-2"
-            style={{
-              animationDuration: `${(4.1 * speedMultiplier).toFixed(2)}s`,
-              animationPlayState: playState,
-            }}
-          />
-          <path
-            d="M-24 52 C 62 32, 128 56, 180 45 C 234 34, 304 54, 384 46 L 384 74 L -24 74 Z"
-            fill={glowColor}
-            fillOpacity={activeAnimating ? 0.24 : 0.1}
-            className="aurora-wave-3"
-            style={{
-              animationDuration: `${(4.8 * speedMultiplier).toFixed(2)}s`,
-              animationPlayState: playState,
-            }}
-          />
-        </svg>
-
-        {/* Centered 54px Translucent Glowing Orb Character with Blinking Eyes */}
-        <div
-          className="relative z-10 w-[54px] h-[54px] rounded-full flex items-center justify-center orb-bob"
-          style={{
-            background: `radial-gradient(circle at 32% 28%, rgba(255,255,255,0.46), ${glowColor}88 58%, rgba(18,18,22,0.72) 100%)`,
-            border: '1px solid rgba(255, 255, 255, 0.34)',
-            boxShadow: activeAnimating
-              ? `0 0 22px ${glowColor}80, inset 0 2px 6px rgba(255,255,255,0.42)`
-              : `0 0 10px ${glowColor}35, inset 0 1px 4px rgba(255,255,255,0.22)`,
-            animationDuration: `${(2.1 * speedMultiplier).toFixed(2)}s`,
-            animationPlayState: playState,
-          }}
-        >
-          <div
-            className="orb-blink flex items-center justify-center gap-[9px]"
-            style={{ animationPlayState: activeAnimating ? 'running' : 'paused' }}
-          >
-            {activeAnimating ? (
-              <>
-                <svg width="11" height="8" viewBox="0 0 11 8" fill="none" aria-hidden="true">
-                  <path
-                    d="M1.5 6.2C3 2.2 8 2.2 9.5 6.2"
-                    stroke="#FFFFFF"
-                    strokeWidth="2.1"
-                    strokeLinecap="round"
-                  />
-                </svg>
-                <svg width="11" height="8" viewBox="0 0 11 8" fill="none" aria-hidden="true">
-                  <path
-                    d="M1.5 6.2C3 2.2 8 2.2 9.5 6.2"
-                    stroke="#FFFFFF"
-                    strokeWidth="2.1"
-                    strokeLinecap="round"
-                  />
-                </svg>
-              </>
-            ) : (
-              <>
-                <span className="w-[5.5px] h-[5.5px] rounded-full bg-white/90 shadow-[0_0_6px_rgba(255,255,255,0.65)]" />
-                <span className="w-[5.5px] h-[5.5px] rounded-full bg-white/90 shadow-[0_0_6px_rgba(255,255,255,0.65)]" />
-              </>
-            )}
-          </div>
-        </div>
+        {Array.from({ length: EQ_BAR_COUNT }, (_, idx) => {
+          const isAccentBar = idx >= 4 && idx <= 8;
+          const restScale = EQ_WEIGHTS[idx] * 0.34;
+          return (
+            <span
+              key={idx}
+              className="w-[3px] h-full rounded-full origin-bottom transition-opacity duration-200 soundway-eq-bar"
+              style={{
+                backgroundColor: isAccentBar ? 'var(--accent)' : '#F4F4F5',
+                opacity: activeAnimating ? (isAccentBar ? 0.95 : 0.6) : 0.25,
+                transform: activeAnimating ? undefined : `scaleY(${restScale})`,
+                willChange: 'transform',
+                animationName: activeAnimating ? EQ_ANIMS[idx % EQ_ANIMS.length] : 'none',
+                animationDuration: `${(0.75 * speedMultiplier + (idx % 3) * 0.14).toFixed(2)}s`,
+                animationTimingFunction: 'ease-in-out',
+                animationIterationCount: 'infinite',
+                animationDelay: `${idx * 65}ms`,
+                animationPlayState: activeAnimating ? 'running' : 'paused',
+              }}
+            />
+          );
+        })}
       </div>
-      <div className="h-4 flex items-center justify-center">
-        <AnimatePresence>
-          {isLoading && (
-            <motion.p
-              key="audio-prep-status"
-              initial={{ opacity: 0, y: 4 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -4 }}
-              transition={{ duration: 0.25, ease: [0.22, 1, 0.36, 1] }}
-              className="text-[11px] font-medium tracking-wide text-white/65"
-            >
-              Menyiapkan audio...
-            </motion.p>
-          )}
-        </AnimatePresence>
-      </div>
+      {isLoading && (
+        <p className="text-[11px] font-medium tracking-wide text-[#A1A1AA]">
+          Menyiapkan audio...
+        </p>
+      )}
     </div>
   );
 }
@@ -401,14 +311,10 @@ function FullPlayerScrubber({
 
     if (fillBarRef.current) {
       fillBarRef.current.style.transition =
-        isScrubbingRef.current || clampedTime <= 0.05 ? 'none' : 'transform 240ms linear';
+        isScrubbingRef.current || clampedTime <= 0.05 ? 'none' : 'transform 220ms linear';
       fillBarRef.current.style.transform = `scaleX(${ratio.toFixed(5)})`;
     }
     if (thumbRef.current) {
-      thumbRef.current.style.transition =
-        isScrubbingRef.current || clampedTime <= 0.05
-          ? 'width 150ms, height 150ms, opacity 150ms'
-          : 'left 240ms linear, width 150ms, height 150ms, opacity 150ms';
       thumbRef.current.style.left = pct;
     }
     if (tooltipRef.current) {
@@ -604,13 +510,13 @@ function FullPlayerScrubber({
             onSeek(nextSec);
           }
         }}
-        className="relative py-3 cursor-pointer touch-none select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 rounded-lg"
+        className="relative py-2.5 cursor-pointer touch-none select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 rounded-lg"
       >
         <div
           ref={tooltipRef}
           aria-hidden="true"
           style={{ left: initialPct }}
-          className={`pointer-events-none absolute -top-4 -translate-x-1/2 px-2 py-0.5 rounded-md bg-[#18181E]/95 ring-1 ring-white/15 text-[11px] font-mono tabular-nums text-[#F4F4F5] shadow-md transition-opacity duration-150 ${
+          className={`pointer-events-none absolute -top-4 -translate-x-1/2 px-2 py-0.5 rounded-md bg-[#121216] border border-white/[0.12] text-[11px] font-mono tabular-nums text-[#F4F4F5] transition-[transform,opacity] duration-150 ${
             isScrubbing || isScrubHover
               ? 'opacity-100 translate-y-0 scale-100'
               : 'opacity-0 translate-y-1 scale-95'
@@ -620,40 +526,36 @@ function FullPlayerScrubber({
         </div>
 
         <div
-          className={`relative w-full rounded-full bg-white/[0.14] overflow-visible transition-[height] duration-150 ${
-            isScrubbing || isScrubHover ? 'h-2' : 'h-1'
-          }`}
+          style={{
+            transform: isScrubbing || isScrubHover ? 'scaleY(1.65)' : 'scaleY(1)',
+          }}
+          className="relative w-full h-[4px] rounded-full bg-white/[0.14] overflow-visible transition-transform duration-150 origin-center"
         >
           <div
             ref={fillBarRef}
             style={{
+              backgroundColor: 'var(--accent)',
               transform: `scaleX(${initialRatio.toFixed(5)})`,
               transformOrigin: 'left center',
               willChange: 'transform',
-              transition: isScrubbing ? 'none' : 'transform 240ms linear',
+              transition: isScrubbing ? 'none' : 'transform 220ms linear',
             }}
-            className="w-full h-full rounded-full bg-[#F4F4F5]"
+            className="w-full h-full rounded-full"
           />
           <span
             ref={thumbRef}
             aria-hidden="true"
             style={{
               left: initialPct,
-              transition: isScrubbing
-                ? 'width 150ms, height 150ms, opacity 150ms'
-                : 'left 240ms linear, width 150ms, height 150ms, opacity 150ms',
+              transform: `translate3d(-50%, -50%, 0) scale(${
+                isScrubbing ? 1.25 : isScrubHover ? 1.05 : 0.78
+              })`,
             }}
-            className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#F4F4F5] shadow-sm ${
-              isScrubbing
-                ? 'w-4 h-4 ring-4 ring-white/25'
-                : isScrubHover
-                ? 'w-3.5 h-3.5 ring-2 ring-white/20'
-                : 'w-2.5 h-2.5 opacity-90'
-            }`}
+            className="absolute top-1/2 w-3.5 h-3.5 rounded-full bg-[#F4F4F5] transition-transform duration-150"
           />
         </div>
       </div>
-      <div className="flex items-center justify-between text-xs text-[#A1A1AA] font-mono tabular-nums">
+      <div className="flex items-center justify-between text-[11px] text-[#71717A] font-mono tabular-nums">
         <span ref={elapsedTextRef}>{formatDuration(initialClamped)}</span>
         <span ref={durationTextRef}>{formatDuration(safeDuration)}</span>
       </div>
@@ -687,13 +589,13 @@ function SmartHookButton({
       type="button"
       onClick={onToggleSmartHook}
       aria-pressed={smartHookActive}
-      className={`min-h-[42px] px-3 rounded-2xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition-all active:scale-[0.98] ${
+      className={`h-[38px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-[transform,background-color,color] duration-150 active:scale-[0.96] ${
         smartHookActive
-          ? 'bg-[#F4F4F5] text-[#0A0A0C] border-white shadow-[0_0_20px_rgba(255,255,255,0.22)]'
-          : 'bg-white/[0.04] text-[#E4E4E7] border-white/10 hover:bg-white/[0.09]'
+          ? 'bg-[#FFFFFF] text-[#000000]'
+          : 'bg-[#141418] text-[#E4E4E7] hover:bg-[#1C1C22]'
       }`}
     >
-      <Zap size={14} aria-hidden="true" />
+      <Zap size={13} aria-hidden="true" />
       <span className="whitespace-nowrap font-sans">
         {smartHookActive
           ? remainingSec !== null
@@ -707,7 +609,6 @@ function SmartHookButton({
 
 export function FullPlayer({
   track,
-  transitionDirection = 1,
   isPlaying,
   isLoading,
   isPrepared,
@@ -738,7 +639,6 @@ export function FullPlayer({
   onSaveToPlaylist,
 }: FullPlayerProps) {
   const showLoadingSpinner = isLoading && !isPlaying && currentTime < 0.05;
-  const glowColor = useAdaptiveGlowColor(track.artworkUrl, track.fallbackColor || '#71717A');
   const normPropDuration = normalizeFullPlayerDurationSec(duration);
   const normTrackDuration =
     normalizeFullPlayerDurationSec((track as Track & { durationSec?: number }).durationSec) ||
@@ -747,10 +647,9 @@ export function FullPlayer({
     210;
   const safeDuration = normPropDuration > 0 ? normPropDuration : normTrackDuration;
   const [isScrubbingClock, setIsScrubbingClock] = useState(false);
-  const [coverScale] = useState(1);
   const [tiltStyle, setTiltStyle] = useState({ rotateX: 0, rotateY: 0 });
+  const coverPlayingScale = isPlaying ? 1 : 0.93;
 
-  // Interactive Lyrics + Bilingual ID state
   const [lyricsOpen, setLyricsOpen] = useState(false);
 
   useEffect(() => {
@@ -765,6 +664,7 @@ export function FullPlayer({
     window.addEventListener('soundway:close-lyrics', onCloseLyrics);
     return () => window.removeEventListener('soundway:close-lyrics', onCloseLyrics);
   }, []);
+
   const [lyricsLoading, setLyricsLoading] = useState(false);
   const [lyricsData, setLyricsData] = useState<LyricsResult | null>(() =>
     getCachedLyrics(track.title, track.artist)
@@ -1101,8 +1001,8 @@ export function FullPlayer({
     const x = e.clientX - rect.left - rect.width / 2;
     const y = e.clientY - rect.top - rect.height / 2;
     setTiltStyle({
-      rotateX: (-y / (rect.height / 2)) * 8,
-      rotateY: (x / (rect.width / 2)) * 8,
+      rotateX: (-y / (rect.height / 2)) * 6,
+      rotateY: (x / (rect.width / 2)) * 6,
     });
   };
 
@@ -1110,48 +1010,41 @@ export function FullPlayer({
     setTiltStyle({ rotateX: 0, rotateY: 0 });
   };
 
+  const isPrimaryPillActive = effect === 'original' || effect === 'sped_up';
+
   return (
     <motion.div
       initial={{ transform: 'translate3d(0, 100%, 0)' }}
       animate={{ transform: 'translate3d(0, 0, 0)' }}
       exit={{ transform: 'translate3d(0, 100%, 0)' }}
-      transition={{ duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
+      transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
       style={{
         willChange: 'transform',
         backfaceVisibility: 'hidden',
         WebkitBackfaceVisibility: 'hidden',
-        backgroundColor: 'rgba(18, 18, 22, 0.94)',
+        backgroundColor: '#000000',
       }}
-      className="fixed inset-0 z-50 flex flex-col overflow-y-auto no-scrollbar touch-pan-y overscroll-y-contain"
+      className="fixed inset-0 z-50 h-[100dvh] flex flex-col overflow-hidden select-none"
       role="dialog"
       aria-label="Pemutar Lagu Penuh"
     >
-      {/* Dynamic Album Mesh Gradient (blur 80px, opacity 0.22, 1.8s color shift + 40-140Hz bass breathing) */}
-      <AmbientMeshGlow
-        glowColor={glowColor}
-        isPlaying={isPlaying}
-        isLoading={isLoading}
-        variant="fullscreen"
-      />
-
-      <div className="relative z-10 w-full max-w-lg mx-auto flex-1 flex flex-col justify-between px-6 pt-8 pb-7 gap-3 min-h-[680px]">
-        {/* Top bar with Real-Time Audio Device Name, Sleep Timer indicator & Settings */}
+      <div className="relative z-10 w-full max-w-lg mx-auto h-full flex flex-col justify-between px-5 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))] gap-2.5 overflow-hidden">
         <div className="flex items-center justify-between gap-2 shrink-0">
           <button
             type="button"
             onClick={onClose}
             aria-label="Tutup pemutar penuh"
-            className="min-w-[44px] min-h-[44px] rounded-full bg-[#18181D]/95 border border-white/12 flex items-center justify-center text-[#F4F4F5] hover:bg-white/16 transition-colors shadow-sm shrink-0"
+            className="min-w-[42px] min-h-[42px] rounded-full bg-[#141418] flex items-center justify-center text-[#F4F4F5] hover:bg-[#1C1C22] active:scale-[0.96] transition-[transform,background-color] duration-150 shrink-0"
           >
-            <ChevronDown size={22} />
+            <ChevronDown size={21} />
           </button>
 
           <div className="text-center min-w-0 px-1.5 flex-1 flex flex-col items-center justify-center">
             <div className="flex items-center justify-center gap-1.5 max-w-full">
               {deviceStatus.twsConnected && (
-                <Headphones size={13} className="text-[#F4F4F5] shrink-0" aria-hidden="true" />
+                <Headphones size={12} className="text-[#F4F4F5] shrink-0" aria-hidden="true" />
               )}
-              <p className="text-xs font-medium text-[#E4E4E7] truncate">
+              <p className="text-xs font-medium text-[#A1A1AA] truncate">
                 {deviceStatus.twsConnected
                   ? `${deviceStatus.deviceLabel}${deviceStatus.eightDActive ? ' · 8D Audio' : ' · Siap 8D'}`
                   : 'Pemutar Soundway'}
@@ -1162,7 +1055,7 @@ export function FullPlayer({
                 type="button"
                 onClick={() => onOpenSettings('sleep')}
                 aria-label="Sleep Timer aktif, ketuk untuk mengatur"
-                className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/10 border border-white/15 text-[10px] font-mono tabular-nums text-[#F4F4F5] hover:bg-white/18 transition-colors"
+                className="mt-0.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#141418] text-[10px] font-mono tabular-nums text-[#F4F4F5]"
               >
                 <Moon size={10} aria-hidden="true" />
                 <span>{sleepTimerLabel}</span>
@@ -1176,103 +1069,106 @@ export function FullPlayer({
               onClick={() => setLyricsOpen((prev) => !prev)}
               aria-label={lyricsOpen ? 'Tutup lirik lagu' : 'Tampilkan lirik lagu'}
               aria-pressed={lyricsOpen}
-              className={`min-w-[44px] min-h-[44px] rounded-full border flex items-center justify-center transition-all shadow-sm active:scale-95 ${
+              className={`min-w-[42px] min-h-[42px] rounded-full flex items-center justify-center transition-[transform,background-color,color] duration-150 active:scale-[0.96] ${
                 lyricsOpen
-                  ? 'bg-white text-black border-white shadow-[0_0_20px_rgba(255,255,255,0.3)]'
-                  : 'bg-[#18181D]/95 border-white/12 text-[#F4F4F5] hover:bg-white/16'
+                  ? 'bg-[#FFFFFF] text-[#000000]'
+                  : 'bg-[#141418] text-[#F4F4F5] hover:bg-[#1C1C22]'
               }`}
             >
-              <Mic2 size={18} />
+              <Mic2 size={17} />
             </button>
             <button
               type="button"
               onClick={() => onSaveToPlaylist(track)}
               aria-label="Simpan lagu ke playlist"
-              className="min-w-[44px] min-h-[44px] rounded-full bg-[#18181D]/95 border border-white/12 flex items-center justify-center text-[#F4F4F5] hover:bg-white/16 transition-colors shadow-sm"
+              className="min-w-[42px] min-h-[42px] rounded-full bg-[#141418] flex items-center justify-center text-[#F4F4F5] hover:bg-[#1C1C22] active:scale-[0.96] transition-[transform,background-color] duration-150"
             >
-              <Plus size={19} />
+              <Plus size={18} />
             </button>
             <button
               type="button"
               onClick={() => onOpenSettings('settings')}
               aria-label="Pengaturan pemutar dan timer tidur"
-              className="min-w-[44px] min-h-[44px] rounded-full bg-[#18181D]/95 border border-white/12 flex items-center justify-center text-[#F4F4F5] hover:bg-white/16 transition-colors shadow-sm"
+              className="min-w-[42px] min-h-[42px] rounded-full bg-[#141418] flex items-center justify-center text-[#F4F4F5] hover:bg-[#1C1C22] active:scale-[0.96] transition-[transform,background-color] duration-150"
             >
-              <Settings size={18} />
+              <Settings size={17} />
             </button>
           </div>
         </div>
 
-        {/* Cover Art + Aurora Wave & Lyrics Panel rendered simultaneously (opacity + visibility 200ms, zero black flash) */}
-        <div className="shrink-0 relative w-full h-[356px] sm:h-[398px] flex items-center justify-center">
+        <div className="flex-1 min-h-0 relative w-full flex items-center justify-center">
           <div
             data-lyrics-panel={lyricsOpen ? 'open' : 'closed'}
             aria-hidden={!lyricsOpen}
             style={{
               opacity: lyricsOpen ? 1 : 0,
-              visibility: lyricsOpen ? 'visible' : 'hidden',
               pointerEvents: lyricsOpen ? 'auto' : 'none',
             }}
-            className="absolute inset-0 w-full h-full rounded-3xl bg-[#121215]/95 ring-1 ring-white/[0.06] shadow-xl flex flex-col overflow-hidden transition-[opacity,visibility] duration-200 ease-out"
+            className="absolute inset-0 w-full h-full bg-[#000000] flex flex-col overflow-hidden transition-opacity duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]"
           >
-                <div className="flex items-center justify-between gap-2 px-4 sm:px-5 py-2.5 border-b border-white/10 shrink-0">
-                  <span className="text-xs font-semibold tracking-wide text-white/95 truncate">
-                    Lirik Lagu
-                  </span>
+            <div className="flex items-center justify-between gap-2 px-1 py-2 border-b border-white/[0.06] shrink-0">
+              <span className="text-xs font-semibold tracking-wide text-[#A1A1AA] truncate">
+                Lirik Lagu
+              </span>
 
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    {(!lyricsLoading && lyricSourceLines.length > 0 && !isIndonesianLyricsOrTrack(lyricSourceLines, track.title, track.artist, translationData?.sourceLang)) && (
-                      <button
-                        type="button"
-                        onClick={() => setTranslateIdEnabled((prev) => !prev)}
-                        aria-pressed={translateIdEnabled}
-                        aria-label="Aktifkan atau matikan terjemahan lirik Bahasa Indonesia"
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] sm:text-xs font-medium transition-all shrink-0 active:scale-95 h-7 ${
-                          translateIdEnabled
-                            ? 'bg-white text-black shadow-sm'
-                            : 'bg-white/10 text-white/85 hover:bg-white/18 border border-white/12'
-                        }`}
-                      >
-                        {translationLoading ? (
-                          <Loader2 size={12} className="animate-spin" />
-                        ) : (
-                          <Languages size={12} />
-                        )}
-                        <span className="whitespace-nowrap">Terjemahan ID</span>
-                      </button>
+              {!lyricsLoading &&
+                lyricSourceLines.length > 0 &&
+                !isIndonesianLyricsOrTrack(
+                  lyricSourceLines,
+                  track.title,
+                  track.artist,
+                  translationData?.sourceLang
+                ) && (
+                  <button
+                    type="button"
+                    onClick={() => setTranslateIdEnabled((prev) => !prev)}
+                    aria-pressed={translateIdEnabled}
+                    aria-label="Aktifkan atau matikan terjemahan lirik Bahasa Indonesia"
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium transition-colors shrink-0 active:scale-[0.96] h-7 ${
+                      translateIdEnabled
+                        ? 'bg-[#FFFFFF] text-[#000000]'
+                        : 'bg-[#141418] text-[#E4E4E7]'
+                    }`}
+                  >
+                    {translationLoading ? (
+                      <Loader2 size={12} className="animate-spin" />
+                    ) : (
+                      <Languages size={12} />
                     )}
-                  </div>
-                </div>
+                    <span className="whitespace-nowrap">Terjemahan ID</span>
+                  </button>
+                )}
+            </div>
 
-                <div
-                  ref={lyricsScrollRef}
-                  onWheel={registerUserLyricScroll}
-                  onTouchStart={registerUserLyricScroll}
-                  onTouchMove={registerUserLyricScroll}
-                  style={{
-                    maskImage:
-                      'linear-gradient(to bottom, transparent 0%, black 12%, black 88%, transparent 100%)',
-                    WebkitMaskImage:
-                      'linear-gradient(to bottom, transparent 0%, black 12%, black 88%, transparent 100%)',
-                  }}
-                  className="relative flex-1 overflow-y-auto px-5 py-5 no-scrollbar"
-                >
-                  {lyricsLoading ? (
-                    <div className="h-full flex flex-col items-center justify-center gap-2.5 text-white/70">
-                      <Loader2 size={24} className="animate-spin text-white" />
-                      <p className="text-xs font-medium">Memuat lirik lagu...</p>
-                    </div>
-                  ) : (
-                    <AnimatePresence mode="wait" initial={false}>
-                      {activeSyncedLines.length > 0 ? (
-                        <motion.div
-                          key={track.id}
-                          initial={{ opacity: 0, y: 8 }}
-                          animate={{ opacity: 1, y: 0 }}
-                          exit={{ opacity: 0, y: -8 }}
-                          transition={{ duration: 0.45, ease: [0.22, 1, 0.36, 1] }}
-                          className="space-y-3.5 py-14"
-                        >
+            <div
+              ref={lyricsScrollRef}
+              onWheel={registerUserLyricScroll}
+              onTouchStart={registerUserLyricScroll}
+              onTouchMove={registerUserLyricScroll}
+              style={{
+                maskImage:
+                  'linear-gradient(to bottom, transparent 0%, black 12%, black 88%, transparent 100%)',
+                WebkitMaskImage:
+                  'linear-gradient(to bottom, transparent 0%, black 12%, black 88%, transparent 100%)',
+              }}
+              className="relative flex-1 overflow-y-auto px-5 py-4 no-scrollbar"
+            >
+              {lyricsLoading ? (
+                <div className="h-full flex flex-col items-center justify-center gap-2.5 text-[#A1A1AA]">
+                  <Loader2 size={24} className="animate-spin text-[#F4F4F5]" />
+                  <p className="text-xs font-medium">Memuat lirik lagu...</p>
+                </div>
+              ) : (
+                <AnimatePresence mode="wait" initial={false}>
+                  {activeSyncedLines.length > 0 ? (
+                    <motion.div
+                      key={track.id}
+                      initial={{ opacity: 0, y: 6 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -6 }}
+                      transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+                      className="space-y-3.5 py-12"
+                    >
                       {activeSyncedLines.map((line, idx) => {
                         const isLineActive = idx === activeLineIndex;
                         const trText =
@@ -1286,16 +1182,16 @@ export function FullPlayer({
 
                         const activeSizeCls =
                           lyricsTextSize === 'small'
-                            ? 'text-base sm:text-lg'
+                            ? 'text-[19px] sm:text-[21px]'
                             : lyricsTextSize === 'large'
-                            ? 'text-2xl sm:text-[26px]'
-                            : 'text-xl sm:text-[22px]';
+                            ? 'text-[24px] sm:text-[27px]'
+                            : 'text-[22px] sm:text-[25px]';
                         const inactiveSizeCls =
                           lyricsTextSize === 'small'
-                            ? 'text-sm sm:text-base'
+                            ? 'text-[15px] sm:text-[17px]'
                             : lyricsTextSize === 'large'
-                            ? 'text-lg sm:text-xl'
-                            : 'text-base sm:text-lg';
+                            ? 'text-[19px] sm:text-[21px]'
+                            : 'text-[17px] sm:text-[19px]';
                         const trSizeCls =
                           lyricsTextSize === 'small'
                             ? 'text-xs'
@@ -1305,20 +1201,12 @@ export function FullPlayer({
 
                         const distance =
                           activeLineIndex >= 0 ? Math.abs(idx - activeLineIndex) : 99;
-                        const targetScale = isLineActive
-                          ? 1.03
+                        const targetScale = isLineActive ? 1.02 : 1;
+                        const targetOpacity = isLineActive
+                          ? 1
                           : distance === 1
-                          ? 0.985
-                          : distance === 2
-                          ? 0.97
-                          : 0.96;
-                        const dofCls = isLineActive
-                          ? `${activeSizeCls} font-bold text-white opacity-100 leading-snug`
-                          : distance === 1
-                          ? `${inactiveSizeCls} font-medium text-white/42 hover:text-white/85`
-                          : distance === 2
-                          ? `${inactiveSizeCls} font-medium text-white/24 hover:text-white/85`
-                          : `${inactiveSizeCls} font-medium text-white/14 hover:text-white/85`;
+                          ? 0.42
+                          : 0.24;
 
                         const lineStart = line.time;
                         const nextLineObj = activeSyncedLines[idx + 1];
@@ -1371,18 +1259,23 @@ export function FullPlayer({
                               onSeek(targetSec);
                             }}
                             style={{
+                              opacity: targetOpacity,
                               transform: `translate3d(0, 0, 0) scale(${targetScale})`,
                               transitionProperty: 'transform, opacity',
-                              transitionDuration: '280ms',
+                              transitionDuration: '240ms',
                               transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)',
                               willChange: 'transform, opacity',
                               backfaceVisibility: 'hidden',
                               WebkitBackfaceVisibility: 'hidden',
                             }}
-                            className={`block w-full text-left origin-left cursor-pointer ${dofCls}`}
+                            className={`block w-full text-left origin-left cursor-pointer tracking-[-0.02em] leading-snug ${
+                              isLineActive
+                                ? `${activeSizeCls} font-bold text-white`
+                                : `${inactiveSizeCls} font-medium text-white`
+                            }`}
                           >
                             {meta && meta.words.length > 0 ? (
-                              <span className="block leading-snug opacity-100">
+                              <span className="block leading-snug">
                                 {meta.tokens.map((tok, tIdx) => {
                                   if (tok.trim().length === 0) {
                                     return <span key={tIdx}>{tok}</span>;
@@ -1425,16 +1318,7 @@ export function FullPlayer({
                                 })}
                               </span>
                             ) : (
-                              <span
-                                className="block leading-snug"
-                                style={
-                                  isLineActive
-                                    ? { textShadow: '0 0 10px rgba(255,255,255,0.22)' }
-                                    : undefined
-                                }
-                              >
-                                {line.text}
-                              </span>
+                              <span className="block leading-snug">{line.text}</span>
                             )}
                             {trText && (
                               <span
@@ -1446,87 +1330,84 @@ export function FullPlayer({
                           </button>
                         );
                       })}
-                        </motion.div>
-                      ) : (
-                        <motion.div
-                          key={`${track.id}_empty`}
-                          initial={{ opacity: 0 }}
-                          animate={{ opacity: 1 }}
-                          exit={{ opacity: 0 }}
-                          transition={{ duration: 0.45, ease: [0.22, 1, 0.36, 1] }}
-                          className="h-full flex flex-col items-center justify-center text-center px-4 gap-2.5 text-white/55"
-                        >
-                          <Mic2 size={26} className="opacity-45" />
-                          <p className="text-sm font-medium text-white/75">
-                            {lyricsData?.instrumental
-                              ? 'Track instrumental tanpa lirik'
-                              : 'Lirik belum tersedia untuk lagu ini'}
-                          </p>
-                          <p className="text-xs text-white/45">
-                            Ketuk ikon mikrofon di atas untuk kembali ke sampul album
-                          </p>
-                        </motion.div>
-                      )}
-                    </AnimatePresence>
-                  )}
-                </div>
-              </div>
-
-              <div
-                aria-hidden={lyricsOpen}
-                style={{
-                  opacity: lyricsOpen ? 0 : 1,
-                  visibility: lyricsOpen ? 'hidden' : 'visible',
-                  pointerEvents: lyricsOpen ? 'none' : 'auto',
-                }}
-                className="w-full h-full space-y-2 flex flex-col items-center justify-center transition-[opacity,visibility] duration-200 ease-out"
-              >
-                <div
-                  onMouseMove={handleMouseMove}
-                  onMouseLeave={handleMouseLeave}
-                  className="relative w-full max-w-[244px] sm:max-w-[288px] aspect-square rounded-3xl overflow-hidden ring-1 ring-white/20 transition-transform duration-200 cursor-pointer perspective-1000"
-                  style={{
-                    transform: `perspective(800px) rotateX(${tiltStyle.rotateX}deg) rotateY(${tiltStyle.rotateY}deg) scale(${coverScale})`,
-                    boxShadow: `0 18px 40px -12px ${glowColor}55`,
-                  }}
-                >
-                  <AnimatePresence mode="popLayout" initial={false}>
-                    <motion.div
-                      key={track.id}
-                      variants={COVER_TRANSITION_VARIANTS}
-                      initial="enter"
-                      animate="center"
-                      exit="exit"
-                      transition={{
-                        duration: 0.26,
-                        ease: [0.22, 1, 0.36, 1],
-                      }}
-                      style={{ willChange: 'transform, opacity' }}
-                      className="w-full h-full"
-                    >
-                      <InstantCoverImage
-                        src={track.artworkUrl}
-                        alt={track.title}
-                        className="w-full h-full object-cover"
-                        iconSize={52}
-                      />
                     </motion.div>
-                  </AnimatePresence>
-                </div>
+                  ) : (
+                    <motion.div
+                      key={`${track.id}_empty`}
+                      initial={{ opacity: 0 }}
+                      animate={{ opacity: 1 }}
+                      exit={{ opacity: 0 }}
+                      transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+                      className="h-full flex flex-col items-center justify-center text-center px-4 gap-2.5 text-[#A1A1AA]"
+                    >
+                      <Mic2 size={24} className="opacity-50" />
+                      <p className="text-sm font-medium text-[#E4E4E7]">
+                        {lyricsData?.instrumental
+                          ? 'Track instrumental tanpa lirik'
+                          : 'Lirik belum tersedia untuk lagu ini'}
+                      </p>
+                      <p className="text-xs text-[#71717A]">
+                        Ketuk ikon mikrofon di atas untuk kembali ke sampul album
+                      </p>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              )}
+            </div>
+          </div>
 
-                <SmoothLiquidAuroraWave
-                  trackId={track.id}
-                  isPlaying={isPlaying}
-                  isLoading={showLoadingSpinner}
-                  paused={lyricsOpen || (!isPlaying && !showLoadingSpinner)}
-                  effect={effect}
-                  glowColor={glowColor}
-                />
-              </div>
+          <div
+            aria-hidden={lyricsOpen}
+            style={{
+              opacity: lyricsOpen ? 0 : 1,
+              pointerEvents: lyricsOpen ? 'none' : 'auto',
+              backgroundImage:
+                'radial-gradient(64% 64% at 50% 45%, var(--accent-soft) 0%, transparent 72%)',
+            }}
+            className="w-full h-full flex flex-col items-center justify-center gap-3 transition-opacity duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]"
+          >
+            <div
+              onMouseMove={handleMouseMove}
+              onMouseLeave={handleMouseLeave}
+              className="relative aspect-square w-[min(64vw,29vh)] max-h-[33vh] max-w-[268px] rounded-[20px] overflow-hidden transition-transform duration-240 ease-[cubic-bezier(0.22,1,0.36,1)] cursor-pointer shrink-0"
+              style={{
+                transform: `perspective(800px) rotateX(${tiltStyle.rotateX}deg) rotateY(${tiltStyle.rotateY}deg) scale(${coverPlayingScale})`,
+              }}
+            >
+              <AnimatePresence mode="popLayout" initial={false}>
+                <motion.div
+                  key={track.id}
+                  variants={COVER_TRANSITION_VARIANTS}
+                  initial="enter"
+                  animate="center"
+                  exit="exit"
+                  transition={{
+                    duration: 0.24,
+                    ease: [0.22, 1, 0.36, 1],
+                  }}
+                  style={{ willChange: 'transform, opacity' }}
+                  className="w-full h-full"
+                >
+                  <InstantCoverImage
+                    src={track.artworkUrl}
+                    alt={track.title}
+                    className="w-full h-full object-cover"
+                    iconSize={48}
+                  />
+                </motion.div>
+              </AnimatePresence>
+            </div>
+
+            <OledEqualizerBars
+              isPlaying={isPlaying}
+              isLoading={showLoadingSpinner}
+              paused={lyricsOpen || (!isPlaying && !showLoadingSpinner)}
+              effect={effect}
+            />
+          </div>
         </div>
 
-        {/* Title, Artist, Active TWS 8D Toggle, Like & Progress Scrubber */}
-        <div className="space-y-3 shrink-0">
+        <div className="space-y-2 shrink-0">
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0 flex-1 overflow-hidden">
               <AnimatePresence mode="popLayout" initial={false}>
@@ -1537,18 +1418,19 @@ export function FullPlayer({
                   animate="center"
                   exit="exit"
                   transition={{
-                    duration: 0.26,
+                    duration: 0.22,
                     ease: [0.22, 1, 0.36, 1],
                   }}
                   style={{ transformOrigin: 'left center', willChange: 'transform, opacity' }}
                 >
-                  <h2 className="text-xl sm:text-2xl font-bold text-[#F4F4F5] truncate">
+                  <h2 className="text-[20px] sm:text-2xl font-bold tracking-[-0.025em] text-[#F4F4F5] truncate leading-tight">
                     {track.title}
                   </h2>
                   <p className="text-sm text-[#A1A1AA] truncate mt-0.5">{track.artist}</p>
                 </motion.div>
               </AnimatePresence>
             </div>
+
             <div className="flex items-center gap-2 shrink-0">
               {deviceStatus.twsConnected && (
                 <button
@@ -1556,13 +1438,13 @@ export function FullPlayer({
                   onClick={onToggleEightD}
                   aria-pressed={deviceStatus.eightDActive}
                   aria-label={deviceStatus.eightDActive ? 'Matikan 8D Audio' : 'Nyalakan 8D Audio'}
-                  className={`min-h-[40px] px-3 rounded-full inline-flex items-center gap-1.5 text-xs font-semibold border transition-all active:scale-95 ${
+                  className={`min-h-[38px] px-3 rounded-full inline-flex items-center gap-1.5 text-xs font-semibold transition-colors active:scale-[0.96] ${
                     deviceStatus.eightDActive
-                      ? 'bg-white text-black border-white shadow-[0_0_18px_rgba(255,255,255,0.3)]'
-                      : 'bg-white/10 text-[#F4F4F5] border-white/15 hover:bg-white/16'
+                      ? 'bg-[#FFFFFF] text-[#000000]'
+                      : 'bg-[#141418] text-[#F4F4F5] hover:bg-[#1C1C22]'
                   }`}
                 >
-                  <Headphones size={14} aria-hidden="true" />
+                  <Headphones size={13} aria-hidden="true" />
                   <span className="whitespace-nowrap">8D Audio</span>
                 </button>
               )}
@@ -1570,18 +1452,17 @@ export function FullPlayer({
                 type="button"
                 onClick={() => onToggleLike(track)}
                 aria-label={isLiked ? 'Hapus dari Lagu Disukai' : 'Sukai lagu ini'}
-                className={`min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center transition-all active:scale-[0.96] shadow-sm ${
+                className={`min-w-[42px] min-h-[42px] rounded-full flex items-center justify-center transition-[transform,colors] active:scale-[0.96] ${
                   isLiked
-                    ? 'text-rose-400 bg-rose-500/20 border border-rose-500/30'
-                    : 'text-[#A1A1AA] bg-white/8 border border-white/10 hover:text-[#F4F4F5]'
+                    ? 'text-rose-400 bg-[#1B1318]'
+                    : 'text-[#A1A1AA] bg-[#141418] hover:text-[#F4F4F5]'
                 }`}
               >
-                <Heart size={20} fill={isLiked ? 'currentColor' : 'none'} />
+                <Heart size={19} fill={isLiked ? 'currentColor' : 'none'} />
               </button>
             </div>
           </div>
 
-          {/* Isolated Elastic Timeline Scrubber subscribed directly to progress ticks */}
           <FullPlayerScrubber
             trackId={track.id}
             fallbackDuration={safeDuration}
@@ -1592,8 +1473,7 @@ export function FullPlayer({
           />
         </div>
 
-        {/* Playback Controls with Repeat (Off / All / One) & Sleep Timer Quick Access */}
-        <div className="grid grid-cols-5 items-center justify-items-center max-w-[330px] w-full mx-auto shrink-0">
+        <div className="grid grid-cols-5 items-center justify-items-center max-w-[320px] w-full mx-auto shrink-0">
           <button
             type="button"
             onClick={onCycleRepeat}
@@ -1604,151 +1484,129 @@ export function FullPlayer({
                 ? 'Mode Repeat All aktif, ketuk untuk Repeat One'
                 : 'Mode Repeat mati, ketuk untuk Repeat All'
             }
-            className={`relative min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center transition-all active:scale-95 ${
+            className={`relative min-w-[42px] min-h-[42px] rounded-full flex items-center justify-center transition-colors active:scale-[0.96] ${
               repeatMode === 'off'
-                ? 'text-[#71717A] hover:text-[#F4F4F5] hover:bg-white/10'
-                : 'text-[#F4F4F5] bg-white/12 border border-white/18 shadow-sm'
+                ? 'text-[#71717A] hover:text-[#F4F4F5] hover:bg-[#141418]'
+                : 'text-[#FFFFFF] bg-[#18181F]'
             }`}
           >
-            {repeatMode === 'one' ? <Repeat1 size={20} /> : <Repeat size={20} />}
-            {repeatMode === 'all' && (
-              <span
-                className="absolute -bottom-0.5 w-1.5 h-1.5 rounded-full bg-[#F4F4F5]"
-                aria-hidden="true"
-              />
-            )}
+            {repeatMode === 'one' ? <Repeat1 size={19} /> : <Repeat size={19} />}
           </button>
 
           <button
             type="button"
             onClick={onPrev}
             aria-label="Lagu sebelumnya"
-            className="min-w-[48px] min-h-[48px] rounded-full flex items-center justify-center text-[#F4F4F5] hover:bg-white/10 active:scale-95 transition-all"
+            className="min-w-[46px] min-h-[46px] rounded-full flex items-center justify-center text-[#F4F4F5] hover:bg-[#141418] active:scale-[0.96] transition-transform"
           >
-            <SkipBack size={26} />
+            <SkipBack size={25} />
           </button>
 
-          <div className="relative flex items-center justify-center">
-            {showLoadingSpinner && (
-              <>
+          <button
+            type="button"
+            onClick={onTogglePlay}
+            aria-label={showLoadingSpinner ? 'Menyiapkan audio' : isPlaying ? 'Jeda lagu' : 'Putar lagu'}
+            className="w-[66px] h-[66px] rounded-full bg-[#FFFFFF] text-[#000000] flex items-center justify-center hover:bg-[#F4F4F5] active:scale-[0.96] transition-transform"
+          >
+            {showLoadingSpinner ? (
+              <span className="flex items-center justify-center gap-1.5" aria-hidden="true">
                 <span
-                  aria-hidden="true"
-                  className="sonar-ring-1 pointer-events-none absolute w-18 h-18 rounded-full border-2"
-                  style={{
-                    borderColor: glowColor,
-                    boxShadow: `0 0 22px ${glowColor}88`,
-                  }}
+                  className="w-1.5 h-1.5 rounded-full bg-[#000000] micro-wave-dot"
+                  style={{ animationDelay: '0ms' }}
                 />
                 <span
-                  aria-hidden="true"
-                  className="sonar-ring-2 pointer-events-none absolute w-18 h-18 rounded-full border"
-                  style={{
-                    borderColor: 'rgba(255,255,255,0.65)',
-                    boxShadow: `0 0 16px ${glowColor}66`,
-                  }}
+                  className="w-1.5 h-1.5 rounded-full bg-[#000000] micro-wave-dot"
+                  style={{ animationDelay: '150ms' }}
                 />
-              </>
+                <span
+                  className="w-1.5 h-1.5 rounded-full bg-[#000000] micro-wave-dot"
+                  style={{ animationDelay: '300ms' }}
+                />
+              </span>
+            ) : isPlaying ? (
+              <Pause size={26} fill="currentColor" />
+            ) : (
+              <Play size={26} fill="currentColor" className="ml-0.5" />
             )}
-
-            <button
-              type="button"
-              onClick={onTogglePlay}
-              aria-label={showLoadingSpinner ? 'Menyiapkan audio' : isPlaying ? 'Jeda lagu' : 'Putar lagu'}
-              className="relative z-10 w-18 h-18 rounded-full bg-[#F4F4F5] text-[#0A0A0C] flex items-center justify-center hover:bg-white active:scale-95 transition-all"
-              style={{
-                boxShadow: `0 0 38px ${glowColor}70, 0 10px 30px rgba(0, 0, 0, 0.55)`,
-              }}
-            >
-              {showLoadingSpinner ? (
-                <span className="flex items-center justify-center gap-1.5" aria-hidden="true">
-                  <span
-                    className="w-1.5 h-1.5 rounded-full bg-[#0A0A0C] micro-wave-dot"
-                    style={{ animationDelay: '0ms' }}
-                  />
-                  <span
-                    className="w-1.5 h-1.5 rounded-full bg-[#0A0A0C] micro-wave-dot"
-                    style={{ animationDelay: '150ms' }}
-                  />
-                  <span
-                    className="w-1.5 h-1.5 rounded-full bg-[#0A0A0C] micro-wave-dot"
-                    style={{ animationDelay: '300ms' }}
-                  />
-                </span>
-              ) : isPlaying ? (
-                <Pause size={28} />
-              ) : (
-                <Play size={28} className="ml-1" />
-              )}
-            </button>
-          </div>
+          </button>
 
           <button
             type="button"
             onClick={onNext}
             aria-label="Lagu berikutnya"
-            className="min-w-[48px] min-h-[48px] rounded-full flex items-center justify-center text-[#F4F4F5] hover:bg-white/10 active:scale-95 transition-all"
+            className="min-w-[46px] min-h-[46px] rounded-full flex items-center justify-center text-[#F4F4F5] hover:bg-[#141418] active:scale-[0.96] transition-transform"
           >
-            <SkipForward size={26} />
+            <SkipForward size={25} />
           </button>
 
           <button
             type="button"
             onClick={() => onOpenSettings('sleep')}
             aria-label={sleepTimerLabel ? `Timer tidur aktif (${sleepTimerLabel})` : 'Buka timer tidur'}
-            className={`min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center transition-all active:scale-95 ${
+            className={`min-w-[42px] min-h-[42px] rounded-full flex items-center justify-center transition-colors active:scale-[0.96] ${
               sleepTimerLabel
-                ? 'text-[#F4F4F5] bg-white/12 border border-white/18 shadow-sm'
-                : 'text-[#71717A] hover:text-[#F4F4F5] hover:bg-white/10'
+                ? 'text-[#FFFFFF] bg-[#18181F]'
+                : 'text-[#71717A] hover:text-[#F4F4F5] hover:bg-[#141418]'
             }`}
           >
-            <Moon size={19} />
+            <Moon size={18} />
           </button>
         </div>
 
-        {/* Auto-DJ Mix Lagu & Putar Reff Saja (Smart Hook) Obsidian Strip */}
-        <div className="grid grid-cols-2 gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={onToggleAutoDjMix}
-            aria-pressed={autoDjMixActive}
-            className={`min-h-[42px] px-3 rounded-2xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition-all active:scale-[0.98] ${
-              autoDjMixActive
-                ? 'bg-[#F4F4F5] text-[#0A0A0C] border-white shadow-[0_0_20px_rgba(255,255,255,0.22)]'
-                : 'bg-white/[0.04] text-[#E4E4E7] border-white/10 hover:bg-white/[0.09]'
-            }`}
-          >
-            <Disc3
-              size={14}
-              className={autoDjMixActive && isPlaying ? 'animate-spin' : ''}
-              style={autoDjMixActive && isPlaying ? { animationDuration: '4s' } : undefined}
-              aria-hidden="true"
+        <div className="space-y-2 shrink-0" role="group" aria-label="Kontrol dan pilihan efek suara">
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={onToggleAutoDjMix}
+              aria-pressed={autoDjMixActive}
+              className={`h-[38px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-[transform,background-color,color] duration-150 active:scale-[0.96] ${
+                autoDjMixActive
+                  ? 'bg-[#FFFFFF] text-[#000000]'
+                  : 'bg-[#141418] text-[#E4E4E7] hover:bg-[#1C1C22]'
+              }`}
+            >
+              <Disc3
+                size={13}
+                className={autoDjMixActive && isPlaying ? 'animate-spin' : ''}
+                style={autoDjMixActive && isPlaying ? { animationDuration: '4s' } : undefined}
+                aria-hidden="true"
+              />
+              <span className="whitespace-nowrap">
+                {autoDjMixActive ? 'Mix Lagu · Aktif' : 'Mix Lagu'}
+              </span>
+            </button>
+
+            <SmartHookButton
+              smartHookActive={smartHookActive}
+              initialRemainingSec={smartHookRemainingSec}
+              onToggleSmartHook={onToggleSmartHook}
             />
-            <span className="whitespace-nowrap">
-              {autoDjMixActive ? 'Mix Lagu · Aktif' : 'Mix Lagu'}
-            </span>
-          </button>
+          </div>
 
-          <SmartHookButton
-            smartHookActive={smartHookActive}
-            initialRemainingSec={smartHookRemainingSec}
-            onToggleSmartHook={onToggleSmartHook}
-          />
-        </div>
-
-        {/* Clean 2x2 Segmented Effect Selector */}
-        <div className="space-y-2 shrink-0 pb-2" role="group" aria-label="Pilihan efek suara">
-          <div className="grid grid-cols-2 gap-1.5 bg-white/[0.04] border border-white/10 rounded-2xl p-1.5">
-            {EFFECT_CARDS.map((card) => {
-              const active = effect === card.id;
+          <div className="relative grid grid-cols-2 bg-[#141418] rounded-xl p-1 h-[40px]">
+            <span
+              aria-hidden="true"
+              style={{
+                transform:
+                  effect === 'sped_up'
+                    ? 'translate3d(100%, 0, 0)'
+                    : 'translate3d(0%, 0, 0)',
+                opacity: isPrimaryPillActive ? 1 : 0,
+              }}
+              className="pointer-events-none absolute top-1 bottom-1 left-1 w-[calc(50%-4px)] rounded-lg bg-[#FFFFFF] transition-[transform,opacity] duration-240 ease-[cubic-bezier(0.22,1,0.36,1)]"
+            />
+            {(['original', 'sped_up'] as const).map((modeId) => {
+              const card = EFFECT_CARDS.find((c) => c.id === modeId)!;
+              const active = effect === modeId;
               return (
                 <button
                   key={card.id}
                   type="button"
                   onClick={() => onSelectEffect(card.id)}
-                  className={`h-11 rounded-xl px-3 flex items-center justify-center text-xs sm:text-[13px] tracking-tight transition-all duration-200 active:scale-[0.98] ${
+                  className={`relative z-10 h-full rounded-lg px-3 flex items-center justify-center text-xs tracking-tight transition-colors duration-200 active:scale-[0.96] ${
                     active
-                      ? 'bg-white text-black font-semibold shadow-sm'
-                      : 'text-[#A1A1AA] hover:text-[#F4F4F5] hover:bg-white/[0.04] font-medium'
+                      ? 'text-[#000000] font-semibold'
+                      : 'text-[#A1A1AA] hover:text-[#F4F4F5] font-medium'
                   }`}
                 >
                   <span className="whitespace-nowrap">{card.label}</span>
@@ -1756,7 +1614,29 @@ export function FullPlayer({
               );
             })}
           </div>
-          <p className="text-center text-[11px] text-[#A1A1AA] tracking-tight">
+
+          <div className="grid grid-cols-2 gap-2">
+            {(['slowed_reverb', 'bass_boost'] as const).map((modeId) => {
+              const card = EFFECT_CARDS.find((c) => c.id === modeId)!;
+              const active = effect === modeId;
+              return (
+                <button
+                  key={card.id}
+                  type="button"
+                  onClick={() => onSelectEffect(card.id)}
+                  className={`h-[34px] rounded-xl px-3 flex items-center justify-center text-xs tracking-tight transition-[transform,background-color,color] duration-150 active:scale-[0.96] ${
+                    active
+                      ? 'bg-[#FFFFFF] text-[#000000] font-semibold'
+                      : 'bg-[#141418] text-[#A1A1AA] hover:text-[#F4F4F5] hover:bg-[#1C1C22] font-medium'
+                  }`}
+                >
+                  <span className="whitespace-nowrap">{card.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <p className="text-center text-[11px] text-[#71717A] tracking-tight truncate">
             {EFFECT_CARDS.find((p) => p.id === effect)?.caption}
           </p>
         </div>

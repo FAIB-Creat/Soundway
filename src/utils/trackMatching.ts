@@ -63,9 +63,10 @@ export function normalizeMatchText(input: string): string {
   return input
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
+    .normalize('NFC')
     .toLowerCase()
     .replace(/&/g, ' ')
-    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -131,7 +132,6 @@ export function scoreStrictTrackMatch(
   const candTitleSet = new Set(candTitleAllTokens);
   const candTitleJoined = candTitleAllTokens.join('');
 
-  // 1. Strict Title Token Validation (must match words inside candidate title)
   let titleHits = 0;
   for (const token of expTitleTokens) {
     if (
@@ -151,8 +151,6 @@ export function scoreStrictTrackMatch(
     return -1;
   }
 
-  // 2. Reject mismatched rendition/version modifiers (cover, karaoke, remix, koplo, etc.)
-  // unless the user's requested title/artist or category (Jedag-Jedug) asks for that modifier.
   const expectedModifierSet = new Set([
     ...tokenizeWords(expectedTitle),
     ...tokenizeWords(expectedArtist),
@@ -164,14 +162,32 @@ export function scoreStrictTrackMatch(
 
   const catLower = (category || '').toLowerCase();
   const isCategoryRemix =
-    catLower.includes('jedag') || catLower.includes('dj_remix') || catLower.includes('remix');
+    catLower.includes('jedag') ||
+    catLower.includes('dj_remix') ||
+    catLower.includes('dj_edm_jj') ||
+    catLower.includes('remix');
   const isExpectedRemixOrDj =
-    expectedModifierSet.has('remix') || expectedModifierSet.has('dj') || isCategoryRemix;
+    expectedModifierSet.has('remix') ||
+    expectedModifierSet.has('dj') ||
+    expectedModifierSet.has('jedag') ||
+    expectedModifierSet.has('jedug') ||
+    expectedModifierSet.has('breakbeat') ||
+    expectedModifierSet.has('funkot') ||
+    expectedModifierSet.has('koplo') ||
+    isCategoryRemix;
 
   for (const kw of VERSION_MODIFIER_KEYWORDS) {
     if (
       isExpectedRemixOrDj &&
-      (kw === 'bass' || kw === 'edit' || kw === 'dj' || kw === 'remix' || kw === 'rmx' || kw === 'koplo')
+      (kw === 'bass' ||
+        kw === 'edit' ||
+        kw === 'dj' ||
+        kw === 'remix' ||
+        kw === 'rmx' ||
+        kw === 'koplo' ||
+        kw === 'jedag' ||
+        kw === 'version' ||
+        kw === 'versi')
     ) {
       continue;
     }

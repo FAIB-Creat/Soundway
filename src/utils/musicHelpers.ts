@@ -8,6 +8,13 @@ export function formatDuration(seconds: number): string {
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
 
+export function formatTrackCardDuration(seconds?: number): string {
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0) {
+    return '';
+  }
+  return formatDuration(seconds);
+}
+
 export function getEffectLabel(effect: SoundEffectMode): string {
   switch (effect) {
     case 'sped_up':
@@ -91,7 +98,7 @@ export function normalizeTitle(title: string, artist?: string): string {
     const artistTokens = artist
       .toLowerCase()
       .split(/,|&|\/|\bfeat\.?\b|\bft\.?\b|\bx\b/i)
-      .map((a) => a.replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim())
+      .map((a) => a.replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim())
       .filter((a) => a.length >= 2);
     for (const art of artistTokens) {
       const escaped = art.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -102,11 +109,11 @@ export function normalizeTitle(title: string, artist?: string): string {
   }
 
   const normalized = cleaned
-    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 
-  return normalized || title.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+  return normalized || title.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
 }
 
 function extractTitleVariants(title: string, artist?: string): string[] {
@@ -212,8 +219,8 @@ export function isMashupOrVariantTitle(title: string, allowRemix = false): boole
   const withoutParens = clean.replace(/\(.*?\)|\[.*?\]|\{.*?\}/g, ' ').trim();
   const mashupMatch = withoutParens.match(/^(.+?)\s+x\s+(.+)$/i);
   if (mashupMatch) {
-    const left = mashupMatch[1].replace(/[^a-z0-9]/gi, '');
-    const right = mashupMatch[2].replace(/[^a-z0-9]/gi, '');
+    const left = mashupMatch[1].replace(/[^\p{L}\p{N}]/gu, '');
+    const right = mashupMatch[2].replace(/[^\p{L}\p{N}]/gu, '');
     if (left.length >= 2 && right.length >= 2) {
       return true;
     }
@@ -248,7 +255,7 @@ export function normalizePipedTrack(item: Record<string, unknown>): Track | null
   if (STRICT_NON_MUSIC_RE.test(`${title} ${artist}`)) return null;
 
   const duration = typeof item.duration === 'number' && item.duration > 0 ? Math.round(item.duration) : 180;
-  if (duration < 90 || duration > 480) return null;
+  if (duration < 75 || duration > 480) return null;
 
   const artworkUrl = rawThumbnail
     ? rawThumbnail.replace(/=w\d+-h\d+/g, '=w600-h600')
@@ -591,14 +598,14 @@ export function sortTracksForAutoDjMix(currentTrack: Track, candidates: Track[])
   const currentBpm = estimateTrackBpm(currentTrack);
   const currentMood = currentTrack.mood || '';
   const currentGenre = (currentTrack.genre || '').toLowerCase();
-  const currentNormTitle = currentTrack.title.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const currentNormTitle = currentTrack.title.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 
   const deduped: Track[] = [];
   const seen = new Set<string>([currentTrack.id]);
 
   for (const item of candidates) {
     if (!item || seen.has(item.id)) continue;
-    const norm = item.title.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const norm = item.title.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
     if (norm && norm === currentNormTitle) continue;
     seen.add(item.id);
     deduped.push(item);

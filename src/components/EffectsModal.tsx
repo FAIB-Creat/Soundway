@@ -58,28 +58,32 @@ export function EffectsModal({
       role="dialog"
       aria-label="Pengaturan Efek Suara"
     >
-      <div className="w-full max-w-md max-h-[88dvh] overflow-y-auto bg-[#121216] border-t sm:border border-white/10 rounded-t-3xl sm:rounded-3xl p-6 space-y-5">
+      <div className="w-full max-w-md max-h-[88dvh] overflow-y-auto no-scrollbar bg-[#0D0D12] border-t sm:border border-white/[0.08] rounded-t-[28px] sm:rounded-[28px] p-5 pt-3 space-y-4">
+        <div className="flex justify-center pb-1">
+          <span className="w-10 h-1 rounded-full bg-white/25" aria-hidden="true" />
+        </div>
+
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <span
-              className="inline-flex items-center justify-center w-8 h-8 rounded-xl bg-white/[0.06] border border-white/10 text-white shrink-0"
+              className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-[#15151B] text-[#F4F4F5] shrink-0"
               aria-hidden="true"
             >
               <SlidersHorizontal size={16} />
             </span>
-            <h2 className="text-lg font-bold text-[#F4F4F5]">Efek Suara</h2>
+            <h2 className="text-lg font-bold tracking-[-0.025em] text-[#F4F4F5]">Efek Suara</h2>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Tutup pengaturan efek suara"
-            className="min-w-[40px] min-h-[40px] rounded-full bg-white/8 flex items-center justify-center text-[#F4F4F5]"
+            className="min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center text-[#A1A1AA] hover:text-[#F4F4F5] hover:bg-[#15151B] active:scale-[0.96] transition-colors"
           >
             <X size={18} />
           </button>
         </div>
 
-        <div className="space-y-2.5">
+        <div className="space-y-2">
           {EFFECTS.map((item) => {
             const active = effect === item.id;
             return (
@@ -87,13 +91,13 @@ export function EffectsModal({
                 key={item.id}
                 type="button"
                 onClick={() => onSelectEffect(item.id)}
-                className={`w-full text-left p-4 rounded-2xl border transition-all ${
+                className={`w-full text-left p-3.5 rounded-xl transition-[transform,background-color,color] duration-150 active:scale-[0.97] ${
                   active
-                    ? 'bg-[#F4F4F5] text-[#0A0A0C] border-transparent'
-                    : 'bg-[#18181D] text-[#F4F4F5] border-white/8 hover:bg-[#1F1F26]'
+                    ? 'bg-[#FFFFFF] text-[#000000]'
+                    : 'bg-[#15151B] text-[#F4F4F5] hover:bg-[#1C1C24]'
                 }`}
               >
-                <p className="text-sm font-semibold">{item.title}</p>
+                <p className="text-sm font-semibold tracking-[-0.02em]">{item.title}</p>
                 <p
                   className={`text-xs mt-1 leading-relaxed ${
                     active ? 'text-[#27272A]' : 'text-[#A1A1AA]'
@@ -106,8 +110,7 @@ export function EffectsModal({
           })}
         </div>
 
-        {/* TWS-Gated 8D Spatial Audio & Connected Device Status */}
-        <div className="p-4 rounded-2xl bg-[#18181D] border border-white/8 space-y-3">
+        <div className="pt-3 border-t border-white/[0.06] space-y-3">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
               <Headphones
@@ -115,17 +118,9 @@ export function EffectsModal({
                 className={deviceStatus.twsConnected ? 'text-[#F4F4F5] shrink-0' : 'text-[#71717A] shrink-0'}
               />
               <div className="min-w-0">
-                <div className="flex items-center gap-1.5">
-                  <p className="text-sm font-medium text-[#F4F4F5] truncate">
-                    8D Spatial Audio
-                  </p>
-                  {deviceStatus.twsConnected && (
-                    <span
-                      className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0"
-                      aria-hidden="true"
-                    />
-                  )}
-                </div>
+                <p className="text-sm font-semibold tracking-[-0.02em] text-[#F4F4F5] truncate">
+                  8D Spatial Audio
+                </p>
                 <p className="text-xs text-[#A1A1AA] truncate">
                   {!deviceStatus.twsConnected
                     ? 'Terkunci · Hubungkan TWS atau headset'
@@ -141,10 +136,10 @@ export function EffectsModal({
                 onClick={onToggleEightD}
                 aria-pressed={deviceStatus.eightDActive}
                 aria-label="Aktifkan atau matikan 8D Spatial Audio"
-                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold shrink-0 transition-all min-h-[36px] inline-flex items-center gap-1.5 ${
+                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold shrink-0 transition-colors min-h-[36px] inline-flex items-center gap-1.5 active:scale-[0.96] ${
                   deviceStatus.eightDActive
-                    ? 'bg-[#F4F4F5] text-[#0A0A0C]'
-                    : 'bg-white/10 text-[#E4E4E7] hover:bg-white/15'
+                    ? 'bg-[#FFFFFF] text-[#000000]'
+                    : 'bg-[#15151B] text-[#E4E4E7]'
                 }`}
               >
                 {deviceStatus.eightDActive ? 'Aktif' : 'Mati'}
@@ -152,15 +147,10 @@ export function EffectsModal({
             )}
           </div>
 
-          <div className="pt-2.5 border-t border-white/8 flex items-center justify-between gap-2 text-xs">
-            <span className="text-[#A1A1AA] truncate flex items-center gap-1.5">
-              {deviceStatus.twsConnected && (
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" aria-hidden="true" />
-              )}
-              <span className="truncate">
-                Perangkat:{' '}
-                <span className="text-[#F4F4F5] font-medium">{deviceStatus.deviceLabel}</span>
-              </span>
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="text-[#A1A1AA] truncate">
+              Perangkat:{' '}
+              <span className="text-[#F4F4F5] font-medium">{deviceStatus.deviceLabel}</span>
             </span>
             <button
               type="button"

@@ -1,25 +1,26 @@
-import { memo, useState } from 'react';
+import { memo, useMemo, useState, type CSSProperties } from 'react';
+import { motion } from 'motion/react';
 import {
   ChevronLeft,
   ChevronRight,
-  CloudCheck,
   Heart,
   ListMusic,
+  Loader2,
   Pause,
   Play,
   Plus,
   Trash2,
 } from 'lucide-react';
 import type { Playlist, SoundEffectMode, Track } from '../types/music';
-import { formatDuration, getEffectLabel } from '../utils/musicHelpers';
-import { APP_VERSION } from '../version';
+import { formatTrackCardDuration, getEffectLabel } from '../utils/musicHelpers';
 import { TrackArtwork } from './TrackArtwork';
+
+const UI_EASE = [0.22, 1, 0.36, 1] as const;
 
 interface LibraryViewProps {
   playlists: Playlist[];
   likedTracks: Track[];
   currentTrack: Track | null;
-
   isPlaying: boolean;
   isLoading: boolean;
   onCreatePlaylist: (name: string) => void;
@@ -36,28 +37,18 @@ interface LibraryViewProps {
   ) => void;
 }
 
-const PLAYLIST_GRADIENTS = [
-  'from-zinc-700/80 via-zinc-900/80 to-[#141418]',
-  'from-amber-600/75 via-stone-900/75 to-[#141418]',
-  'from-emerald-600/75 via-teal-950/75 to-[#141418]',
-  'from-sky-600/75 via-slate-900/75 to-[#141418]',
-  'from-rose-600/75 via-zinc-900/75 to-[#141418]',
+type LibraryFilterTab = 'semua' | 'playlist' | 'disukai';
+
+const FILTER_TABS: Array<{ id: LibraryFilterTab; label: string }> = [
+  { id: 'semua', label: 'Semua' },
+  { id: 'playlist', label: 'Playlist' },
+  { id: 'disukai', label: 'Disukai' },
 ];
 
-function getPlaylistGradient(name: string): string {
-  let sum = 0;
-  for (let i = 0; i < name.length; i++) sum += name.charCodeAt(i);
-  return PLAYLIST_GRADIENTS[sum % PLAYLIST_GRADIENTS.length];
-}
-
-function PlaylistCollage({ tracks, name }: { tracks: Playlist['tracks']; name: string }) {
+function PlaylistCollage({ tracks }: { tracks: Playlist['tracks'] }) {
   if (tracks.length === 0) {
     return (
-      <div
-        className={`w-13 h-13 rounded-xl bg-gradient-to-br ${getPlaylistGradient(
-          name
-        )} border border-white/15 flex items-center justify-center text-[#F4F4F5] shrink-0 shadow-[0_6px_18px_rgba(0,0,0,0.45)]`}
-      >
+      <div className="w-[52px] h-[52px] rounded-lg bg-[#141418] flex items-center justify-center text-[#71717A] shrink-0">
         <ListMusic size={20} />
       </div>
     );
@@ -67,8 +58,8 @@ function PlaylistCollage({ tracks, name }: { tracks: Playlist['tracks']; name: s
     return (
       <TrackArtwork
         src={tracks[0].track.artworkUrl}
-        alt={name}
-        className="w-13 h-13 rounded-xl shrink-0"
+        alt={tracks[0].track.title}
+        className="w-[52px] h-[52px] rounded-lg shrink-0"
         iconSize={20}
       />
     );
@@ -76,7 +67,7 @@ function PlaylistCollage({ tracks, name }: { tracks: Playlist['tracks']; name: s
 
   const fourTracks = tracks.slice(0, 4);
   return (
-    <div className="w-13 h-13 rounded-xl overflow-hidden grid grid-cols-2 grid-rows-2 gap-[1px] bg-white/10 border border-white/10 shrink-0">
+    <div className="w-[52px] h-[52px] rounded-lg overflow-hidden grid grid-cols-2 grid-rows-2 gap-[1px] bg-[#000000] shrink-0">
       {Array.from({ length: 4 }).map((_, idx) => {
         const item = fourTracks[idx] || fourTracks[idx % fourTracks.length];
         return (
@@ -108,6 +99,7 @@ export const LibraryView = memo(function LibraryView({
   onPlayTrackWithEffect,
 }: LibraryViewProps) {
   const [selectedView, setSelectedView] = useState<'list' | 'liked' | string>('list');
+  const [filterTab, setFilterTab] = useState<LibraryFilterTab>('semua');
   const [isCreating, setIsCreating] = useState(false);
   const [newName, setNewName] = useState('');
 
@@ -115,6 +107,11 @@ export const LibraryView = memo(function LibraryView({
     selectedView !== 'list' && selectedView !== 'liked'
       ? playlists.find((p) => p.id === selectedView) || null
       : null;
+
+  const isPlayingLikedTrack = useMemo(
+    () => Boolean(currentTrack && likedTracks.some((t) => t.id === currentTrack.id)),
+    [currentTrack, likedTracks]
+  );
 
   const handleCreateSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -124,6 +121,15 @@ export const LibraryView = memo(function LibraryView({
     setIsCreating(false);
   };
 
+  const handleQuickPlayLiked = () => {
+    if (likedTracks.length === 0) return;
+    if (isPlayingLikedTrack) {
+      onTogglePlay();
+    } else {
+      onPlayTrackWithEffect(likedTracks[0], 'original', likedTracks);
+    }
+  };
+
   if (selectedView === 'liked') {
     return (
       <div className="space-y-5">
@@ -131,108 +137,142 @@ export const LibraryView = memo(function LibraryView({
           <button
             type="button"
             onClick={() => setSelectedView('list')}
-            className="inline-flex items-center gap-1.5 text-sm font-medium text-[#A1A1AA] hover:text-[#F4F4F5] min-h-[44px] pr-3"
+            className="inline-flex items-center gap-1.5 text-sm font-medium text-[#A1A1AA] hover:text-[#F4F4F5] min-h-[44px] pr-3 active:scale-[0.96] transition-transform"
           >
             <ChevronLeft size={18} />
             <span>Koleksi</span>
           </button>
+          {likedTracks.length > 0 && (
+            <button
+              type="button"
+              onClick={handleQuickPlayLiked}
+              aria-label={isPlayingLikedTrack && isPlaying ? 'Jeda Lagu Disukai' : 'Putar Lagu Disukai'}
+              className="w-10 h-10 rounded-full bg-[#FFFFFF] text-[#000000] flex items-center justify-center active:scale-[0.96] transition-transform"
+            >
+              {isPlayingLikedTrack && isLoading ? (
+                <Loader2 size={16} className="animate-spin" />
+              ) : isPlayingLikedTrack && isPlaying ? (
+                <Pause size={16} fill="currentColor" />
+              ) : (
+                <Play size={16} fill="currentColor" className="ml-0.5" />
+              )}
+            </button>
+          )}
         </header>
 
         <div className="flex items-center gap-4">
-          <div className="w-16 h-16 rounded-2xl bg-white/[0.06] border border-white/10 flex items-center justify-center text-white shrink-0">
-            <Heart size={28} fill="currentColor" className="text-rose-400" />
+          <div className="w-16 h-16 rounded-xl bg-gradient-to-br from-rose-950/95 via-[#251018] to-[#111115] flex items-center justify-center text-white shrink-0">
+            <Heart size={26} fill="currentColor" className="text-rose-400" />
           </div>
           <div className="space-y-1">
-            <h1 className="text-2xl font-bold text-[#F4F4F5]">Lagu Disukai</h1>
+            <h1 className="text-2xl font-bold tracking-[-0.025em] text-[#F4F4F5]">
+              Lagu Disukai
+            </h1>
             <p className="text-xs text-[#A1A1AA] tabular-nums">
-              {likedTracks.length} lagu tersimpan otomatis
+              {likedTracks.length} lagu tersimpan
             </p>
           </div>
         </div>
 
         {likedTracks.length === 0 ? (
-          <div className="bg-[#121216] border border-white/6 rounded-2xl p-8 text-center space-y-2">
-            <Heart size={28} className="mx-auto text-[#71717A]" strokeWidth={1.5} />
-            <p className="text-sm font-medium text-[#F4F4F5]">Belum ada lagu yang disukai</p>
-            <p className="text-xs text-[#A1A1AA]">
-              Ketuk ikon hati pada pemutar lagu atau hasil pencarian untuk menyimpannya di sini.
+          <div className="py-12 text-center space-y-2">
+            <Heart size={24} className="mx-auto text-[#52525B]" strokeWidth={1.6} />
+            <p className="text-sm font-semibold text-[#F4F4F5]">Belum ada lagu yang disukai</p>
+            <p className="text-xs text-[#71717A]">
+              Ketuk ikon hati pada pemutar lagu untuk menyimpannya di sini.
             </p>
           </div>
         ) : (
-          <div className="divide-y divide-white/[0.05] surface-obsidian rounded-2xl ring-1 ring-white/[0.05] overflow-hidden">
-            {likedTracks.map((track) => {
+          <div className="divide-y divide-white/[0.06]">
+            {likedTracks.map((track, idx) => {
               const isCurrent = currentTrack?.id === track.id;
               return (
-              <div
-                key={track.id}
-                className={`flex items-center gap-2 px-3 py-2.5 transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.98] ${
-                  isCurrent ? 'bg-white/[0.08]' : 'hover:bg-white/[0.04]'
-                }`}
-              >
-                <button
-                  type="button"
-                  onClick={() =>
-                    isCurrent
-                      ? onOpenFullPlayer()
-                      : onPlayTrackWithEffect(track, 'original', likedTracks)
+                <div
+                  key={track.id}
+                  style={
+                    idx < 6
+                      ? ({ '--stagger-delay': `${idx * 25}ms` } as CSSProperties)
+                      : undefined
                   }
-                  className="flex items-center gap-3 flex-1 min-w-0 text-left min-h-[48px]"
+                  className={`flex items-center gap-2 py-2.5 transition-colors duration-150 ${
+                    idx < 6 ? 'animate-stagger-in' : ''
+                  } ${isCurrent ? 'bg-[#0D0D11] -mx-2 px-2 rounded-lg' : ''}`}
                 >
-                  <TrackArtwork
-                    src={track.artworkUrl}
-                    alt={track.title}
-                    className="w-12 h-12 rounded-xl shrink-0"
-                    iconSize={18}
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      {isCurrent && isPlaying && !isLoading && (
-                        <span className="flex items-end gap-[2px] h-3 shrink-0" aria-hidden="true">
-                          <span className="w-[2px] h-full bg-[#F4F4F5] rounded-full eq-bar-1" />
-                          <span className="w-[2px] h-full bg-[#F4F4F5] rounded-full eq-bar-2" />
-                          <span className="w-[2px] h-full bg-[#D4D4D8] rounded-full eq-bar-3" />
-                        </span>
-                      )}
-                      <p className="text-sm font-medium text-[#F4F4F5] truncate">
-                        {track.title}
-                      </p>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      isCurrent
+                        ? onOpenFullPlayer()
+                        : onPlayTrackWithEffect(track, 'original', likedTracks)
+                    }
+                    className="flex items-center gap-3 flex-1 min-w-0 text-left min-h-[48px] active:scale-[0.98] transition-transform"
+                  >
+                    <TrackArtwork
+                      src={track.artworkUrl}
+                      alt={track.title}
+                      className="w-12 h-12 rounded-lg shrink-0"
+                      iconSize={17}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        {isCurrent && isPlaying && !isLoading && (
+                          <span className="flex items-end gap-[2px] h-3 shrink-0" aria-hidden="true">
+                            <span
+                              className="w-[2px] h-full rounded-full eq-bar-1"
+                              style={{ backgroundColor: 'var(--accent)' }}
+                            />
+                            <span
+                              className="w-[2px] h-full rounded-full eq-bar-2"
+                              style={{ backgroundColor: 'var(--accent)' }}
+                            />
+                            <span
+                              className="w-[2px] h-full rounded-full eq-bar-3"
+                              style={{ backgroundColor: 'var(--accent)' }}
+                            />
+                          </span>
+                        )}
+                        <p className="text-sm font-semibold tracking-[-0.02em] text-[#F4F4F5] truncate">
+                          {track.title}
+                        </p>
+                      </div>
+                      <p className="text-xs text-[#71717A] truncate mt-0.5">{track.artist}</p>
                     </div>
-                    <p className="text-xs text-[#A1A1AA] truncate mt-0.5 tabular-nums">
-                      {track.artist} · {formatDuration(track.duration)}
-                    </p>
-                  </div>
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    isCurrent
-                      ? onTogglePlay()
-                      : onPlayTrackWithEffect(track, 'original', likedTracks)
-                  }
-                  aria-label={isCurrent && isPlaying ? `Jeda ${track.title}` : `Putar ${track.title}`}
-                  className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full text-[#F4F4F5] hover:bg-white/10 shrink-0"
-                >
-                  {isCurrent && isLoading ? (
-                    <span className="flex items-center justify-center gap-0.5" aria-hidden="true">
-                      <span className="w-1 h-1 rounded-full bg-[#F4F4F5] micro-wave-dot" style={{ animationDelay: '0ms' }} />
-                      <span className="w-1 h-1 rounded-full bg-[#F4F4F5] micro-wave-dot" style={{ animationDelay: '150ms' }} />
-                      <span className="w-1 h-1 rounded-full bg-[#F4F4F5] micro-wave-dot" style={{ animationDelay: '300ms' }} />
-                    </span>
-                  ) : isCurrent && isPlaying ? (
-                    <Pause size={16} />
-                  ) : (
-                    <Play size={16} className="text-[#A1A1AA] ml-0.5" />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onToggleLike(track)}
-                  aria-label={`Hapus ${track.title} dari lagu disukai`}
-                  className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full text-rose-400 hover:bg-white/10"
-                >
-                  <Heart size={16} fill="currentColor" />
-                </button>
-              </div>
+                  </button>
+                  {(() => {
+                    const cardDur = formatTrackCardDuration(track.duration);
+                    return cardDur ? (
+                      <span className="text-xs font-mono tabular-nums text-[#71717A] shrink-0">
+                        {cardDur}
+                      </span>
+                    ) : null;
+                  })()}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      isCurrent
+                        ? onTogglePlay()
+                        : onPlayTrackWithEffect(track, 'original', likedTracks)
+                    }
+                    aria-label={isCurrent && isPlaying ? `Jeda ${track.title}` : `Putar ${track.title}`}
+                    className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-full text-[#F4F4F5] hover:bg-[#141418] active:scale-[0.96] shrink-0"
+                  >
+                    {isCurrent && isLoading ? (
+                      <Loader2 size={15} className="animate-spin" />
+                    ) : isCurrent && isPlaying ? (
+                      <Pause size={16} />
+                    ) : (
+                      <Play size={16} className="text-[#A1A1AA] ml-0.5" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onToggleLike(track)}
+                    aria-label={`Hapus ${track.title} dari lagu disukai`}
+                    className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-full text-rose-400 hover:bg-[#141418] active:scale-[0.96]"
+                  >
+                    <Heart size={16} fill="currentColor" />
+                  </button>
+                </div>
               );
             })}
           </div>
@@ -252,7 +292,7 @@ export const LibraryView = memo(function LibraryView({
           <button
             type="button"
             onClick={() => setSelectedView('list')}
-            className="inline-flex items-center gap-1.5 text-sm font-medium text-[#A1A1AA] hover:text-[#F4F4F5] min-h-[44px] pr-3"
+            className="inline-flex items-center gap-1.5 text-sm font-medium text-[#A1A1AA] hover:text-[#F4F4F5] min-h-[44px] pr-3 active:scale-[0.96] transition-transform"
           >
             <ChevronLeft size={18} />
             <span>Koleksi</span>
@@ -265,108 +305,120 @@ export const LibraryView = memo(function LibraryView({
               setSelectedView('list');
             }}
             aria-label={`Hapus playlist ${activePlaylist.name}`}
-            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full text-[#A1A1AA] hover:text-red-400 hover:bg-white/6 transition-colors"
+            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full text-[#A1A1AA] hover:text-red-400 hover:bg-[#141418] active:scale-[0.96] transition-colors"
           >
             <Trash2 size={18} />
           </button>
         </header>
 
         <div className="flex items-center gap-4">
-          <PlaylistCollage tracks={activePlaylist.tracks} name={activePlaylist.name} />
+          <PlaylistCollage tracks={activePlaylist.tracks} />
           <div className="min-w-0 space-y-1">
-            <h1 className="text-2xl font-bold text-[#F4F4F5] break-words">{activePlaylist.name}</h1>
+            <h1 className="text-2xl font-bold tracking-[-0.025em] text-[#F4F4F5] break-words">
+              {activePlaylist.name}
+            </h1>
             <p className="text-xs text-[#A1A1AA] tabular-nums">
-              {activePlaylist.tracks.length} lagu · Efek suara tersimpan otomatis
+              {activePlaylist.tracks.length} lagu
             </p>
           </div>
         </div>
 
         {activePlaylist.tracks.length === 0 ? (
-          <div className="bg-[#121216] border border-white/6 rounded-2xl p-8 text-center space-y-2">
-            <p className="text-sm font-medium text-[#F4F4F5]">Playlist masih kosong</p>
-            <p className="text-xs text-[#A1A1AA]">
-              Cari lagu di tab Cari atau buka Pemutar Penuh lalu tekan ikon + untuk menyimpan lagu beserta efek suaranya.
+          <div className="py-12 text-center space-y-2">
+            <p className="text-sm font-semibold text-[#F4F4F5]">Playlist masih kosong</p>
+            <p className="text-xs text-[#71717A]">
+              Ketuk ikon + pada lagu di Cari atau Pemutar Penuh untuk menambahkannya di sini.
             </p>
           </div>
         ) : (
-          <div className="divide-y divide-white/[0.05] surface-obsidian rounded-2xl ring-1 ring-white/[0.05] overflow-hidden">
-            {activePlaylist.tracks.map((item) => {
+          <div className="divide-y divide-white/[0.06]">
+            {activePlaylist.tracks.map((item, idx) => {
               const isCurrent = currentTrack?.id === item.track.id;
               return (
-              <div
-                key={item.track.id}
-                className={`flex items-center gap-2 px-3 py-2.5 transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.98] ${
-                  isCurrent ? 'bg-white/[0.08]' : 'hover:bg-white/[0.04]'
-                }`}
-              >
-                <button
-                  type="button"
-                  onClick={() =>
-                    isCurrent
-                      ? onOpenFullPlayer()
-                      : onPlayTrackWithEffect(item.track, item.savedEffect, queue, true)
+                <div
+                  key={item.track.id}
+                  style={
+                    idx < 6
+                      ? ({ '--stagger-delay': `${idx * 25}ms` } as CSSProperties)
+                      : undefined
                   }
-                  className="flex items-center gap-3 flex-1 min-w-0 text-left min-h-[48px]"
+                  className={`flex items-center gap-2 py-2.5 transition-colors duration-150 ${
+                    idx < 6 ? 'animate-stagger-in' : ''
+                  } ${isCurrent ? 'bg-[#0D0D11] -mx-2 px-2 rounded-lg' : ''}`}
                 >
-                  <TrackArtwork
-                    src={item.track.artworkUrl}
-                    alt={item.track.title}
-                    className="w-12 h-12 rounded-xl shrink-0"
-                    iconSize={18}
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      {isCurrent && isPlaying && !isLoading && (
-                        <span className="flex items-end gap-[2px] h-3 shrink-0" aria-hidden="true">
-                          <span className="w-[2px] h-full bg-[#F4F4F5] rounded-full eq-bar-1" />
-                          <span className="w-[2px] h-full bg-[#F4F4F5] rounded-full eq-bar-2" />
-                          <span className="w-[2px] h-full bg-[#D4D4D8] rounded-full eq-bar-3" />
-                        </span>
-                      )}
-                      <p className="text-sm font-medium text-[#F4F4F5] truncate">
-                        {item.track.title}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      isCurrent
+                        ? onOpenFullPlayer()
+                        : onPlayTrackWithEffect(item.track, item.savedEffect, queue, true)
+                    }
+                    className="flex items-center gap-3 flex-1 min-w-0 text-left min-h-[48px] active:scale-[0.98] transition-transform"
+                  >
+                    <TrackArtwork
+                      src={item.track.artworkUrl}
+                      alt={item.track.title}
+                      className="w-12 h-12 rounded-lg shrink-0"
+                      iconSize={17}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        {isCurrent && isPlaying && !isLoading && (
+                          <span className="flex items-end gap-[2px] h-3 shrink-0" aria-hidden="true">
+                            <span
+                              className="w-[2px] h-full rounded-full eq-bar-1"
+                              style={{ backgroundColor: 'var(--accent)' }}
+                            />
+                            <span
+                              className="w-[2px] h-full rounded-full eq-bar-2"
+                              style={{ backgroundColor: 'var(--accent)' }}
+                            />
+                            <span
+                              className="w-[2px] h-full rounded-full eq-bar-3"
+                              style={{ backgroundColor: 'var(--accent)' }}
+                            />
+                          </span>
+                        )}
+                        <p className="text-sm font-semibold tracking-[-0.02em] text-[#F4F4F5] truncate">
+                          {item.track.title}
+                        </p>
+                      </div>
+                      <p className="text-xs text-[#71717A] truncate mt-0.5">
+                        {item.track.artist} · {getEffectLabel(item.savedEffect)}
                       </p>
                     </div>
-                    <p className="text-xs text-[#A1A1AA] truncate mt-0.5">
-                      {item.track.artist} · {getEffectLabel(item.savedEffect)}
-                    </p>
-                  </div>
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    isCurrent
-                      ? onTogglePlay()
-                      : onPlayTrackWithEffect(item.track, item.savedEffect, queue, true)
-                  }
-                  aria-label={
-                    isCurrent && isPlaying
-                      ? `Jeda ${item.track.title}`
-                      : `Putar ${item.track.title}`
-                  }
-                  className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full text-[#F4F4F5] hover:bg-white/10 shrink-0"
-                >
-                  {isCurrent && isLoading ? (
-                    <span className="flex items-center justify-center gap-0.5" aria-hidden="true">
-                      <span className="w-1 h-1 rounded-full bg-[#F4F4F5] micro-wave-dot" style={{ animationDelay: '0ms' }} />
-                      <span className="w-1 h-1 rounded-full bg-[#F4F4F5] micro-wave-dot" style={{ animationDelay: '150ms' }} />
-                      <span className="w-1 h-1 rounded-full bg-[#F4F4F5] micro-wave-dot" style={{ animationDelay: '300ms' }} />
-                    </span>
-                  ) : isCurrent && isPlaying ? (
-                    <Pause size={16} />
-                  ) : (
-                    <Play size={16} className="text-[#A1A1AA] ml-0.5" />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onRemoveTrack(activePlaylist.id, item.track.id)}
-                  aria-label={`Hapus ${item.track.title} dari playlist`}
-                  className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full text-[#71717A] hover:text-red-400"
-                >
-                  <Trash2 size={15} />
-                </button>
-              </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      isCurrent
+                        ? onTogglePlay()
+                        : onPlayTrackWithEffect(item.track, item.savedEffect, queue, true)
+                    }
+                    aria-label={
+                      isCurrent && isPlaying
+                        ? `Jeda ${item.track.title}`
+                        : `Putar ${item.track.title}`
+                    }
+                    className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-full text-[#F4F4F5] hover:bg-[#141418] active:scale-[0.96] shrink-0"
+                  >
+                    {isCurrent && isLoading ? (
+                      <Loader2 size={15} className="animate-spin" />
+                    ) : isCurrent && isPlaying ? (
+                      <Pause size={16} />
+                    ) : (
+                      <Play size={16} className="text-[#A1A1AA] ml-0.5" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onRemoveTrack(activePlaylist.id, item.track.id)}
+                    aria-label={`Hapus ${item.track.title} dari playlist`}
+                    className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-full text-[#71717A] hover:text-red-400 active:scale-[0.96]"
+                  >
+                    <Trash2 size={15} />
+                  </button>
+                </div>
               );
             })}
           </div>
@@ -376,27 +428,59 @@ export const LibraryView = memo(function LibraryView({
   }
 
   return (
-    <div className="space-y-6">
-      <header className="pt-2 flex items-center justify-between gap-4">
-        <h1 className="text-[28px] sm:text-3xl font-bold tracking-tight text-[#F4F4F5]">
-          Koleksi
-        </h1>
+    <div className="space-y-5">
+      <header className="pt-1 space-y-3">
+        <div className="flex items-center justify-between gap-4">
+          <h1 className="text-[30px] sm:text-[32px] font-bold tracking-[-0.025em] text-[#F4F4F5] leading-tight">
+            Koleksi
+          </h1>
+          <button
+            type="button"
+            onClick={() => setIsCreating((prev) => !prev)}
+            aria-label="Buat Playlist Baru"
+            className="h-9 px-3.5 rounded-full bg-[#141418] text-[#F4F4F5] text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[#1C1C22] active:scale-[0.96] transition-[transform,background-color] duration-150"
+          >
+            <Plus size={15} />
+            <span>Playlist</span>
+          </button>
+        </div>
+
+        <div
+          className="relative grid grid-cols-3 border-b border-white/[0.08]"
+          role="tablist"
+          aria-label="Filter koleksi"
+        >
+          {FILTER_TABS.map((tab) => {
+            const active = filterTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setFilterTab(tab.id)}
+                className={`relative pb-2.5 pt-1 text-[13px] font-semibold transition-colors duration-200 active:scale-[0.97] ${
+                  active ? 'text-[#FFFFFF]' : 'text-[#6B6B76] hover:text-[#A1A1AA]'
+                }`}
+              >
+                {tab.label}
+                {active && (
+                  <motion.span
+                    layoutId="koleksi-active-tab"
+                    transition={{ duration: 0.24, ease: UI_EASE }}
+                    className="absolute inset-x-4 -bottom-[1px] h-[2px] rounded-full bg-[#FFFFFF]"
+                  />
+                )}
+              </button>
+            );
+          })}
+        </div>
       </header>
 
-      {/* Create New Playlist Button or Form */}
-      {!isCreating ? (
-        <button
-          type="button"
-          onClick={() => setIsCreating(true)}
-          className="w-full h-12 rounded-2xl bg-[#F4F4F5] text-[#0A0A0C] text-sm font-semibold flex items-center justify-center gap-2 hover:bg-white active:scale-[0.99] transition-all"
-        >
-          <Plus size={18} />
-          <span>Buat Playlist Baru</span>
-        </button>
-      ) : (
+      {isCreating && (
         <form
           onSubmit={handleCreateSubmit}
-          className="bg-[#121216] border border-white/10 rounded-2xl p-4 space-y-3"
+          className="bg-[#0D0D11] rounded-xl p-4 space-y-3"
         >
           <label htmlFor="new-playlist-name" className="block text-xs font-medium text-[#A1A1AA]">
             Nama Playlist
@@ -409,7 +493,7 @@ export const LibraryView = memo(function LibraryView({
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
             placeholder="Misal: Malam Santai / JJ Mobil"
-            className="w-full h-11 px-3.5 rounded-xl bg-[#0A0A0C] border border-white/12 text-sm text-[#F4F4F5] placeholder:text-[#71717A] focus:outline-none focus:border-white/30"
+            className="w-full h-11 px-3.5 rounded-lg bg-[#141418] border border-transparent focus:border-[var(--accent-border)] text-sm text-[#F4F4F5] placeholder:text-[#71717A] focus:outline-none transition-colors"
           />
           <div className="flex items-center justify-end gap-2">
             <button
@@ -418,14 +502,14 @@ export const LibraryView = memo(function LibraryView({
                 setIsCreating(false);
                 setNewName('');
               }}
-              className="px-4 py-2 rounded-xl text-xs font-medium text-[#A1A1AA] hover:text-[#F4F4F5] min-h-[40px]"
+              className="px-4 py-2 rounded-lg text-xs font-medium text-[#A1A1AA] hover:text-[#F4F4F5] min-h-[38px] active:scale-[0.96] transition-transform"
             >
               Batal
             </button>
             <button
               type="submit"
               disabled={!newName.trim()}
-              className="px-5 py-2 rounded-xl bg-[#F4F4F5] text-[#0A0A0C] text-xs font-semibold disabled:opacity-40 min-h-[40px]"
+              className="px-5 py-2 rounded-lg bg-[#FFFFFF] text-[#000000] text-xs font-semibold disabled:opacity-40 min-h-[38px] active:scale-[0.96] transition-transform"
             >
               Simpan
             </button>
@@ -433,107 +517,175 @@ export const LibraryView = memo(function LibraryView({
         </form>
       )}
 
-      {/* Automatic Liked Songs Card */}
-      <button
-        type="button"
-        onClick={() => setSelectedView('liked')}
-        className="w-full flex items-center justify-between gap-3 p-3.5 rounded-2xl surface-obsidian surface-obsidian-hover ring-1 ring-white/[0.05] active:scale-[0.96] text-left"
-      >
-        <div className="flex items-center gap-3.5 min-w-0">
-          <div className="w-13 h-13 rounded-xl bg-white/[0.06] ring-1 ring-white/[0.08] flex items-center justify-center text-white shrink-0">
-            <Heart size={22} fill="currentColor" className="text-rose-400" />
-          </div>
-          <div className="min-w-0">
-            <p className="text-sm sm:text-base font-semibold text-[#F4F4F5] truncate">
-              Lagu Disukai
-            </p>
-            <p className="text-xs text-[#A1A1AA] mt-0.5 tabular-nums">
-              {likedTracks.length} lagu disukai
-            </p>
-          </div>
-        </div>
-        <ChevronRight size={18} className="text-[#71717A] shrink-0" />
-      </button>
-
-      {/* Playlists Section */}
-      {playlists.length === 0 ? (
-        <div className="bg-[#121216] border border-white/8 rounded-3xl p-7 text-center space-y-4">
-          {/* Modern Pulsing Vinyl Disc Illustration */}
-          <div className="relative w-24 h-24 mx-auto flex items-center justify-center" aria-hidden="true">
-            <div className="absolute inset-2 rounded-full bg-white/10 blur-xl motion-safe:animate-pulse" />
-            <svg
-              viewBox="0 0 100 100"
-              className="relative w-24 h-24 text-[#F4F4F5] motion-safe:animate-[spin_10s_linear_infinite]"
-              fill="none"
-            >
-              <circle cx="50" cy="50" r="44" fill="#18181D" stroke="currentColor" strokeOpacity="0.22" strokeWidth="1.5" />
-              <circle cx="50" cy="50" r="35" stroke="currentColor" strokeOpacity="0.12" strokeWidth="1" />
-              <circle cx="50" cy="50" r="27" stroke="currentColor" strokeOpacity="0.1" strokeWidth="1" />
-              <circle cx="50" cy="50" r="19" stroke="currentColor" strokeOpacity="0.14" strokeWidth="1" />
-              <circle cx="50" cy="50" r="13" fill="url(#soundwayVinylLabel)" />
-              <circle cx="50" cy="50" r="3.5" fill="#0A0A0C" />
-              <defs>
-                <linearGradient id="soundwayVinylLabel" x1="37" y1="37" x2="63" y2="63" gradientUnits="userSpaceOnUse">
-                  <stop stopColor="#F4F4F5" stopOpacity="0.85" />
-                  <stop offset="1" stopColor="#A1A1AA" stopOpacity="0.55" />
-                </linearGradient>
-              </defs>
-            </svg>
-          </div>
-
-          <div className="space-y-1.5">
-            <p className="text-base font-semibold text-[#F4F4F5]">
-              Mulai Koleksi Musikmu
-            </p>
-            <p className="text-xs text-[#A1A1AA] max-w-xs mx-auto leading-relaxed">
-              Simpan lagu favorit beserta efek suara Sped Up atau Slowed + Reverb pilihanmu dalam satu playlist rapi.
-            </p>
-          </div>
-
+      {filterTab !== 'playlist' && (
+        <div className="w-full py-1.5 flex items-center justify-between gap-3">
           <button
             type="button"
-            onClick={() => setIsCreating(true)}
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-white/10 hover:bg-white/16 text-[#F4F4F5] text-xs font-semibold transition-colors min-h-[42px]"
+            onClick={() => setSelectedView('liked')}
+            className="flex items-center gap-3.5 min-w-0 flex-1 text-left active:scale-[0.98] transition-transform duration-150"
           >
-            <Plus size={15} />
-            <span>Buat Playlist Pertamamu</span>
+            <div className="w-[52px] h-[52px] rounded-xl bg-gradient-to-br from-rose-950/95 via-[#251018] to-[#111115] flex items-center justify-center shrink-0">
+              <Heart size={22} fill="currentColor" className="text-rose-400" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <p className="text-[15px] font-bold tracking-[-0.02em] text-[#F4F4F5] truncate">
+                Lagu Disukai
+              </p>
+              <p className="text-xs text-[#71717A] mt-0.5 tabular-nums">
+                {likedTracks.length} lagu tersimpan
+              </p>
+            </div>
           </button>
+
+          {likedTracks.length > 0 ? (
+            <button
+              type="button"
+              onClick={handleQuickPlayLiked}
+              aria-label={isPlayingLikedTrack && isPlaying ? 'Jeda Lagu Disukai' : 'Putar Lagu Disukai'}
+              className="w-10 h-10 rounded-full bg-[#FFFFFF] text-[#000000] flex items-center justify-center shrink-0 hover:bg-[#F4F4F5] active:scale-[0.96] transition-transform duration-150"
+            >
+              {isPlayingLikedTrack && isLoading ? (
+                <Loader2 size={15} className="animate-spin" />
+              ) : isPlayingLikedTrack && isPlaying ? (
+                <Pause size={15} fill="currentColor" />
+              ) : (
+                <Play size={15} fill="currentColor" className="ml-0.5" />
+              )}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setSelectedView('liked')}
+              aria-label="Buka Lagu Disukai"
+              className="w-9 h-9 rounded-full flex items-center justify-center text-[#71717A] hover:text-[#F4F4F5] shrink-0 active:scale-[0.96] transition-transform"
+            >
+              <ChevronRight size={18} />
+            </button>
+          )}
         </div>
-      ) : (
-        <section className="space-y-2.5" aria-label="Daftar Playlist">
-          <h2 className="text-sm font-semibold text-[#A1A1AA]">Playlist Saya</h2>
-          <div className="divide-y divide-white/[0.05] surface-obsidian rounded-2xl ring-1 ring-white/[0.05] overflow-hidden">
-            {playlists.map((pl) => (
-              <button
-                key={pl.id}
-                type="button"
-                onClick={() => setSelectedView(pl.id)}
-                className="w-full flex items-center justify-between gap-3 px-3.5 py-3 text-left hover:bg-white/[0.04] active:scale-[0.98] transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] min-h-[72px]"
-              >
-                <div className="flex items-center gap-3.5 flex-1 min-w-0">
-                  <PlaylistCollage tracks={pl.tracks} name={pl.name} />
-                  <div className="min-w-0 flex-1">
-                    <p className="text-sm sm:text-base font-semibold text-[#F4F4F5] truncate">
-                      {pl.name}
-                    </p>
-                    <p className="text-xs text-[#A1A1AA] mt-0.5 tabular-nums">
-                      {pl.tracks.length} lagu
-                    </p>
-                  </div>
+      )}
+
+      {filterTab === 'disukai' && likedTracks.length > 0 && (
+        <section className="space-y-2 border-t border-white/[0.06] pt-2" aria-label="Daftar Lagu Disukai">
+          <div className="divide-y divide-white/[0.06]">
+            {likedTracks.map((track, idx) => {
+              const isCurrent = currentTrack?.id === track.id;
+              return (
+                <div
+                  key={`liked_tab_${track.id}`}
+                  style={
+                    idx < 6
+                      ? ({ '--stagger-delay': `${idx * 25}ms` } as CSSProperties)
+                      : undefined
+                  }
+                  className={`flex items-center gap-2 py-2.5 transition-colors duration-150 ${
+                    idx < 6 ? 'animate-stagger-in' : ''
+                  } ${isCurrent ? 'bg-[#0D0D11] -mx-2 px-2 rounded-lg' : ''}`}
+                >
+                  <button
+                    type="button"
+                    onClick={() =>
+                      isCurrent
+                        ? onOpenFullPlayer()
+                        : onPlayTrackWithEffect(track, 'original', likedTracks)
+                    }
+                    className="flex items-center gap-3 flex-1 min-w-0 text-left min-h-[48px] active:scale-[0.98] transition-transform"
+                  >
+                    <TrackArtwork
+                      src={track.artworkUrl}
+                      alt={track.title}
+                      className="w-12 h-12 rounded-lg shrink-0"
+                      iconSize={17}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-semibold tracking-[-0.02em] text-[#F4F4F5] truncate">
+                        {track.title}
+                      </p>
+                      <p className="text-xs text-[#71717A] truncate mt-0.5">{track.artist}</p>
+                    </div>
+                  </button>
+                  {(() => {
+                    const cardDur = formatTrackCardDuration(track.duration);
+                    return cardDur ? (
+                      <span className="text-xs font-mono tabular-nums text-[#71717A] shrink-0">
+                        {cardDur}
+                      </span>
+                    ) : null;
+                  })()}
+                  <button
+                    type="button"
+                    onClick={() => onToggleLike(track)}
+                    aria-label={`Hapus ${track.title} dari lagu disukai`}
+                    className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-full text-rose-400 active:scale-[0.96]"
+                  >
+                    <Heart size={16} fill="currentColor" />
+                  </button>
                 </div>
-                <ChevronRight size={18} className="text-[#71717A] shrink-0" />
-              </button>
-            ))}
+              );
+            })}
           </div>
         </section>
       )}
 
-      {/* Clean Minimalist Version Info Row */}
-      <footer className="pt-2 pb-1 flex items-center justify-between gap-3">
-        <span className="text-xs text-[#71717A] font-mono tabular-nums whitespace-nowrap">
-          Soundway · v{APP_VERSION}
-        </span>
-      </footer>
+      {filterTab !== 'disukai' && (
+        playlists.length === 0 ? (
+          <div className="py-12 px-4 text-center space-y-3 border-t border-white/[0.06]">
+            <ListMusic size={26} strokeWidth={1.6} className="mx-auto text-[#52525B]" />
+            <div className="space-y-1">
+              <p className="text-[15px] font-semibold tracking-[-0.02em] text-[#F4F4F5]">
+                Belum ada playlist
+              </p>
+              <p className="text-xs text-[#71717A] max-w-xs mx-auto">
+                Simpan lagu favorit dengan efek pilihanmu di satu tempat.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setIsCreating(true)}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#141418] text-[#F4F4F5] text-xs font-semibold hover:bg-[#1C1C22] active:scale-[0.96] transition-[transform,background-color] duration-150 min-h-[38px]"
+            >
+              <Plus size={14} />
+              <span>Buat Playlist</span>
+            </button>
+          </div>
+        ) : (
+          <section className="space-y-2 border-t border-white/[0.06] pt-3" aria-label="Daftar Playlist">
+            <h2 className="text-xs font-semibold text-[#71717A] tracking-wide">
+              Playlist Saya
+            </h2>
+            <div className="divide-y divide-white/[0.06]">
+              {playlists.map((pl, idx) => (
+                <button
+                  key={pl.id}
+                  type="button"
+                  onClick={() => setSelectedView(pl.id)}
+                  style={
+                    idx < 6
+                      ? ({ '--stagger-delay': `${idx * 25}ms` } as CSSProperties)
+                      : undefined
+                  }
+                  className={`w-full flex items-center justify-between gap-3 py-2.5 text-left active:scale-[0.98] transition-transform duration-150 min-h-[64px] ${
+                    idx < 6 ? 'animate-stagger-in' : ''
+                  }`}
+                >
+                  <div className="flex items-center gap-3.5 flex-1 min-w-0">
+                    <PlaylistCollage tracks={pl.tracks} />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm sm:text-base font-semibold tracking-[-0.02em] text-[#F4F4F5] truncate">
+                        {pl.name}
+                      </p>
+                      <p className="text-xs text-[#71717A] mt-0.5 tabular-nums">
+                        {pl.tracks.length} lagu
+                      </p>
+                    </div>
+                  </div>
+                  <ChevronRight size={18} className="text-[#71717A] shrink-0" />
+                </button>
+              ))}
+            </div>
+          </section>
+        )
+      )}
     </div>
   );
 });

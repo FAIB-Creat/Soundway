@@ -12,9 +12,18 @@ import {
 } from 'lucide-react';
 import { SEARCH_GENRE_CARDS, type GenreCardItem } from '../data/starterTracks';
 import type { Track } from '../types/music';
-import { formatDuration } from '../utils/musicHelpers';
+import { formatTrackCardDuration } from '../utils/musicHelpers';
 import { TrackArtwork } from './TrackArtwork';
 import { ViralEmblem } from './ViralEmblem';
+
+const DUOTONE_GENRE_STYLES = [
+  'linear-gradient(135deg, #1E1B2E 0%, #0D0D11 100%)',
+  'linear-gradient(135deg, #16242C 0%, #0D0D11 100%)',
+  'linear-gradient(135deg, #2B1922 0%, #0D0D11 100%)',
+  'linear-gradient(135deg, #1A261F 0%, #0D0D11 100%)',
+  'linear-gradient(135deg, #292118 0%, #0D0D11 100%)',
+  'linear-gradient(135deg, #1F1F29 0%, #0D0D11 100%)',
+];
 
 interface SearchViewProps {
   query: string;
@@ -37,6 +46,7 @@ interface SearchViewProps {
   onTogglePlay: () => void;
   onOpenFullPlayer: () => void;
   onSaveTrackToPlaylist: (track: Track) => void;
+  hasTopCapsule?: boolean;
 }
 
 export const SearchView = memo(function SearchView({
@@ -60,6 +70,7 @@ export const SearchView = memo(function SearchView({
   onTogglePlay,
   onOpenFullPlayer,
   onSaveTrackToPlaylist,
+  hasTopCapsule = false,
 }: SearchViewProps) {
   const [focused, setFocused] = useState(false);
   const [activeGenreTitle, setActiveGenreTitle] = useState<string | null>(null);
@@ -86,21 +97,27 @@ export const SearchView = memo(function SearchView({
   };
 
   const showingResults = isSearching || hasSearched;
+  const topMatch = results.length > 0 ? results[0] : null;
+  const secondaryResults = results.length > 1 ? results.slice(1) : [];
 
   return (
-    <div className="space-y-6">
-      <header className="pt-2 space-y-4">
+    <div className="space-y-5">
+      <header
+        className={`sticky top-0 z-20 -mx-4 sm:-mx-6 px-4 sm:px-6 pb-3.5 bg-[#000000] border-b border-white/[0.06] space-y-3.5 ${
+          hasTopCapsule ? 'pt-14' : 'pt-4 sm:pt-5'
+        }`}
+      >
         <div className="flex items-center justify-between gap-2">
-          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#F4F4F5]">
+          <h1 className="text-[30px] sm:text-[32px] font-bold tracking-[-0.025em] text-[#F4F4F5] leading-tight">
             Cari
           </h1>
           {showingResults && (
             <button
               type="button"
               onClick={handleResetToDiscover}
-              className="inline-flex items-center gap-1 text-xs font-medium text-[#A1A1AA] hover:text-[#F4F4F5] min-h-[36px] px-2"
+              className="inline-flex items-center gap-1 text-xs font-semibold text-[#A1A1AA] hover:text-[#F4F4F5] min-h-[36px] px-3 rounded-full bg-[#141418] active:scale-[0.96] transition-[transform,color] duration-150"
             >
-              <ChevronLeft size={15} />
+              <ChevronLeft size={14} />
               <span>Jelajahi</span>
             </button>
           )}
@@ -125,10 +142,13 @@ export const SearchView = memo(function SearchView({
             }}
             onFocus={() => setFocused(true)}
             onBlur={() => setFocused(false)}
-            placeholder="Cari judul lagu, penyanyi, atau potongan lirik..."
-            aria-label="Cari judul lagu, penyanyi, atau potongan lirik"
-            className={`w-full h-12 sm:h-13 pl-11 pr-12 rounded-full bg-[#141418] text-sm sm:text-base text-[#F4F4F5] placeholder:text-[#71717A] border transition-colors focus:outline-none ${
-              focused ? 'border-white/30 bg-[#18181E]' : 'border-white/10'
+            placeholder="Cari judul lagu, artis, atau lirik..."
+            aria-label="Cari judul lagu, artis, atau lirik"
+            style={{
+              borderColor: focused ? 'var(--accent-border)' : 'transparent',
+            }}
+            className={`w-full h-12 pl-11 pr-12 rounded-full text-sm text-[#F4F4F5] placeholder:text-[#71717A] border transition-colors duration-200 focus:outline-none ${
+              focused ? 'bg-[#191920]' : 'bg-[#141418]'
             }`}
           />
           {query && (
@@ -136,7 +156,7 @@ export const SearchView = memo(function SearchView({
               type="button"
               onClick={handleResetToDiscover}
               aria-label="Bersihkan kolom pencarian"
-              className="absolute right-2 top-1/2 -translate-y-1/2 min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full text-[#A1A1AA] hover:text-[#F4F4F5]"
+              className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full text-[#A1A1AA] hover:text-[#F4F4F5] active:scale-[0.96]"
             >
               <X size={16} />
             </button>
@@ -144,7 +164,6 @@ export const SearchView = memo(function SearchView({
         </form>
       </header>
 
-      {/* Search Results View */}
       {isSearching ? (
         <div className="flex flex-col items-center justify-center py-14 text-center space-y-3">
           <Loader2 size={24} className="animate-spin text-[#F4F4F5]" />
@@ -155,134 +174,247 @@ export const SearchView = memo(function SearchView({
           </p>
         </div>
       ) : hasSearched && results.length === 0 ? (
-        <div className="bg-[#121216] border border-white/6 rounded-2xl p-8 text-center space-y-2">
-          <p className="text-sm font-medium text-[#F4F4F5]">Lagu tidak ditemukan</p>
-          <p className="text-xs text-[#A1A1AA]">
-            Coba kata kunci lain seperti nama penyanyi atau judul lagu yang lebih singkat.
+        <div className="py-12 text-center space-y-1.5">
+          <p className="text-sm font-semibold text-[#F4F4F5]">Lagu tidak ditemukan</p>
+          <p className="text-xs text-[#71717A]">
+            Coba kata kunci lain seperti nama penyanyi atau judul lagu.
           </p>
         </div>
-      ) : hasSearched && results.length > 0 ? (
-        <section className="space-y-3" aria-label="Hasil pencarian">
+      ) : hasSearched && topMatch ? (
+        <section className="space-y-4" aria-label="Hasil pencarian">
           <div className="flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-[#F4F4F5]">
+            <h2 className="text-sm font-semibold tracking-[-0.02em] text-[#F4F4F5]">
               {activeGenreTitle || 'Hasil Pencarian'}
             </h2>
-            <p className="text-xs text-[#71717A] tabular-nums">
-              {results.length} lagu
-            </p>
+            <p className="text-xs text-[#71717A] tabular-nums">{results.length} lagu</p>
           </div>
-          <div className="divide-y divide-white/[0.05] surface-obsidian rounded-2xl ring-1 ring-white/[0.05] overflow-hidden">
-            {results.map((track, idx) => {
-              const isCurrent = currentTrack?.id === track.id;
-              const isLiked = likedTrackIds.has(track.id);
-              return (
-                <div
-                  key={track.id}
-                  style={{ '--stagger-delay': `${Math.min(idx, 12) * 35}ms` } as CSSProperties}
-                  className={`flex items-center gap-1.5 px-3 py-2.5 animate-stagger-in perf-track-card active:scale-[0.98] transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                    isCurrent ? 'bg-white/[0.08]' : 'hover:bg-white/[0.04]'
+
+          {(() => {
+            const isCurrent = currentTrack?.id === topMatch.id;
+            const isLiked = likedTrackIds.has(topMatch.id);
+            return (
+              <div
+                style={{
+                  backgroundColor: '#0D0D11',
+                  backgroundImage:
+                    'radial-gradient(85% 130% at 0% 0%, var(--accent-soft) 0%, rgba(13,13,17,0.6) 52%, #000000 100%)',
+                }}
+                className="rounded-xl p-3 flex items-center gap-3 transition-colors duration-200"
+              >
+                <button
+                  type="button"
+                  onClick={() => (isCurrent ? onOpenFullPlayer() : onPlayTrack(topMatch, []))}
+                  className="flex items-center gap-3 flex-1 min-w-0 text-left active:scale-[0.98] transition-transform"
+                  aria-label={
+                    isCurrent
+                      ? `Buka pemutar penuh untuk ${topMatch.title}`
+                      : `Putar ${topMatch.title} oleh ${topMatch.artist}`
+                  }
+                >
+                  <TrackArtwork
+                    src={topMatch.artworkUrl}
+                    alt={topMatch.title}
+                    className="w-14 h-14 rounded-lg shrink-0"
+                    iconSize={20}
+                  />
+                  <div className="min-w-0 flex-1">
+                    <span
+                      className="inline-block text-[11px] font-semibold tracking-wide"
+                      style={{ color: 'var(--accent)' }}
+                    >
+                      Teratas
+                    </span>
+                    <p className="text-[15px] font-bold tracking-[-0.02em] text-[#F4F4F5] truncate mt-0.5">
+                      {topMatch.title}
+                    </p>
+                    {(() => {
+                      const cardDur = formatTrackCardDuration(topMatch.duration);
+                      return (
+                        <div className="flex items-center gap-1.5 min-w-0 text-xs text-[#A1A1AA] mt-0.5">
+                          <span className="truncate">{topMatch.artist}</span>
+                          {cardDur && (
+                            <>
+                              <span aria-hidden="true" className="shrink-0">·</span>
+                              <span className="shrink-0 font-mono tabular-nums text-[#D4D4D8]">
+                                {cardDur}
+                              </span>
+                            </>
+                          )}
+                        </div>
+                      );
+                    })()}
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onToggleLike(topMatch)}
+                  aria-label={
+                    isLiked
+                      ? `Hapus ${topMatch.title} dari lagu disukai`
+                      : `Sukai ${topMatch.title}`
+                  }
+                  className={`min-w-[38px] min-h-[38px] rounded-full flex items-center justify-center shrink-0 active:scale-[0.96] ${
+                    isLiked ? 'text-rose-400' : 'text-[#71717A] hover:text-[#F4F4F5]'
                   }`}
                 >
-                  {/* Clicking card/title area on an active track opens Full Player (never pauses) */}
-                  <button
-                    type="button"
-                    onClick={() =>
-                      isCurrent ? onOpenFullPlayer() : onPlayTrack(track, [])
-                    }
-                    aria-label={
-                      isCurrent
-                        ? `Buka pemutar penuh untuk ${track.title}`
-                        : `Putar ${track.title} oleh ${track.artist}`
-                    }
-                    className="flex items-center gap-3 flex-1 min-w-0 text-left min-h-[48px]"
-                  >
-                    <TrackArtwork
-                      src={track.artworkUrl}
-                      alt={track.title}
-                      className="w-12 h-12 rounded-xl shrink-0"
-                      iconSize={18}
-                    />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        {isCurrent && isPlaying && !isLoading && (
-                          <span className="flex items-end gap-[2px] h-3 shrink-0" aria-hidden="true">
-                            <span className="w-[2px] h-full bg-[#F4F4F5] rounded-full eq-bar-1" />
-                            <span className="w-[2px] h-full bg-[#F4F4F5] rounded-full eq-bar-2" />
-                            <span className="w-[2px] h-full bg-[#D4D4D8] rounded-full eq-bar-3" />
-                          </span>
-                        )}
-                        <p className="text-sm font-medium text-[#F4F4F5] truncate">
-                          {track.title}
-                        </p>
-                      </div>
-                      <p className="text-xs text-[#A1A1AA] truncate mt-0.5 tabular-nums">
-                        {track.artist} · {formatDuration(track.duration)}
-                        {idx === 0 ? ' · Teratas' : ''}
-                      </p>
-                    </div>
-                  </button>
+                  <Heart size={17} fill={isLiked ? 'currentColor' : 'none'} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSaveTrackToPlaylist(topMatch)}
+                  aria-label={`Simpan ${topMatch.title} ke playlist`}
+                  className="min-w-[38px] min-h-[38px] rounded-full flex items-center justify-center text-[#A1A1AA] hover:text-[#F4F4F5] shrink-0 active:scale-[0.96]"
+                >
+                  <Plus size={18} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => (isCurrent ? onTogglePlay() : onPlayTrack(topMatch, []))}
+                  aria-label={
+                    isCurrent && isPlaying ? `Jeda ${topMatch.title}` : `Putar ${topMatch.title}`
+                  }
+                  className="w-10 h-10 rounded-full bg-[#FFFFFF] text-[#000000] flex items-center justify-center shrink-0 active:scale-[0.96] transition-transform"
+                >
+                  {isCurrent && isLoading ? (
+                    <Loader2 size={15} className="animate-spin" />
+                  ) : isCurrent && isPlaying ? (
+                    <Pause size={15} fill="currentColor" />
+                  ) : (
+                    <Play size={15} fill="currentColor" className="ml-0.5" />
+                  )}
+                </button>
+              </div>
+            );
+          })()}
 
-                  {isCurrent && (
+          {secondaryResults.length > 0 && (
+            <div className="divide-y divide-white/[0.06]">
+              {secondaryResults.map((track, idx) => {
+                const isCurrent = currentTrack?.id === track.id;
+                const isLiked = likedTrackIds.has(track.id);
+                return (
+                  <div
+                    key={track.id}
+                    style={
+                      idx < 6
+                        ? ({ '--stagger-delay': `${idx * 25}ms` } as CSSProperties)
+                        : undefined
+                    }
+                    className={`flex items-center gap-1.5 py-2.5 perf-track-card transition-colors duration-150 ${
+                      idx < 6 ? 'animate-stagger-in' : ''
+                    } ${isCurrent ? 'bg-[#0D0D11] -mx-2 px-2 rounded-lg' : ''}`}
+                  >
                     <button
                       type="button"
-                      onClick={onTogglePlay}
-                      aria-label={isPlaying ? `Jeda ${track.title}` : `Putar ${track.title}`}
-                      className="min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center text-[#F4F4F5] hover:bg-white/10 active:scale-95 transition-all shrink-0"
+                      onClick={() => (isCurrent ? onOpenFullPlayer() : onPlayTrack(track, []))}
+                      aria-label={
+                        isCurrent
+                          ? `Buka pemutar penuh untuk ${track.title}`
+                          : `Putar ${track.title} oleh ${track.artist}`
+                      }
+                      className="flex items-center gap-3 flex-1 min-w-0 text-left min-h-[48px] active:scale-[0.98] transition-transform duration-150"
                     >
-                      {isLoading ? (
-                        <span className="flex items-center justify-center gap-0.5" aria-hidden="true">
-                          <span className="w-1 h-1 rounded-full bg-[#F4F4F5] micro-wave-dot" style={{ animationDelay: '0ms' }} />
-                          <span className="w-1 h-1 rounded-full bg-[#F4F4F5] micro-wave-dot" style={{ animationDelay: '150ms' }} />
-                          <span className="w-1 h-1 rounded-full bg-[#F4F4F5] micro-wave-dot" style={{ animationDelay: '300ms' }} />
-                        </span>
-                      ) : isPlaying ? (
-                        <Pause size={16} />
-                      ) : (
-                        <Play size={16} className="ml-0.5" />
-                      )}
+                      <TrackArtwork
+                        src={track.artworkUrl}
+                        alt={track.title}
+                        className="w-12 h-12 rounded-lg shrink-0"
+                        iconSize={17}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          {isCurrent && isPlaying && !isLoading && (
+                            <span className="flex items-end gap-[2px] h-3 shrink-0" aria-hidden="true">
+                              <span
+                                className="w-[2px] h-full rounded-full eq-bar-1"
+                                style={{ backgroundColor: 'var(--accent)' }}
+                              />
+                              <span
+                                className="w-[2px] h-full rounded-full eq-bar-2"
+                                style={{ backgroundColor: 'var(--accent)' }}
+                              />
+                              <span
+                                className="w-[2px] h-full rounded-full eq-bar-3"
+                                style={{ backgroundColor: 'var(--accent)' }}
+                              />
+                            </span>
+                          )}
+                          <p className="text-sm font-semibold tracking-[-0.02em] text-[#F4F4F5] truncate">
+                            {track.title}
+                          </p>
+                        </div>
+                        <p className="text-xs text-[#71717A] truncate mt-0.5">{track.artist}</p>
+                      </div>
                     </button>
-                  )}
 
-                  <button
-                    type="button"
-                    onClick={() => onToggleLike(track)}
-                    aria-label={
-                      isLiked
-                        ? `Hapus ${track.title} dari lagu disukai`
-                        : `Sukai ${track.title}`
-                    }
-                    className={`min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center transition-colors shrink-0 ${
-                      isLiked
-                        ? 'text-rose-400 hover:bg-white/10'
-                        : 'text-[#71717A] hover:text-[#F4F4F5] hover:bg-white/10'
-                    }`}
-                  >
-                    <Heart size={17} fill={isLiked ? 'currentColor' : 'none'} />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onSaveTrackToPlaylist(track)}
-                    aria-label={`Simpan ${track.title} ke playlist`}
-                    className="min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center text-[#A1A1AA] hover:text-[#F4F4F5] hover:bg-white/10 active:scale-95 transition-all shrink-0"
-                  >
-                    <Plus size={18} />
-                  </button>
-                </div>
-              );
-            })}
-          </div>
+                    {(() => {
+                      const cardDur = formatTrackCardDuration(track.duration);
+                      return cardDur ? (
+                        <span className="text-xs font-mono tabular-nums text-[#71717A] shrink-0 mr-1">
+                          {cardDur}
+                        </span>
+                      ) : null;
+                    })()}
+
+                    {isCurrent && (
+                      <button
+                        type="button"
+                        onClick={onTogglePlay}
+                        aria-label={isPlaying ? `Jeda ${track.title}` : `Putar ${track.title}`}
+                        className="min-w-[36px] min-h-[36px] rounded-full flex items-center justify-center text-[#F4F4F5] hover:bg-[#141418] active:scale-[0.96] transition-transform shrink-0"
+                      >
+                        {isLoading ? (
+                          <Loader2 size={15} className="animate-spin" />
+                        ) : isPlaying ? (
+                          <Pause size={16} />
+                        ) : (
+                          <Play size={16} className="ml-0.5" />
+                        )}
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => onToggleLike(track)}
+                      aria-label={
+                        isLiked
+                          ? `Hapus ${track.title} dari lagu disukai`
+                          : `Sukai ${track.title}`
+                      }
+                      className={`min-w-[36px] min-h-[36px] rounded-full flex items-center justify-center transition-colors shrink-0 active:scale-[0.96] ${
+                        isLiked
+                          ? 'text-rose-400 hover:bg-[#141418]'
+                          : 'text-[#71717A] hover:text-[#F4F4F5] hover:bg-[#141418]'
+                      }`}
+                    >
+                      <Heart size={16} fill={isLiked ? 'currentColor' : 'none'} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onSaveTrackToPlaylist(track)}
+                      aria-label={`Simpan ${track.title} ke playlist`}
+                      className="min-w-[36px] min-h-[36px] rounded-full flex items-center justify-center text-[#A1A1AA] hover:text-[#F4F4F5] hover:bg-[#141418] active:scale-[0.96] transition-transform shrink-0"
+                    >
+                      <Plus size={17} />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </section>
       ) : (
-        <div className="space-y-7">
-          {/* Recent Search History */}
+        <div className="space-y-6">
           {history.length > 0 && (
             <section className="space-y-2.5" aria-label="Riwayat pencarian">
               <div className="flex items-center justify-between">
-                <h2 className="text-sm font-semibold text-[#A1A1AA]">Pencarian Terakhir</h2>
+                <h2 className="text-xs font-semibold text-[#71717A] tracking-wide">
+                  Pencarian Terakhir
+                </h2>
                 <button
                   type="button"
                   onClick={onClearHistory}
-                  className="text-xs text-[#71717A] hover:text-[#F4F4F5] py-1 px-2"
+                  className="text-xs text-[#71717A] hover:text-[#F4F4F5] py-1 px-2 active:scale-[0.96]"
                 >
                   Hapus Semua
                 </button>
@@ -291,7 +423,7 @@ export const SearchView = memo(function SearchView({
                 {history.map((term) => (
                   <div
                     key={term}
-                    className="inline-flex items-center rounded-full bg-[#141418] border border-white/8 pl-3.5 pr-1.5 py-1"
+                    className="inline-flex items-center rounded-full bg-[#141418] pl-3.5 pr-1.5 py-1"
                   >
                     <button
                       type="button"
@@ -300,7 +432,7 @@ export const SearchView = memo(function SearchView({
                         onQueryChange(term);
                         onSearchSubmit(term);
                       }}
-                      className="text-xs font-medium text-[#E4E4E7] hover:text-white pr-1.5 py-1"
+                      className="text-xs font-medium text-[#E4E4E7] hover:text-white pr-1.5 py-1 active:scale-[0.96]"
                     >
                       {term}
                     </button>
@@ -318,90 +450,114 @@ export const SearchView = memo(function SearchView({
             </section>
           )}
 
-          {/* Kategori & Genre Grid */}
           <section className="space-y-3" aria-label="Kategori dan Genre">
-            <h2 className="text-base font-bold text-[#F4F4F5] tracking-tight">
+            <h2 className="text-[17px] font-bold tracking-[-0.025em] text-[#F4F4F5]">
               Kategori Suasana &amp; Genre
             </h2>
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-              {SEARCH_GENRE_CARDS.map((genre) => (
+            <div className="grid grid-cols-2 gap-2.5">
+              {SEARCH_GENRE_CARDS.map((genre, idx) => (
                 <button
                   key={genre.id}
                   type="button"
                   onClick={() => handleGenreClick(genre)}
-                  className={`group relative overflow-hidden rounded-2xl p-4 text-left border border-white/10 bg-gradient-to-br ${genre.gradient} min-h-[104px] flex flex-col justify-between hover:border-white/25 active:scale-[0.97] transition-all shadow-md perf-dial-card`}
+                  style={{
+                    backgroundImage: DUOTONE_GENRE_STYLES[idx % DUOTONE_GENRE_STYLES.length],
+                    ...(idx < 6 ? { '--stagger-delay': `${idx * 25}ms` } : {}),
+                  } as CSSProperties}
+                  className={`rounded-xl p-3.5 text-left min-h-[88px] flex flex-col justify-between active:scale-[0.96] transition-transform duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] perf-dial-card ${
+                    idx < 6 ? 'animate-stagger-in' : ''
+                  }`}
                 >
-                  <div
-                    aria-hidden="true"
-                    className="pointer-events-none absolute -right-4 -bottom-4 w-20 h-20 rounded-full bg-white/[0.06] group-hover:bg-white/[0.12] transition-colors"
-                  />
-                  <div className="relative z-10 space-y-1">
-                    <p className="text-sm sm:text-base font-bold text-[#F4F4F5] leading-snug">
-                      {genre.title}
-                    </p>
-                    <p className="text-xs text-[#D4D4D8]/85 line-clamp-2 leading-relaxed">
-                      {genre.subtitle}
-                    </p>
-                  </div>
+                  <p className="text-sm font-bold tracking-[-0.02em] text-[#F4F4F5] leading-snug">
+                    {genre.title}
+                  </p>
+                  <p className="text-[11px] text-[#A1A1AA] line-clamp-2 leading-relaxed mt-1">
+                    {genre.subtitle}
+                  </p>
                 </button>
               ))}
             </div>
           </section>
 
-          {/* Sedang Viral di TikTok */}
           {viralTracks.length > 0 && (
-            <section className="space-y-3" aria-label="Sedang Viral di TikTok">
-              <div className="flex items-center gap-2.5">
-                <ViralEmblem size={17} />
-                <h2 className="text-base font-bold text-[#F4F4F5] tracking-tight">
+            <section className="space-y-2" aria-label="Sedang Viral di TikTok">
+              <div className="flex items-center gap-2">
+                <ViralEmblem size={16} />
+                <h2 className="text-[17px] font-bold tracking-[-0.025em] text-[#F4F4F5]">
                   Sedang Viral di TikTok
                 </h2>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div className="divide-y divide-white/[0.06]">
                 {viralTracks.map((track, idx) => {
                   const isCurrent = currentTrack?.id === track.id;
+                  const rankStr = String(idx + 1).padStart(2, '0');
                   return (
                     <div
                       key={track.id}
-                      style={{ '--stagger-delay': `${idx * 35}ms` } as CSSProperties}
-                      className={`flex items-center gap-3 p-2.5 rounded-2xl animate-stagger-in perf-track-card active:scale-[0.96] transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                        isCurrent
-                          ? 'bg-[#1A1A22] ring-1 ring-white/25 shadow-lg'
-                          : 'surface-obsidian surface-obsidian-hover ring-1 ring-white/[0.05]'
-                      }`}
+                      style={
+                        idx < 6
+                          ? ({ '--stagger-delay': `${idx * 25}ms` } as CSSProperties)
+                          : undefined
+                      }
+                      className={`flex items-center gap-2.5 py-2.5 perf-track-card transition-colors duration-150 ${
+                        idx < 6 ? 'animate-stagger-in' : ''
+                      } ${isCurrent ? 'bg-[#0D0D11] -mx-2 px-2 rounded-lg' : ''}`}
                     >
                       <button
                         type="button"
                         onClick={() =>
                           isCurrent ? onOpenFullPlayer() : onPlayTrack(track, viralTracks)
                         }
-                        className="flex items-center gap-3 flex-1 min-w-0 text-left"
+                        className="flex items-center gap-3 flex-1 min-w-0 text-left min-h-[48px] active:scale-[0.98] transition-transform duration-150"
                       >
+                        <span
+                          className="w-6 text-xs font-mono font-semibold tabular-nums text-center shrink-0"
+                          style={{ color: isCurrent || idx < 3 ? 'var(--accent)' : '#71717A' }}
+                        >
+                          {rankStr}
+                        </span>
                         <TrackArtwork
                           src={track.artworkUrl}
                           alt={track.title}
-                          className="w-13 h-13 rounded-xl shrink-0"
-                          iconSize={20}
+                          className="w-12 h-12 rounded-lg shrink-0"
+                          iconSize={18}
                         />
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-1.5 min-w-0">
                             {isCurrent && isPlaying && !isLoading && (
                               <span className="flex items-end gap-[2px] h-3 shrink-0" aria-hidden="true">
-                                <span className="w-[2px] h-full bg-[#F4F4F5] rounded-full eq-bar-1" />
-                                <span className="w-[2px] h-full bg-[#F4F4F5] rounded-full eq-bar-2" />
-                                <span className="w-[2px] h-full bg-[#D4D4D8] rounded-full eq-bar-3" />
+                                <span
+                                  className="w-[2px] h-full rounded-full eq-bar-1"
+                                  style={{ backgroundColor: 'var(--accent)' }}
+                                />
+                                <span
+                                  className="w-[2px] h-full rounded-full eq-bar-2"
+                                  style={{ backgroundColor: 'var(--accent)' }}
+                                />
+                                <span
+                                  className="w-[2px] h-full rounded-full eq-bar-3"
+                                  style={{ backgroundColor: 'var(--accent)' }}
+                                />
                               </span>
                             )}
-                            <p className="text-sm font-semibold text-[#F4F4F5] truncate">
+                            <p className="text-[14px] font-semibold tracking-[-0.02em] text-[#F4F4F5] truncate">
                               {track.title}
                             </p>
                           </div>
-                          <p className="text-xs text-[#A1A1AA] truncate mt-0.5">
-                            {track.artist}
-                          </p>
+                          <p className="text-xs text-[#71717A] truncate mt-0.5">{track.artist}</p>
                         </div>
                       </button>
+
+                      {(() => {
+                        const cardDur = formatTrackCardDuration(track.duration);
+                        return cardDur ? (
+                          <span className="text-xs font-mono tabular-nums text-[#71717A] shrink-0">
+                            {cardDur}
+                          </span>
+                        ) : null;
+                      })()}
+
                       <button
                         type="button"
                         onClick={() =>
@@ -412,14 +568,10 @@ export const SearchView = memo(function SearchView({
                             ? `Jeda ${track.title}`
                             : `Putar cepat ${track.title}`
                         }
-                        className="w-10 h-10 rounded-full bg-[#F4F4F5] text-[#0A0A0C] flex items-center justify-center shrink-0 hover:bg-white active:scale-95 transition-all shadow-sm"
+                        className="min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center shrink-0 text-[#D4D4D8] hover:text-white hover:bg-[#141418] active:scale-[0.94] transition-[transform,background-color] duration-150"
                       >
                         {isCurrent && isLoading ? (
-                          <span className="flex items-center justify-center gap-0.5" aria-hidden="true">
-                            <span className="w-1 h-1 rounded-full bg-[#0A0A0C] micro-wave-dot" style={{ animationDelay: '0ms' }} />
-                            <span className="w-1 h-1 rounded-full bg-[#0A0A0C] micro-wave-dot" style={{ animationDelay: '150ms' }} />
-                            <span className="w-1 h-1 rounded-full bg-[#0A0A0C] micro-wave-dot" style={{ animationDelay: '300ms' }} />
-                          </span>
+                          <Loader2 size={15} className="animate-spin" />
                         ) : isCurrent && isPlaying ? (
                           <Pause size={15} />
                         ) : (

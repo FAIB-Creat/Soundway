@@ -2050,7 +2050,8 @@ export async function fetchTrackLyrics(
       cleanTitle,
       cleanArtist,
       cacheKey,
-      expectedDuration
+      expectedDuration,
+      signal
     ).finally(() => {
       if (inFlightLyricsRequests.get(cacheKey) === inFlight) {
         inFlightLyricsRequests.delete(cacheKey);
@@ -2145,7 +2146,8 @@ async function fetchTrackLyricsInternal(
   cleanTitle: string,
   cleanArtist: string,
   cacheKey: string,
-  expectedDuration?: number
+  expectedDuration?: number,
+  signal?: AbortSignal
 ): Promise<LyricsResult> {
   const hasExpectedDuration =
     typeof expectedDuration === 'number' && Number.isFinite(expectedDuration) && expectedDuration > 20;
@@ -2158,12 +2160,12 @@ async function fetchTrackLyricsInternal(
     (window.location.protocol === 'http:' || window.location.protocol === 'https:') &&
     !window.location.origin.includes('capacitor://');
 
-  if (isWebOrigin && cleanTitle) {
+  if (isWebOrigin && cleanTitle && !signal?.aborted) {
     try {
       const serverLyrics = await fetchJsonWithTimeout<LyricsResult>(
         '/api/lyrics-sync',
         5200,
-        undefined,
+        signal,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -2214,7 +2216,7 @@ async function fetchTrackLyricsInternal(
     }
   }
 
-  if (isAppIdlePaused()) {
+  if (signal?.aborted || isAppIdlePaused()) {
     return { syncedLines: [], plainLyrics: '', wordTimeline: [], wordLevelSource: 'none' };
   }
 

@@ -280,6 +280,14 @@ public class MusicPlaybackPlugin extends Plugin {
             intent.putExtra(MusicPlaybackService.EXTRA_NEXT_ARTWORK_URL, sanitizeArtworkUrl(call.getString("nextArtworkUrl", "")));
             intent.putExtra(MusicPlaybackService.EXTRA_NEXT_STREAM_URL, call.getString("nextStreamUrl", ""));
             intent.putExtra(MusicPlaybackService.EXTRA_NEXT_DURATION_MS, getLongArg(call, "nextDurationMs", 0L));
+            intent.putExtra(MusicPlaybackService.EXTRA_LANGUAGE_BUCKET, sanitizeText(call.getString("languageBucket", ""), "", 48));
+            intent.putExtra(MusicPlaybackService.EXTRA_SUB_REGION, sanitizeText(call.getString("subRegion", ""), "", 48));
+            intent.putExtra(MusicPlaybackService.EXTRA_SUB_GENRE, sanitizeText(call.getString("subGenre", ""), "", 64));
+            intent.putExtra(MusicPlaybackService.EXTRA_FORMAT_MODE, sanitizeText(call.getString("formatMode", ""), "", 48));
+            intent.putExtra(MusicPlaybackService.EXTRA_NEXT_LANGUAGE_BUCKET, sanitizeText(call.getString("nextLanguageBucket", ""), "", 48));
+            intent.putExtra(MusicPlaybackService.EXTRA_NEXT_SUB_REGION, sanitizeText(call.getString("nextSubRegion", ""), "", 48));
+            intent.putExtra(MusicPlaybackService.EXTRA_NEXT_SUB_GENRE, sanitizeText(call.getString("nextSubGenre", ""), "", 64));
+            intent.putExtra(MusicPlaybackService.EXTRA_NEXT_FORMAT_MODE, sanitizeText(call.getString("nextFormatMode", ""), "", 48));
             JSObject headersObj = call.getObject("headers");
             if (headersObj != null) {
                 String headersStr = headersObj.toString();
@@ -335,6 +343,10 @@ public class MusicPlaybackPlugin extends Plugin {
             intent.putExtra(MusicPlaybackService.EXTRA_DURATION_MS, durationMs);
             long sessionId = getLongArg(call, "sessionId", getLongArg(call, "playSessionId", 0L));
             intent.putExtra(MusicPlaybackService.EXTRA_SESSION_ID, sessionId);
+            intent.putExtra(MusicPlaybackService.EXTRA_LANGUAGE_BUCKET, sanitizeText(call.getString("languageBucket", ""), "", 48));
+            intent.putExtra(MusicPlaybackService.EXTRA_SUB_REGION, sanitizeText(call.getString("subRegion", ""), "", 48));
+            intent.putExtra(MusicPlaybackService.EXTRA_SUB_GENRE, sanitizeText(call.getString("subGenre", ""), "", 64));
+            intent.putExtra(MusicPlaybackService.EXTRA_FORMAT_MODE, sanitizeText(call.getString("formatMode", ""), "", 48));
             if (playing) {
                 startServiceSafely(context, intent);
             } else {
@@ -377,6 +389,10 @@ public class MusicPlaybackPlugin extends Plugin {
                 }
             }
             intent.putExtra(MusicPlaybackService.EXTRA_NEXT_DURATION_MS, durMs);
+            intent.putExtra(MusicPlaybackService.EXTRA_NEXT_LANGUAGE_BUCKET, sanitizeText(call.getString("languageBucket", ""), "", 48));
+            intent.putExtra(MusicPlaybackService.EXTRA_NEXT_SUB_REGION, sanitizeText(call.getString("subRegion", ""), "", 48));
+            intent.putExtra(MusicPlaybackService.EXTRA_NEXT_SUB_GENRE, sanitizeText(call.getString("subGenre", ""), "", 64));
+            intent.putExtra(MusicPlaybackService.EXTRA_NEXT_FORMAT_MODE, sanitizeText(call.getString("formatMode", ""), "", 48));
             JSObject headersObj = call.getObject("headers");
             if (headersObj != null) {
                 String headersStr = headersObj.toString();
@@ -536,6 +552,14 @@ public class MusicPlaybackPlugin extends Plugin {
             intent.putExtra(MusicPlaybackService.EXTRA_NEXT_STREAM_URL, call.getString("nextStreamUrl", ""));
             intent.putExtra(MusicPlaybackService.EXTRA_NEXT_DURATION_MS, getLongArg(call, "nextDurationMs", 0L));
             intent.putExtra(MusicPlaybackService.EXTRA_DEVICE_LABEL, sanitizeText(call.getString("deviceLabel", "Speaker Perangkat"), "Speaker Perangkat", 200));
+            intent.putExtra(MusicPlaybackService.EXTRA_LANGUAGE_BUCKET, sanitizeText(call.getString("languageBucket", ""), "", 48));
+            intent.putExtra(MusicPlaybackService.EXTRA_SUB_REGION, sanitizeText(call.getString("subRegion", ""), "", 48));
+            intent.putExtra(MusicPlaybackService.EXTRA_SUB_GENRE, sanitizeText(call.getString("subGenre", ""), "", 64));
+            intent.putExtra(MusicPlaybackService.EXTRA_FORMAT_MODE, sanitizeText(call.getString("formatMode", ""), "", 48));
+            intent.putExtra(MusicPlaybackService.EXTRA_NEXT_LANGUAGE_BUCKET, sanitizeText(call.getString("nextLanguageBucket", ""), "", 48));
+            intent.putExtra(MusicPlaybackService.EXTRA_NEXT_SUB_REGION, sanitizeText(call.getString("nextSubRegion", ""), "", 48));
+            intent.putExtra(MusicPlaybackService.EXTRA_NEXT_SUB_GENRE, sanitizeText(call.getString("nextSubGenre", ""), "", 64));
+            intent.putExtra(MusicPlaybackService.EXTRA_NEXT_FORMAT_MODE, sanitizeText(call.getString("nextFormatMode", ""), "", 48));
             JSObject headersObj = call.getObject("headers");
             if (headersObj != null) {
                 String headersStr = headersObj.toString();

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Disc3 } from 'lucide-react';
+import { resolveCoverDisplayUrl } from '../services/musicCatalog';
 
 interface TrackArtworkProps {
   src?: string;
@@ -20,10 +21,12 @@ export function TrackArtwork({
     setFailed(false);
   }, [src]);
 
-  if (!src || failed) {
+  const resolvedSrc = src ? resolveCoverDisplayUrl(src) : '';
+
+  if (!resolvedSrc || failed) {
     return (
       <div
-        className={`bg-gradient-to-br from-[#1C1C22] to-[#111115] flex items-center justify-center text-[#A1A1AA] border border-white/5 ${className}`}
+        className={`bg-[#141418] flex items-center justify-center text-[#71717A] ${className}`}
         aria-label={alt}
       >
         <Disc3 size={iconSize} strokeWidth={1.5} className="opacity-70" />
@@ -34,7 +37,7 @@ export function TrackArtwork({
   return (
     <img
       key={src}
-      src={src}
+      src={resolvedSrc}
       alt={alt}
       referrerPolicy="no-referrer"
       loading="lazy"
@@ -45,13 +48,58 @@ export function TrackArtwork({
   );
 }
 
-export function useAdaptiveGlowColor(artworkUrl?: string, fallbackColor = '#71717A'): string {
-  const [glowColor, setGlowColor] = useState(fallbackColor);
+const DEFAULT_ACCENT_HEX = '#E4E4EA';
+const accentExtractionCache = new Map<string, string>();
+
+export function hexToRgbTuple(hex: string): [number, number, number] {
+  const clean = hex.replace('#', '');
+  if (clean.length !== 6) return [228, 228, 234];
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) {
+    return [228, 228, 234];
+  }
+  return [r, g, b];
+}
+
+export function applyRootAccentTokens(hex: string): void {
+  if (typeof document === 'undefined') return;
+  const [r, g, b] = hexToRgbTuple(hex);
+  const root = document.documentElement.style;
+  root.setProperty('--accent', hex);
+  root.setProperty('--accent-soft', `rgba(${r}, ${g}, ${b}, 0.14)`);
+  root.setProperty('--accent-border', `rgba(${r}, ${g}, ${b}, 0.28)`);
+}
+
+export function useAdaptiveGlowColor(
+  artworkUrl?: string,
+  fallbackColor = DEFAULT_ACCENT_HEX,
+  trackKey?: string
+): string {
+  const safeFallback = /^#[0-9a-fA-F]{6}$/.test(fallbackColor)
+    ? fallbackColor
+    : DEFAULT_ACCENT_HEX;
+  const cacheKey = trackKey || artworkUrl || '';
+  const [glowColor, setGlowColor] = useState<string>(() => {
+    if (cacheKey && accentExtractionCache.has(cacheKey)) {
+      return accentExtractionCache.get(cacheKey)!;
+    }
+    return safeFallback;
+  });
 
   useEffect(() => {
-    setGlowColor(fallbackColor);
-    if (!artworkUrl || typeof window === 'undefined') return;
+    if (!artworkUrl || typeof window === 'undefined') {
+      setGlowColor(safeFallback);
+      return;
+    }
+    if (cacheKey && accentExtractionCache.has(cacheKey)) {
+      setGlowColor(accentExtractionCache.get(cacheKey)!);
+      return;
+    }
 
+    setGlowColor(safeFallback);
+    const resolvedSrc = resolveCoverDisplayUrl(artworkUrl) || artworkUrl;
     let cancelled = false;
     const img = new Image();
     img.crossOrigin = 'anonymous';
@@ -88,20 +136,27 @@ export function useAdaptiveGlowColor(artworkUrl?: string, fallbackColor = '#7171
         }
         if (weightSum > 0) {
           const toHex = (n: number) =>
-            Math.min(235, Math.max(64, Math.round(n))).toString(16).padStart(2, '0');
+            Math.min(238, Math.max(96, Math.round(n))).toString(16).padStart(2, '0');
           const hex = `#${toHex(r / weightSum)}${toHex(g / weightSum)}${toHex(b / weightSum)}`;
+          if (cacheKey) {
+            if (accentExtractionCache.size > 40) {
+              const oldest = accentExtractionCache.keys().next().value;
+              if (oldest !== undefined) accentExtractionCache.delete(oldest);
+            }
+            accentExtractionCache.set(cacheKey, hex);
+          }
           setGlowColor(hex);
         }
       } catch {
-        // CORS-tainted canvas falls back cleanly to fallbackColor
+        // Ignore CORS-tainted canvas and keep fallback
       }
     };
 
-    img.src = artworkUrl;
+    img.src = resolvedSrc;
     return () => {
       cancelled = true;
     };
-  }, [artworkUrl, fallbackColor]);
+  }, [cacheKey, artworkUrl, safeFallback]);
 
   return glowColor;
 }

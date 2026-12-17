@@ -12,6 +12,7 @@ import {
   deduplicateTracksByTitle,
   evictCatalogStreamCacheUrl,
   fetchExploreEraOrGenre,
+  fetchLiveHomeSnapshot,
   fetchPersonalizedRecommendations,
   fetchSmartAutoDjExpansion,
   filterUnplayedTracks,
@@ -19,12 +20,18 @@ import {
   HOME_SNAPSHOT_STORAGE_KEY,
   isCleanQualityTrack,
   LATIN_CATALOG_VERSION_KEY,
+  LIVE_HOME_FOREGROUND_STALE_MS,
+  LIVE_HOME_INTERVAL_MS,
+  LIVE_HOME_REFRESH_COOLDOWN_MS,
+  LIVE_HOME_RESUME_STALE_MS,
+  LIVE_HOME_STORAGE_KEY,
   normalizeTitleDedupeKey,
   prewarmNextTrackMetadataOnly,
   prewarmTopCoverArt,
   purgeLegacyStreamCaches,
   purgeStaleSearchCatalogCaches,
   readHomeSnapshotFromStorage,
+  readLiveHomeSnapshot,
   resolveFreshBackupStreams,
   resolveNextQueueStep,
   resolvePrevQueueStep,
@@ -35,13 +42,13 @@ import {
   VIRAL_DATA_VERSION_STORAGE_KEY,
   withGuaranteedTrackArtworks,
   type HomeEraId,
+  type LiveHomeSnapshot,
   type PersonalizedHomeShelves,
 } from './services/musicCatalog';
 import {
   buildCohesiveSmartQueue,
-  classifyTrackMusicalProfile,
+  classifyTrackDNA,
   countCohesiveUnplayedTracks,
-  detectLanguageRegion,
   extractCoreTitle,
   fetchCohesiveSmartNextCandidates,
   getUpcomingLookaheadTracks,
@@ -188,7 +195,7 @@ import { LibraryView } from './components/LibraryView';
 import { MiniPlayer } from './components/MiniPlayer';
 import { FullPlayer } from './components/FullPlayer';
 import { AmbientMeshGlow } from './components/AmbientMeshGlow';
-import { useAdaptiveGlowColor } from './components/TrackArtwork';
+import { applyRootAccentTokens, useAdaptiveGlowColor } from './components/TrackArtwork';
 import {
   SPLASH_SEEN_SESSION_KEY,
   StudioSplashScreen,
@@ -342,28 +349,50 @@ const CURATED_TOP_HITS: Track[] = withGuaranteedTrackArtworks(
 );
 
 const INITIAL_HOME_SNAPSHOT = readHomeSnapshotFromStorage();
+const INITIAL_LIVE_HOME_SNAPSHOT = readLiveHomeSnapshot();
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('beranda');
   const [selectedMood, setSelectedMood] = useState<MoodCategory>(
     () => INITIAL_HOME_SNAPSHOT?.selectedMood || 'Viral TikTok'
   );
+  const selectedMoodRef = useRef<MoodCategory>(selectedMood);
+  useEffect(() => {
+    selectedMoodRef.current = selectedMood;
+  }, [selectedMood]);
+
+  const liveHomeSnapshotRef = useRef<LiveHomeSnapshot | null>(INITIAL_LIVE_HOME_SNAPSHOT);
+  const lastLiveHomeSigRef = useRef<string>(INITIAL_LIVE_HOME_SNAPSHOT?.chartSignature || '');
+  const lastManualHomeRefreshAtRef = useRef<number>(0);
 
   const [homeTracks, setHomeTracks] = useState<Track[]>(() => {
+    const moodKey = INITIAL_HOME_SNAPSHOT?.selectedMood || 'Viral TikTok';
+    const liveMood = INITIAL_LIVE_HOME_SNAPSHOT?.moodTracks?.[moodKey];
+    if (liveMood && liveMood.length > 0) {
+      return liveMood;
+    }
     if (INITIAL_HOME_SNAPSHOT?.homeTracks && INITIAL_HOME_SNAPSHOT.homeTracks.length > 0) {
       return INITIAL_HOME_SNAPSHOT.homeTracks;
     }
-    const moodKey = INITIAL_HOME_SNAPSHOT?.selectedMood || 'Viral TikTok';
     return withGuaranteedTrackArtworks(
       STARTER_TRACKS_BY_MOOD[moodKey] || STARTER_TRACKS_BY_MOOD['Viral TikTok'] || []
     );
   });
   const [isHomeLoading] = useState(false);
+  const [isRefreshingHome, setIsRefreshingHome] = useState(false);
 
-  const [youtubeTrendingTracks] = useState<Track[]>(() =>
-    withGuaranteedTrackArtworks(STARTER_TRACKS_BY_MOOD['Viral TikTok'] || [])
+  const [youtubeTrendingTracks, setYoutubeTrendingTracks] = useState<Track[]>(() =>
+    INITIAL_LIVE_HOME_SNAPSHOT?.youtubeTrending &&
+    INITIAL_LIVE_HOME_SNAPSHOT.youtubeTrending.length > 0
+      ? INITIAL_LIVE_HOME_SNAPSHOT.youtubeTrending
+      : withGuaranteedTrackArtworks(STARTER_TRACKS_BY_MOOD['Viral TikTok'] || [])
   );
-  const [crossPlatformHitTracks] = useState<Track[]>(() => CURATED_TOP_HITS);
+  const [crossPlatformHitTracks, setCrossPlatformHitTracks] = useState<Track[]>(() =>
+    INITIAL_LIVE_HOME_SNAPSHOT?.crossPlatformHits &&
+    INITIAL_LIVE_HOME_SNAPSHOT.crossPlatformHits.length > 0
+      ? INITIAL_LIVE_HOME_SNAPSHOT.crossPlatformHits
+      : CURATED_TOP_HITS
+  );
 
   const [userTaste, setUserTaste] = useState<UserTasteProfile>(() => readUserTasteProfile());
   const userTasteRef = useRef<UserTasteProfile>(userTaste);
@@ -516,6 +545,7 @@ export default function App() {
         LATIN_CATALOG_VERSION_KEY,
         ARTWORK_CACHE_STORAGE_KEY,
         HOME_SNAPSHOT_STORAGE_KEY,
+        LIVE_HOME_STORAGE_KEY,
         'soundway_stream_cache_v466_complete',
         'soundway_audio_resolver_cache_v466',
       ]);
@@ -564,18 +594,128 @@ export default function App() {
     }
   }, []);
 
-  // Lock Home Viral TikTok & mood feeds permanently to curated authentic lists (never overwrite with random RSS/chart feeds)
   useEffect(() => {
-    const curatedForMood = withGuaranteedTrackArtworks(
-      STARTER_TRACKS_BY_MOOD[selectedMood] || STARTER_TRACKS_BY_MOOD['Viral TikTok'] || []
-    );
-    setHomeTracks(curatedForMood);
-    prewarmTopCoverArt(curatedForMood, 24);
-    if (!currentTrackRef.current && queueRef.current.length === 0 && curatedForMood.length > 0) {
+    const liveMoodList = liveHomeSnapshotRef.current?.moodTracks?.[selectedMood];
+    const resolvedForMood =
+      liveMoodList && liveMoodList.length > 0
+        ? liveMoodList
+        : withGuaranteedTrackArtworks(
+            STARTER_TRACKS_BY_MOOD[selectedMood] || STARTER_TRACKS_BY_MOOD['Viral TikTok'] || []
+          );
+    setHomeTracks(resolvedForMood);
+    prewarmTopCoverArt(resolvedForMood, 24);
+    if (!currentTrackRef.current && queueRef.current.length === 0 && resolvedForMood.length > 0) {
       currentQueueIndexRef.current = 0;
-      syncQueue(curatedForMood);
+      syncQueue(resolvedForMood);
     }
   }, [selectedMood, syncQueue]);
+
+  const applyLiveHomeSnapshot = useCallback(
+    (snapshot: LiveHomeSnapshot | null) => {
+      if (!snapshot) return;
+      liveHomeSnapshotRef.current = snapshot;
+      if (snapshot.chartSignature && snapshot.chartSignature === lastLiveHomeSigRef.current) {
+        return;
+      }
+      lastLiveHomeSigRef.current = snapshot.chartSignature;
+      const nextMoodList =
+        snapshot.moodTracks[selectedMoodRef.current] ||
+        snapshot.moodTracks['Viral TikTok'] ||
+        [];
+      if (nextMoodList.length > 0) {
+        setHomeTracks(nextMoodList);
+        if (!currentTrackRef.current && queueRef.current.length === 0) {
+          currentQueueIndexRef.current = 0;
+          syncQueue(nextMoodList);
+        }
+      }
+      if (snapshot.youtubeTrending.length > 0) {
+        setYoutubeTrendingTracks(snapshot.youtubeTrending);
+      }
+      if (snapshot.crossPlatformHits.length > 0) {
+        setCrossPlatformHitTracks(snapshot.crossPlatformHits);
+      }
+    },
+    [syncQueue]
+  );
+
+  const refreshLiveHomeCharts = useCallback(
+    async (reason: 'launch' | 'resume' | 'interval' | 'manual') => {
+      const now = Date.now();
+      const existing = liveHomeSnapshotRef.current ?? readLiveHomeSnapshot();
+      if (reason === 'manual') {
+        if (now - lastManualHomeRefreshAtRef.current < LIVE_HOME_REFRESH_COOLDOWN_MS) {
+          return;
+        }
+        lastManualHomeRefreshAtRef.current = now;
+        setIsRefreshingHome(true);
+      } else {
+        if (typeof document !== 'undefined' && document.hidden) {
+          return;
+        }
+        const staleMs =
+          reason === 'resume' ? LIVE_HOME_RESUME_STALE_MS : LIVE_HOME_FOREGROUND_STALE_MS;
+        if (existing && now - existing.fetchedAt < staleMs) {
+          return;
+        }
+      }
+      try {
+        const snapshot = await fetchLiveHomeSnapshot({
+          forceRefresh: reason === 'manual' || reason === 'interval',
+        });
+        applyLiveHomeSnapshot(snapshot);
+      } catch {
+        // retain existing cached snapshot
+      } finally {
+        if (reason === 'manual') {
+          setIsRefreshingHome(false);
+        }
+      }
+    },
+    [applyLiveHomeSnapshot]
+  );
+
+  useEffect(() => {
+    const launchTimer = window.setTimeout(() => {
+      void refreshLiveHomeCharts('launch');
+    }, 350);
+
+    let intervalId: number | null = null;
+    const startForegroundInterval = () => {
+      if (intervalId !== null || (typeof document !== 'undefined' && document.hidden)) return;
+      intervalId = window.setInterval(() => {
+        void refreshLiveHomeCharts('interval');
+      }, LIVE_HOME_INTERVAL_MS);
+    };
+    const stopForegroundInterval = () => {
+      if (intervalId !== null) {
+        window.clearInterval(intervalId);
+        intervalId = null;
+      }
+    };
+    const onVisibility = () => {
+      if (document.hidden) {
+        stopForegroundInterval();
+      } else {
+        startForegroundInterval();
+        void refreshLiveHomeCharts('resume');
+      }
+    };
+    const onResume = () => {
+      startForegroundInterval();
+      void refreshLiveHomeCharts('resume');
+    };
+
+    startForegroundInterval();
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('soundway:resume', onResume);
+    return () => {
+      window.clearTimeout(launchTimer);
+      stopForegroundInterval();
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('soundway:resume', onResume);
+    };
+  }, [refreshLiveHomeCharts]);
 
   // Personalized recommendations driven by real-time UserTasteProfile (+5 / -3 scoring)
   const prefSummary = useMemo(() => getTopPreferencesSummary(userTaste), [userTaste]);
@@ -1152,6 +1292,7 @@ export default function App() {
   const userIntentPlayRef = useRef(false);
   const shouldAutoPlayRef = useRef(false);
   const playAbortControllerRef = useRef<AbortController | null>(null);
+  const lyricsAbortControllerRef = useRef<AbortController | null>(null);
   const searchAbortControllerRef = useRef<AbortController | null>(null);
   const homeSnapshotTimerRef = useRef<number | null>(null);
   const pendingHomeSnapshotRef = useRef<Parameters<typeof saveHomeSnapshotToStorage>[0] | null>(
@@ -1194,6 +1335,7 @@ export default function App() {
       flushHomeSnapshotWrite();
       flushTasteProfileWrites();
       playAbortControllerRef.current?.abort();
+      lyricsAbortControllerRef.current?.abort();
       searchAbortControllerRef.current?.abort();
     };
   }, [flushHomeSnapshotWrite]);
@@ -1822,12 +1964,12 @@ export default function App() {
       ])
         .then(([smartRes, djRes]) => {
           if (contextId !== queueContextIdRef.current) return;
-          const seedRegion = detectLanguageRegion(seedTrack);
+          const seedBucket = classifyTrackDNA(seedTrack).languageBucket;
           const smartCandidates = smartRes.status === 'fulfilled' ? smartRes.value : [];
           const djExpanded = djRes.status === 'fulfilled' ? djRes.value.slice(1) : [];
           const mergedPool = deduplicateTracks([...smartCandidates, ...djExpanded]).filter(
             (t) =>
-              detectLanguageRegion(t) === seedRegion &&
+              classifyTrackDNA(t).languageBucket === seedBucket &&
               isHitQualityRadioTrack(t, seedTrack)
           );
           if (mergedPool.length === 0) return;
@@ -1910,6 +2052,10 @@ export default function App() {
     [topUpQueueTailInBackground]
   );
 
+  const refreshUpcomingQueueStreamsRef = useRef<
+    ((anchorTrack?: Track | null, activeList?: Track[], signal?: AbortSignal) => Promise<void>) | null
+  >(null);
+
   const startLockedTrackPlayback = useCallback(
     (
       track: Track,
@@ -1944,8 +2090,13 @@ export default function App() {
           if (!isBurstSkip && !queueIsCustomPlaylistRef.current && queueRef.current.length > 1) {
             const cooldownActive =
               skipResult.artistCooldownTriggered || skipResult.subGenreCooldownTriggered;
+            const nextBucket = classifyTrackDNA(track).languageBucket;
             const remainingPool = queueRef.current.filter(
-              (t) => t.id !== track.id && !(cooldownActive && isTrackInSessionCooldown(t))
+              (t) =>
+                t.id !== track.id &&
+                classifyTrackDNA(t).languageBucket === nextBucket &&
+                isHitQualityRadioTrack(t, track) &&
+                !(cooldownActive && isTrackInSessionCooldown(t))
             );
             const reranked = buildCohesiveSmartQueue(
               track,
@@ -1958,6 +2109,7 @@ export default function App() {
             currentQueueIndexRef.current = 0;
             syncQueue(reranked);
             void setUpNextQueue([]);
+            void refreshUpcomingQueueStreamsRef.current?.(track, reranked);
             if (cooldownActive || reranked.length - 1 < 6) {
               const pivotCtxId = queueContextIdRef.current;
               void fetchCohesiveSmartNextCandidates(
@@ -1974,18 +2126,28 @@ export default function App() {
                   const curIdx = currentQueueIndexRef.current;
                   const curUpcoming = queueRef.current.slice(Math.max(1, curIdx + 1));
                   const nonCooldownUpcoming = curUpcoming.filter(
-                    (t) => !isTrackInSessionCooldown(t)
+                    (t) =>
+                      classifyTrackDNA(t).languageBucket === nextBucket &&
+                      isHitQualityRadioTrack(t, track) &&
+                      !isTrackInSessionCooldown(t)
+                  );
+                  const filteredFresh = freshCands.filter(
+                    (t) =>
+                      classifyTrackDNA(t).languageBucket === nextBucket &&
+                      isHitQualityRadioTrack(t, track)
                   );
                   const merged = buildCohesiveSmartQueue(
                     track,
-                    [...nonCooldownUpcoming, ...freshCands],
+                    [...nonCooldownUpcoming, ...filteredFresh],
                     recentTrackIdsRef.current,
                     15,
                     recentCoreTitlesRef.current,
                     tasteProfileRef.current
                   ).slice(1);
                   if (merged.length > 0) {
-                    syncQueue([track, ...merged]);
+                    const updatedQueue = [track, ...merged];
+                    syncQueue(updatedQueue);
+                    void refreshUpcomingQueueStreamsRef.current?.(track, updatedQueue);
                   }
                 })
                 .catch(() => {});
@@ -2021,8 +2183,11 @@ export default function App() {
       const requestGen = ++playGenerationRef.current;
       const sessionId = ++playSessionIdRef.current;
       playAbortControllerRef.current?.abort();
+      lyricsAbortControllerRef.current?.abort();
       const controller = new AbortController();
       playAbortControllerRef.current = controller;
+      const lyricsController = new AbortController();
+      lyricsAbortControllerRef.current = lyricsController;
 
       const resolvedEffect = effectOverride ?? track.preferredEffect;
       playSessionRef.current = {
@@ -2142,15 +2307,17 @@ export default function App() {
           lyricsReadyPromise = fetchTrackLyrics(
             track.title,
             track.artist,
-            controller.signal,
+            lyricsController.signal,
             track.officialDuration || track.duration,
             initialIntroSkipSec
           )
             .then((res) => {
               if (
                 requestGen === playGenerationRef.current &&
+                !lyricsController.signal.aborted &&
                 !controller.signal.aborted &&
-                sessionId === playSessionIdRef.current
+                sessionId === playSessionIdRef.current &&
+                currentTrackRef.current?.id === track.id
               ) {
                 const postResolveShift = extractIntroSkipSec(currentTrackRef.current?.skipSegments);
                 const finalRes =
@@ -2469,7 +2636,7 @@ export default function App() {
         syncQueue(playlistQueue);
       } else {
         resetSessionVibe(track);
-        const seedRegion = detectLanguageRegion(track);
+        const seedBucket = classifyTrackDNA(track).languageBucket;
         const starterPool = Object.values(STARTER_TRACKS_BY_MOOD).flat();
         const rawPool = [
           ...(nextQueue && nextQueue.length > 0 ? nextQueue : []),
@@ -2480,7 +2647,7 @@ export default function App() {
           ...starterPool,
         ].filter(
           (t) =>
-            detectLanguageRegion(t) === seedRegion &&
+            classifyTrackDNA(t).languageBucket === seedBucket &&
             isHitQualityRadioTrack(t, track)
         );
         const smartQueueRaw = buildCohesiveSmartQueue(
@@ -2534,17 +2701,15 @@ export default function App() {
       const list = activeList ?? queueRef.current;
       if (!baseTrack || isAppIdlePaused()) return;
 
-      const currentRegion = detectLanguageRegion(baseTrack);
-      const isNativeBgPlaying =
-        isNativeAndroidPlatform() && typeof document !== 'undefined' && document.hidden;
-      const maxLookahead = isNativeBgPlaying ? 6 : 3;
+      const currentBucket = classifyTrackDNA(baseTrack).languageBucket;
+      const maxLookahead = isNativeAndroidPlatform() ? 6 : 3;
       const rawUpcoming = getUpcomingLookaheadTracks(baseTrack, list, 12);
       const upcomingTracks = (
         queueIsCustomPlaylistRef.current
           ? rawUpcoming
           : rawUpcoming.filter(
               (t) =>
-                detectLanguageRegion(t) === currentRegion &&
+                classifyTrackDNA(t).languageBucket === currentBucket &&
                 isHitQualityRadioTrack(t, baseTrack)
             )
       ).slice(0, maxLookahead);
@@ -2643,6 +2808,9 @@ export default function App() {
     },
     []
   );
+  useEffect(() => {
+    refreshUpcomingQueueStreamsRef.current = refreshUpcomingQueueStreams;
+  }, [refreshUpcomingQueueStreams]);
 
   // Pre-resolve up to 6 upcoming tracks sequentially (metadata-only, 0 audio bytes downloaded)
   // so background auto-advance survives long screen-off listening without WebView timers
@@ -2733,6 +2901,7 @@ export default function App() {
       const activeQueue = queueRef.current;
       const curIdx = currentQueueIndexRef.current;
       const upcoming = curIdx >= 0 ? activeQueue.slice(curIdx + 1) : activeQueue;
+      const currentBucket = classifyTrackDNA(current).languageBucket;
       const candidatePool = filterUnplayedTracks(
         current,
         [
@@ -2741,7 +2910,11 @@ export default function App() {
           ...viralTracksRef.current,
           ...homeTracksRef.current,
           ...likedTracksRef.current,
-        ],
+        ].filter(
+          (t) =>
+            classifyTrackDNA(t).languageBucket === currentBucket &&
+            isHitQualityRadioTrack(t, current)
+        ),
         playedTrackIdsRef.current,
         playedNormalizedTitlesRef.current
       );
@@ -2818,12 +2991,12 @@ export default function App() {
         ...likedTracksRef.current,
         ...starterPool,
       ];
-      const seedRegion = seedTrack ? detectLanguageRegion(seedTrack) : null;
+      const seedBucket = seedTrack ? classifyTrackDNA(seedTrack).languageBucket : null;
       const fallbackPool =
-        !queueIsCustomPlaylistRef.current && seedTrack && seedRegion
+        !queueIsCustomPlaylistRef.current && seedTrack && seedBucket
           ? rawFallbackPool.filter(
               (t) =>
-                detectLanguageRegion(t) === seedRegion &&
+                classifyTrackDNA(t).languageBucket === seedBucket &&
                 isHitQualityRadioTrack(t, seedTrack)
             )
           : rawFallbackPool;
@@ -2882,7 +3055,7 @@ export default function App() {
           .slice(Math.max(0, curIdx + 1))
           .filter(
             (t) =>
-              detectLanguageRegion(t) === seedRegion &&
+              classifyTrackDNA(t).languageBucket === seedBucket &&
               isHitQualityRadioTrack(t, seedTrack)
           );
         const pickedFromUpcoming = pickSmartNextTrack(
@@ -2934,15 +3107,15 @@ export default function App() {
                 recentCoreTitlesRef.current
               ) < 6;
           } else {
-            const sameRegionWrapIdx = activeQueue.findIndex(
+            const sameBucketWrapIdx = activeQueue.findIndex(
               (t) =>
                 t.id !== seedTrack.id &&
-                detectLanguageRegion(t) === seedRegion &&
+                classifyTrackDNA(t).languageBucket === seedBucket &&
                 isHitQualityRadioTrack(t, seedTrack)
             );
-            if (sameRegionWrapIdx >= 0) {
-              chosenTrack = activeQueue[sameRegionWrapIdx];
-              nextIndex = sameRegionWrapIdx;
+            if (sameBucketWrapIdx >= 0) {
+              chosenTrack = activeQueue[sameBucketWrapIdx];
+              nextIndex = sameBucketWrapIdx;
               shouldTopUpTail = true;
             } else {
               const ctxId = queueContextIdRef.current;
@@ -3417,6 +3590,7 @@ export default function App() {
       playGenerationRef.current += 1;
       playSessionIdRef.current = newSessionId;
       playAbortControllerRef.current?.abort();
+      lyricsAbortControllerRef.current?.abort();
       lastTrackDispatchAtRef.current = Date.now();
 
       const explicitlyPaused = nativeEvent.userExplicitlyPaused === true;
@@ -3497,6 +3671,10 @@ export default function App() {
       syncMediaSessionMetadata(hydratedTrack, resolvedPlaying);
       syncMediaSessionPosition(durSec, resolvedPosSec, 1);
 
+      activeTrackLyricsRef.current = [];
+      activeMatchedLyricDurationRef.current = undefined;
+      setActiveTrackLyrics([]);
+      setActiveMatchedLyricDuration(undefined);
       const cachedLyric = getCachedLyrics(hydratedTrack.title, hydratedTrack.artist);
       if (cachedLyric) {
         const shifted = shiftLyricsByIntroSkip(
@@ -3515,18 +3693,21 @@ export default function App() {
           durSec > 45 ? durSec : undefined
         );
       } else {
-        activeTrackLyricsRef.current = [];
-        activeMatchedLyricDurationRef.current = undefined;
-        setActiveTrackLyrics([]);
+        const lyricsController = new AbortController();
+        lyricsAbortControllerRef.current = lyricsController;
         void fetchTrackLyrics(
           hydratedTrack.title,
           hydratedTrack.artist,
-          undefined,
+          lyricsController.signal,
           durSec > 20 ? durSec : undefined,
           extractIntroSkipSec(hydratedTrack.skipSegments)
         )
           .then((res) => {
-            if (currentTrackRef.current?.id === hydratedTrack.id) {
+            if (
+              !lyricsController.signal.aborted &&
+              currentTrackRef.current?.id === hydratedTrack.id &&
+              playSessionIdRef.current === newSessionId
+            ) {
               activeTrackLyricsRef.current = res.syncedLines || [];
               setActiveTrackLyrics(res.syncedLines || []);
               setActiveMatchedLyricDuration(res.matchedDuration);
@@ -3682,7 +3863,7 @@ export default function App() {
       ? (idx >= 0 && queueRef.current[idx + 1] ? queueRef.current[idx + 1] : queueRef.current[0] || null)
       : getUpcomingLookaheadTracks(currentTrack, queueRef.current, 5).find(
           (t) =>
-            detectLanguageRegion(t) === detectLanguageRegion(currentTrack) &&
+            classifyTrackDNA(t).languageBucket === classifyTrackDNA(currentTrack).languageBucket &&
             isHitQualityRadioTrack(t, currentTrack)
         ) || null;
     const nextTrack = nextItem && nextItem.id !== currentTrack?.id ? nextItem : null;
@@ -3760,7 +3941,7 @@ export default function App() {
         ? (idx >= 0 && queueRef.current[idx + 1] ? queueRef.current[idx + 1] : queueRef.current[0] || null)
         : getUpcomingLookaheadTracks(track, queueRef.current, 5).find(
             (t) =>
-              detectLanguageRegion(t) === detectLanguageRegion(track) &&
+              classifyTrackDNA(t).languageBucket === classifyTrackDNA(track).languageBucket &&
               isHitQualityRadioTrack(t, track)
           ) || null;
       const nextTrack = nextItem && nextItem.id !== track.id ? nextItem : null;
@@ -3790,10 +3971,11 @@ export default function App() {
       }
       if (document.visibilityState === 'visible') {
         void refreshMeteredNetworkStatus();
-        void reconcileNativeAdvancedTrack();
-        if (currentTrackRef.current && (engineIsPlayingRef.current || userIntentPlayRef.current)) {
-          void refreshUpcomingQueueStreams(currentTrackRef.current, queueRef.current);
-        }
+        void reconcileNativeAdvancedTrack().then(() => {
+          if (currentTrackRef.current && (engineIsPlayingRef.current || userIntentPlayRef.current)) {
+            void refreshUpcomingQueueStreams(currentTrackRef.current, queueRef.current);
+          }
+        });
       }
     };
     const handleNativeResume = () => {
@@ -3802,10 +3984,11 @@ export default function App() {
         hidden: typeof document !== 'undefined' ? document.hidden : false,
       });
       void refreshMeteredNetworkStatus();
-      void reconcileNativeAdvancedTrack();
-      if (currentTrackRef.current && (engineIsPlayingRef.current || userIntentPlayRef.current)) {
-        void refreshUpcomingQueueStreams(currentTrackRef.current, queueRef.current);
-      }
+      void reconcileNativeAdvancedTrack().then(() => {
+        if (currentTrackRef.current && (engineIsPlayingRef.current || userIntentPlayRef.current)) {
+          void refreshUpcomingQueueStreams(currentTrackRef.current, queueRef.current);
+        }
+      });
     };
     const handlePageHide = () => {
       flushHomeSnapshotWrite();
@@ -3986,10 +4169,11 @@ export default function App() {
     });
     const unsubScreenState = registerNativeScreenStateListener((event) => {
       if (event.isScreenOn) {
-        void reconcileNativeAdvancedTrack();
-        if (currentTrackRef.current && (engineIsPlayingRef.current || userIntentPlayRef.current)) {
-          void refreshUpcomingQueueStreams(currentTrackRef.current, queueRef.current);
-        }
+        void reconcileNativeAdvancedTrack().then(() => {
+          if (currentTrackRef.current && (engineIsPlayingRef.current || userIntentPlayRef.current)) {
+            void refreshUpcomingQueueStreams(currentTrackRef.current, queueRef.current);
+          }
+        });
       }
     });
     return () => {
@@ -4285,8 +4469,28 @@ export default function App() {
 
   const activeGlowColor = useAdaptiveGlowColor(
     currentTrack?.artworkUrl,
-    currentTrack?.fallbackColor || '#71717A'
+    currentTrack?.fallbackColor || '#E4E4EA',
+    currentTrack?.id
   );
+
+  useEffect(() => {
+    applyRootAccentTokens(activeGlowColor);
+  }, [activeGlowColor]);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    document.documentElement.classList.toggle('soundway-paused', !engineState.isPlaying);
+  }, [engineState.isPlaying]);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const syncVisibility = () => {
+      document.documentElement.classList.toggle('soundway-hidden', document.hidden);
+    };
+    syncVisibility();
+    document.addEventListener('visibilitychange', syncVisibility);
+    return () => document.removeEventListener('visibilitychange', syncVisibility);
+  }, []);
 
   return (
     <ErrorBoundary>
@@ -4327,17 +4531,19 @@ export default function App() {
         >
           <div
             className={`relative z-10 w-full max-w-5xl mx-auto px-4 sm:px-6 ${
-              effectiveCapsule.showFloatingCapsule && !capsuleDismissedTemp && currentTrack
-                ? 'pt-16'
-                : 'pt-4 sm:pt-6'
+              activeTab === 'cari'
+                ? 'pt-0'
+                : effectiveCapsule.showFloatingCapsule && !capsuleDismissedTemp && currentTrack
+                ? 'pt-14'
+                : 'pt-4 sm:pt-5'
             } ${
               activeTab === 'beranda'
                 ? currentTrack
                   ? 'pb-12'
                   : 'pb-0'
                 : currentTrack
-                ? 'pb-44'
-                : 'pb-36'
+                ? 'pb-40'
+                : 'pb-28'
             }`}
           >
             <AnimatePresence mode="wait" initial={false}>
@@ -4367,6 +4573,8 @@ export default function App() {
                     isPlaying={engineState.isPlaying}
                     isLoading={engineState.isLoading}
                     isHomeLoading={isHomeLoading}
+                    isRefreshingHome={isRefreshingHome}
+                    onRefreshHome={() => void refreshLiveHomeCharts('manual')}
                     effect={engineState.effect}
                     deviceStatus={engineState.deviceStatus}
                     onPlayTrack={(track, list) => void handlePlayTrack(track, list)}
@@ -4408,6 +4616,9 @@ export default function App() {
                     onTogglePlay={handleTogglePlay}
                     onOpenFullPlayer={() => setFullPlayerOpen(true)}
                     onSaveTrackToPlaylist={(track) => setTrackToSave(track)}
+                    hasTopCapsule={Boolean(
+                      effectiveCapsule.showFloatingCapsule && !capsuleDismissedTemp && currentTrack
+                    )}
                   />
                 </motion.div>
               )}
@@ -4451,8 +4662,8 @@ export default function App() {
                 initial={{ opacity: 0, y: 18, scale: 0.96 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
                 exit={{ opacity: 0, y: 16, scale: 0.96 }}
-                transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
-                className="max-w-lg mx-auto px-3.5 pb-2.5 pointer-events-auto"
+                transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+                className="max-w-lg mx-auto px-3.5 pb-2 pointer-events-auto"
               >
                 <MiniPlayer
                   track={currentTrack}
@@ -4484,7 +4695,7 @@ export default function App() {
 
           <nav
             aria-label="Navigasi utama"
-            className="pointer-events-auto bg-[#000000]/95 border-t border-white/[0.06] pb-[env(safe-area-inset-bottom)]"
+            className="pointer-events-auto bg-[#000000] border-t border-white/[0.08] pb-[env(safe-area-inset-bottom)]"
           >
             <div className="max-w-lg mx-auto grid grid-cols-3 h-14">
               {(
@@ -4502,13 +4713,31 @@ export default function App() {
                     type="button"
                     onClick={() => setActiveTab(tab.id)}
                     aria-current={active ? 'page' : undefined}
-                    className={`flex flex-col items-center justify-center gap-0.5 transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.94] ${
-                      active ? 'text-[#F4F4F5]' : 'text-[#71717A] hover:text-[#A1A1AA]'
+                    className={`relative flex flex-col items-center justify-center gap-0.5 transition-[transform,color] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.95] ${
+                      active ? 'text-[#FFFFFF]' : 'text-[#6B6B76] hover:text-[#A1A1AA]'
                     }`}
                   >
-                    <Icon size={20} strokeWidth={active ? 2.2 : 1.7} />
-                    <span className="text-[11px] font-medium tracking-tight">
+                    <Icon
+                      size={19}
+                      strokeWidth={active ? 2.25 : 1.7}
+                      fill={active && tab.id === 'beranda' ? 'currentColor' : 'none'}
+                    />
+                    <span
+                      className={`text-[11px] tracking-tight ${
+                        active ? 'font-semibold text-[#FFFFFF]' : 'font-medium'
+                      }`}
+                    >
                       {tab.label}
+                    </span>
+                    <span className="h-[3px] flex items-center justify-center mt-0.5">
+                      {active && (
+                        <motion.span
+                          layoutId="bottom-nav-pill"
+                          transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+                          style={{ backgroundColor: 'var(--accent)' }}
+                          className="w-4 h-[2.5px] rounded-full"
+                        />
+                      )}
                     </span>
                   </button>
                 );
@@ -4539,6 +4768,7 @@ export default function App() {
                 }
                 effect={engineState.effect}
                 deviceStatus={engineState.deviceStatus}
+                glowColor={activeGlowColor}
                 isLiked={likedTrackIds.has(currentTrack.id)}
                 repeatMode={repeatMode}
                 lyricsTextSize={lyricsTextSize}
@@ -4682,15 +4912,18 @@ export default function App() {
               aria-label="Aktifkan Dynamic Island"
             >
               <motion.div
-                initial={{ y: 24, opacity: 0, scale: 0.97 }}
-                animate={{ y: 0, opacity: 1, scale: 1 }}
-                exit={{ y: 20, opacity: 0, scale: 0.97 }}
+                initial={{ transform: 'translate3d(0, 100%, 0)', opacity: 0.9 }}
+                animate={{ transform: 'translate3d(0, 0, 0)', opacity: 1 }}
+                exit={{ transform: 'translate3d(0, 100%, 0)', opacity: 0.9 }}
                 transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
                 onClick={(e) => e.stopPropagation()}
-                className="w-full max-w-sm rounded-3xl bg-[#0C0C0E] border border-white/10 p-5 shadow-[0_20px_48px_rgba(0,0,0,0.85)] space-y-4"
+                className="w-full max-w-sm rounded-t-[28px] sm:rounded-[28px] bg-[#0D0D12] border border-white/[0.08] p-5 pt-3 space-y-4"
               >
+                <div className="flex justify-center">
+                  <span className="w-10 h-1 rounded-full bg-white/25" aria-hidden="true" />
+                </div>
                 <div className="space-y-1.5">
-                  <h3 className="text-base font-semibold text-[#F4F4F5] tracking-tight">
+                  <h3 className="text-base font-semibold tracking-[-0.02em] text-[#F4F4F5]">
                     Aktifkan Dynamic Island
                   </h3>
                   <p className="text-xs text-[#A1A1AA] leading-relaxed">
@@ -4710,7 +4943,7 @@ export default function App() {
                       }
                       setOverlayPromptOpen(false);
                     }}
-                    className="min-h-[42px] px-4 rounded-xl bg-white/[0.06] text-xs font-semibold text-[#D4D4D8] hover:bg-white/[0.1] active:scale-[0.98] transition-all"
+                    className="min-h-[42px] px-4 rounded-xl bg-[#121216] border border-white/[0.08] text-xs font-semibold text-[#D4D4D8] hover:bg-[#1A1A22] active:scale-[0.97] transition-[transform,background-color]"
                   >
                     Nanti
                   </button>
@@ -4721,7 +4954,7 @@ export default function App() {
                       setOverlayPromptOpen(false);
                       void requestOverlayPermission();
                     }}
-                    className="min-h-[42px] px-4 rounded-xl bg-[#F4F4F5] text-xs font-semibold text-[#0A0A0C] hover:bg-white active:scale-[0.98] transition-all"
+                    className="min-h-[42px] px-4 rounded-xl bg-[#F4F4F5] text-xs font-semibold text-[#000000] hover:bg-white active:scale-[0.97] transition-transform"
                   >
                     Aktifkan Dynamic Island
                   </button>
@@ -4739,12 +4972,12 @@ export default function App() {
               initial={{ opacity: 0, y: -14, scale: 0.96 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: -10, scale: 0.96 }}
-              transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+              transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
               role="status"
               aria-live="polite"
               className="fixed top-16 left-0 right-0 z-[80] flex justify-center px-4 pointer-events-none"
             >
-              <div className="pointer-events-auto max-w-sm w-auto rounded-2xl bg-[#121215]/95 border border-white/15 px-4 py-2.5 shadow-[0_16px_40px_rgba(0,0,0,0.72)] flex items-center gap-2.5 text-xs font-medium text-[#F4F4F5]">
+              <div className="pointer-events-auto max-w-sm w-auto rounded-2xl bg-[#121216] border border-[var(--accent-border)] px-4 py-2.5 flex items-center gap-2.5 text-xs font-medium text-[#F4F4F5]">
                 <Headphones size={15} className="text-[#E4E4E7] shrink-0" aria-hidden="true" />
                 <span className="leading-snug">{audioToast}</span>
               </div>

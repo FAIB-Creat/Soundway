@@ -96,10 +96,10 @@ export function ReleaseUpdateSheet({
           aria-label={showUpdateView ? 'Pembaruan Soundway Tersedia' : 'Catatan Rilis Soundway'}
         >
           <motion.div
-            initial={{ y: '100%', opacity: 0.94 }}
-            animate={{ y: 0, opacity: 1 }}
-            exit={{ y: '100%', opacity: 0.94 }}
-            transition={{ duration: 0.3, ease: SHEET_EASE }}
+            initial={{ transform: 'translate3d(0, 100%, 0)' }}
+            animate={{ transform: 'translate3d(0, 0, 0)' }}
+            exit={{ transform: 'translate3d(0, 100%, 0)' }}
+            transition={{ duration: 0.24, ease: SHEET_EASE }}
             drag="y"
             dragControls={dragControls}
             dragListener={false}
@@ -112,12 +112,11 @@ export function ReleaseUpdateSheet({
               }
             }}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md max-h-[84dvh] rounded-t-3xl sm:rounded-3xl bg-[#0C0C0E] shadow-[0_-24px_64px_rgba(0,0,0,0.9)] flex flex-col overflow-hidden"
+            className="w-full max-w-md max-h-[84dvh] rounded-t-[28px] sm:rounded-[28px] bg-[#0D0D12] border-t sm:border border-white/[0.08] flex flex-col overflow-hidden"
           >
-            {/* Swipe Handle & Minimalist Header */}
             <div
               onPointerDown={(e) => dragControls.start(e)}
-              className="pt-3 pb-4 px-5 shrink-0 touch-none select-none cursor-grab active:cursor-grabbing"
+              className="pt-3 pb-4 px-5 shrink-0 touch-none select-none cursor-grab active:cursor-grabbing border-b border-white/[0.08]"
             >
               <button
                 type="button"
@@ -131,11 +130,11 @@ export function ReleaseUpdateSheet({
               {showUpdateView && availableRelease ? (
                 <div className="space-y-1">
                   <div className="flex items-center gap-2 text-xs text-[#A1A1AA] font-mono tabular-nums">
-                    <span className="text-[#FAF8F4] font-semibold">{availableRelease.tagName}</span>
+                    <span className="text-[#F4F4F5] font-semibold">{availableRelease.tagName}</span>
                     <span aria-hidden="true">·</span>
                     <span>Dari v{APP_VERSION}</span>
                   </div>
-                  <h3 className="text-lg font-bold text-[#F4F4F5] tracking-tight">
+                  <h3 className="text-lg font-bold tracking-[-0.025em] text-[#F4F4F5]">
                     Pembaruan Soundway Tersedia
                   </h3>
                 </div>
@@ -144,29 +143,28 @@ export function ReleaseUpdateSheet({
                   <div className="flex items-center gap-2 text-xs text-[#A1A1AA] font-mono tabular-nums">
                     <span>Soundway</span>
                     <span aria-hidden="true">·</span>
-                    <span className="text-[#FAF8F4]">v{APP_VERSION}</span>
+                    <span className="text-[#F4F4F5]">v{APP_VERSION}</span>
                     <span aria-hidden="true">·</span>
                     <span>{currentEntry?.date || 'Desember 2026'}</span>
                   </div>
-                  <h3 className="text-lg font-bold text-[#F4F4F5] tracking-tight">
+                  <h3 className="text-lg font-bold tracking-[-0.025em] text-[#F4F4F5]">
                     {currentEntry?.title || 'Catatan Rilis Soundway'}
                   </h3>
                 </div>
               )}
             </div>
 
-            {/* Clean Borderless Release Notes Body */}
-            <div className="flex-1 overflow-y-auto px-5 pb-5 space-y-5 no-scrollbar pb-[max(1.25rem,env(safe-area-inset-bottom))]">
+            <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5 no-scrollbar pb-[max(1.25rem,env(safe-area-inset-bottom))]">
               {showUpdateView && availableRelease ? (
                 <>
-                  <div className="rounded-2xl bg-[#141417] px-4 py-3.5 space-y-2.5">
+                  <div className="rounded-xl bg-[#15151B] px-4 py-3.5 space-y-2.5">
                     <p className="text-xs font-medium text-[#A1A1AA]">Catatan Pembaruan</p>
                     {availableRelease.notes.length > 0 ? (
                       <ul className="space-y-2 text-[13px] text-[#E4E4E7] leading-relaxed">
                         {availableRelease.notes.map((line, idx) => (
                           <li key={idx} className="flex items-start gap-2.5">
                             <span
-                              className="w-1.5 h-1.5 rounded-full bg-[#FAF8F4]/70 mt-2 shrink-0"
+                              className="w-1.5 h-1.5 rounded-full bg-[#F4F4F5]/70 mt-2 shrink-0"
                               aria-hidden="true"
                             />
                             <span>{line}</span>
@@ -181,21 +179,23 @@ export function ReleaseUpdateSheet({
                   </div>
 
                   {downloadProgress !== null && (
-                    <div className="rounded-2xl bg-[#141417] px-4 py-3.5 space-y-2">
+                    <div className="rounded-xl bg-[#15151B] px-4 py-3.5 space-y-2">
                       <div className="flex items-center justify-between text-xs">
                         <span className="text-[#E4E4E7] font-medium">
                           {downloadProgress >= 100
                             ? 'Menyiapkan pemasangan...'
                             : 'Mengunduh paket pembaruan...'}
                         </span>
-                        <span className="font-mono tabular-nums text-[#FAF8F4] font-semibold">
+                        <span className="font-mono tabular-nums text-[#F4F4F5] font-semibold">
                           {downloadProgress}%
                         </span>
                       </div>
                       <div className="w-full h-1.5 rounded-full bg-white/[0.1] overflow-hidden">
                         <div
-                          className="h-full rounded-full bg-[#FAF8F4] transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]"
-                          style={{ width: `${Math.max(4, downloadProgress)}%` }}
+                          className="h-full w-full origin-left rounded-full bg-[#F4F4F5] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]"
+                          style={{
+                            transform: `scaleX(${Math.max(0.04, Math.min(1, downloadProgress / 100))})`,
+                          }}
                         />
                       </div>
                     </div>
@@ -210,7 +210,7 @@ export function ReleaseUpdateSheet({
                       type="button"
                       onClick={onDeferUpdate}
                       disabled={downloadProgress !== null && downloadProgress < 100}
-                      className="col-span-2 min-h-[46px] rounded-2xl bg-[#141417] text-xs font-semibold text-[#D4D4D8] hover:text-[#F4F4F5] hover:bg-white/[0.08] transition-colors disabled:opacity-45"
+                      className="col-span-2 min-h-[46px] rounded-xl bg-[#15151B] text-xs font-semibold text-[#D4D4D8] hover:text-[#F4F4F5] hover:bg-[#1C1C24] transition-colors disabled:opacity-45 active:scale-[0.96]"
                     >
                       Tunda
                     </button>
@@ -218,7 +218,7 @@ export function ReleaseUpdateSheet({
                       type="button"
                       onClick={() => void handleStartInstall()}
                       disabled={downloadProgress !== null}
-                      className="col-span-3 min-h-[46px] rounded-2xl bg-[#FAF8F4] text-[#0A0A0C] text-xs font-semibold hover:bg-white active:scale-[0.98] transition-all flex items-center justify-center gap-2 disabled:opacity-60 whitespace-nowrap px-3"
+                      className="col-span-3 min-h-[46px] rounded-xl bg-[#FFFFFF] text-[#000000] text-xs font-semibold hover:bg-[#F4F4F5] active:scale-[0.96] transition-transform flex items-center justify-center gap-2 disabled:opacity-60 whitespace-nowrap px-3"
                     >
                       <Download size={15} aria-hidden="true" />
                       <span>Unduh &amp; Pasang Sekarang</span>
@@ -227,17 +227,16 @@ export function ReleaseUpdateSheet({
                 </>
               ) : (
                 <>
-                  {/* Subtle live update check status strip (unboxed) */}
-                  <div className="flex items-center justify-between gap-3 rounded-2xl bg-[#141417] px-4 py-3">
+                  <div className="flex items-center justify-between gap-3 rounded-xl bg-[#15151B] px-4 py-3">
                     <div className="flex items-center gap-2.5 text-xs text-[#E4E4E7] min-w-0">
                       {isChecking ? (
                         <RefreshCw
                           size={14}
-                          className="text-[#FAF8F4] animate-spin shrink-0"
+                          className="text-[#F4F4F5] animate-spin shrink-0"
                           aria-hidden="true"
                         />
                       ) : (
-                        <Check size={14} className="text-[#FAF8F4] shrink-0" aria-hidden="true" />
+                        <Check size={14} className="text-[#F4F4F5] shrink-0" aria-hidden="true" />
                       )}
                       <span className="truncate">
                         {isChecking
@@ -258,7 +257,6 @@ export function ReleaseUpdateSheet({
                     )}
                   </div>
 
-                  {/* Clean What's New list without stiff card borders */}
                   <div className="divide-y divide-white/[0.06]">
                     {CHANGELOG.map((entry) => (
                       <section key={entry.version} className="py-3.5 first:pt-1 space-y-2.5">
@@ -286,7 +284,7 @@ export function ReleaseUpdateSheet({
                   <button
                     type="button"
                     onClick={onClose}
-                    className="w-full min-h-[46px] rounded-2xl bg-[#141417] text-xs font-semibold text-[#F4F4F5] hover:bg-white/[0.08] transition-colors"
+                    className="w-full min-h-[46px] rounded-xl bg-[#15151B] text-xs font-semibold text-[#F4F4F5] hover:bg-[#1C1C24] transition-colors active:scale-[0.97]"
                   >
                     Tutup
                   </button>

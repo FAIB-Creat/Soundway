@@ -29,6 +29,7 @@ import {
   type UserTasteProfile,
 } from './preferences';
 import {
+  classifyTrackDNA,
   classifyTrackMusicalProfile,
   detectLanguageRegion,
   extractCoreTitle,
@@ -1267,7 +1268,7 @@ async function fetchPipedChartPlaylistTracks(
     for (const item of r.value) {
       if (CHART_MIX_BLOCKLIST_RE.test(`${item.title} ${item.artist}`)) continue;
       if (typeof item.duration === 'number' && item.duration > 0) {
-        if (item.duration <= 90 || item.duration > 600) continue;
+        if (item.duration < 75 || item.duration > 600) continue;
       }
       out.push(item);
     }
@@ -1314,9 +1315,9 @@ async function enrichChartCandidatesWithItunesCovers(
 
         if (bestMatch) {
           const finalDuration =
-            bestMatch.duration > 50
+            bestMatch.duration >= 75
               ? bestMatch.duration
-              : cand.duration && cand.duration > 90 && cand.duration <= 600
+              : cand.duration && cand.duration >= 75 && cand.duration <= 600
               ? cand.duration
               : bestMatch.duration;
           const track: Track = {
@@ -1334,7 +1335,7 @@ async function enrichChartCandidatesWithItunesCovers(
           cand.videoId &&
           cand.thumbnail &&
           typeof cand.duration === 'number' &&
-          cand.duration > 90 &&
+          cand.duration >= 75 &&
           cand.duration <= 600
         ) {
           const fallbackTrack: Track = {
@@ -1697,7 +1698,7 @@ export function isCleanQualityTrack(track: Track): boolean {
   ) {
     return false;
   }
-  if (typeof track.duration !== 'number' || track.duration <= 90 || track.duration > 480) {
+  if (typeof track.duration !== 'number' || track.duration < 75 || track.duration > 480) {
     return false;
   }
   if (!track.artworkUrl || !track.artworkUrl.startsWith('https://')) {
@@ -1795,7 +1796,7 @@ export function isCleanMultiChartCandidate(
   if (!cand.title.trim() || !cand.artist.trim()) return false;
   if (MULTI_CHART_ANTI_SPAM_RE.test(combined)) return false;
   if (typeof cand.duration === 'number' && cand.duration > 0) {
-    if (cand.duration < 110 || cand.duration > 420) return false;
+    if (cand.duration < 75 || cand.duration > 480) return false;
   }
   return true;
 }
@@ -1869,7 +1870,7 @@ export function mergeAndScoreMultiPlatformCharts(
 
     const safeRank = raw.rank > 0 ? raw.rank : 30;
     const safeDur =
-      typeof raw.duration === 'number' && raw.duration >= 110 && raw.duration <= 420
+      typeof raw.duration === 'number' && raw.duration >= 75 && raw.duration <= 480
         ? Math.round(raw.duration)
         : 0;
     const safeArt =
@@ -1918,6 +1919,15 @@ export function mergeAndScoreMultiPlatformCharts(
     }
   }
 
+  const stableTrackHash = (raw: string): string => {
+    let h = 2166136261;
+    for (let i = 0; i < raw.length; i++) {
+      h ^= raw.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return (h >>> 0).toString(36);
+  };
+
   const scored: ScoredConsensusEntry[] = [];
   for (const entries of buckets.values()) {
     for (const entry of entries) {
@@ -1938,9 +1948,9 @@ export function mergeAndScoreMultiPlatformCharts(
         score += Math.min(18, Math.log10(entry.listeners + 1) * 2.5);
       }
 
-      const idBase = `${entry.titleKey}::${entry.primaryArtistKey}`
-        .replace(/[^a-z0-9]+/g, '_')
-        .slice(0, 48);
+      const rawIdKey = `${entry.titleKey}::${entry.primaryArtistKey}`;
+      const asciiSlug = rawIdKey.replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+      const idBase = `${asciiSlug.slice(0, 32) || 'u'}_${stableTrackHash(rawIdKey)}`;
 
       const track: Track = {
         id: entry.videoId ? `chart_yt_${entry.videoId}` : `chart_${idBase}`,
@@ -1949,7 +1959,8 @@ export function mergeAndScoreMultiPlatformCharts(
         artworkUrl: entry.artworkUrl,
         streamUrl: '',
         source: entry.videoId ? 'piped' : 'itunes',
-        duration: entry.duration || 210,
+        duration: entry.duration,
+        ...(entry.duration > 0 ? { officialDuration: entry.duration } : {}),
         mood: 'Viral TikTok',
         searchQuery: `${entry.title} ${entry.artist}`.trim(),
         ...(entry.videoId ? { pipedVideoId: entry.videoId } : {}),
@@ -2070,7 +2081,7 @@ async function fetchYoutubeMusicTrendingIndonesia(): Promise<MultiPlatformRawCan
               const vid = m?.[1];
               const dur = typeof it.duration === 'number' ? Math.round(it.duration) : 0;
               if (!vid || !it.title) return null;
-              if (dur > 0 && (dur < 110 || dur > 420)) return null;
+              if (dur > 0 && (dur < 75 || dur > 480)) return null;
               return {
                 platform: 'youtube',
                 title: it.title,
@@ -2329,7 +2340,7 @@ async function fetchLastFmMultiPlatformCharts(): Promise<MultiPlatformRawCandida
 
 async function enrichTracksWithItunesHdMetadata(
   entries: ScoredConsensusEntry[],
-  maxCount = 20
+  maxCount = 26
 ): Promise<ScoredConsensusEntry[]> {
   const head = entries.slice(0, maxCount);
   const settled = await Promise.allSettled(
@@ -2339,7 +2350,7 @@ async function enrichTracksWithItunesHdMetadata(
         t.artworkUrl.includes('mzstatic.com') &&
         t.artworkUrl.includes('600x600bb') &&
         Boolean(t.releaseDate) &&
-        t.duration >= 110;
+        t.duration >= 75;
       if (alreadyHd) return entry;
 
       try {
@@ -2350,7 +2361,11 @@ async function enrichTracksWithItunesHdMetadata(
           url,
           CHART_SOURCE_TIMEOUT_MS
         );
-        if (!res.ok || !res.data) return isCleanQualityTrack(t) ? entry : null;
+        if (!res.ok || !res.data) {
+          return t.artworkUrl.startsWith('https://') && (t.duration === 0 || isCleanQualityTrack(t))
+            ? entry
+            : null;
+        }
         const itunesTracks = (Array.isArray(res.data.results) ? res.data.results : [])
           .map(normalizeItunesTrack)
           .filter((x): x is Track => x !== null);
@@ -2365,15 +2380,16 @@ async function enrichTracksWithItunesHdMetadata(
 
         if (bestMatch) {
           const finalDuration =
-            bestMatch.duration >= 110 && bestMatch.duration <= 420
+            bestMatch.duration >= 75 && bestMatch.duration <= 480
               ? bestMatch.duration
               : t.duration;
-          if (finalDuration < 110 || finalDuration > 420) return null;
+          if (finalDuration > 0 && (finalDuration < 75 || finalDuration > 480)) return null;
 
           const mergedTrack: Track = {
             ...bestMatch,
             artworkUrl: upgradeItunesArtwork(bestMatch.artworkUrl),
             duration: finalDuration,
+            ...(finalDuration > 0 ? { officialDuration: finalDuration } : {}),
             mood: 'Viral TikTok',
             ...(t.listeners ? { listeners: t.listeners } : {}),
           };
@@ -2392,7 +2408,13 @@ async function enrichTracksWithItunesHdMetadata(
         // fall through cleanly
       }
 
-      return isCleanQualityTrack(t) && t.duration >= 110 && t.duration <= 420 ? entry : null;
+      if (
+        t.artworkUrl.startsWith('https://') &&
+        (t.duration === 0 || (t.duration >= 75 && t.duration <= 480 && isCleanQualityTrack(t)))
+      ) {
+        return entry;
+      }
+      return null;
     })
   );
 
@@ -2412,6 +2434,11 @@ export const VIRAL_DATA_VERSION_STORAGE_KEY = 'soundway_viral_data_version_v1';
 export const LATIN_CATALOG_VERSION_KEY = 'soundway_latin_catalog_v2';
 export const ARTWORK_CACHE_STORAGE_KEY = 'soundway_artwork_cache_v1';
 export const HOME_SNAPSHOT_STORAGE_KEY = 'soundway_home_snapshot_v1';
+export const LIVE_HOME_STORAGE_KEY = 'soundway_live_home_v1';
+export const LIVE_HOME_FOREGROUND_STALE_MS = 20 * 60 * 1000;
+export const LIVE_HOME_RESUME_STALE_MS = 30 * 60 * 1000;
+export const LIVE_HOME_INTERVAL_MS = 45 * 60 * 1000;
+export const LIVE_HOME_REFRESH_COOLDOWN_MS = 60 * 1000;
 const COVER_CACHE_API_NAME = 'soundway-covers-v1';
 const FALLBACK_TRACK_ARTWORK_URL = '/icon-192.png';
 
@@ -2433,6 +2460,7 @@ const PRESERVED_USER_STORAGE_KEYS = new Set([
   LATIN_CATALOG_VERSION_KEY,
   ARTWORK_CACHE_STORAGE_KEY,
   HOME_SNAPSHOT_STORAGE_KEY,
+  LIVE_HOME_STORAGE_KEY,
 ]);
 
 export function purgeStaleSearchCatalogCaches(): boolean {
@@ -2532,6 +2560,76 @@ export function syncBrowserViralCacheVersion(dataVersion?: string): boolean {
   }
 }
 
+export interface LiveHomeSnapshot {
+  fetchedAt: number;
+  chartSignature: string;
+  moodTracks: Record<MoodCategory, Track[]>;
+  youtubeTrending: Track[];
+  crossPlatformHits: Track[];
+  allRankedTracks: Track[];
+}
+
+export function computeHomeChartSignature(tracks: Track[]): string {
+  const sigInput = tracks
+    .slice(0, 30)
+    .map((t) => `${t.id}:${normalizeMatchText(t.title)}:${extractPrimaryArtistKey(t.artist)}`)
+    .join('|');
+  let h = 2166136261;
+  for (let i = 0; i < sigInput.length; i++) {
+    h ^= sigInput.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return `live_${(h >>> 0).toString(36)}_${tracks.length}`;
+}
+
+export function readLiveHomeSnapshot(): LiveHomeSnapshot | null {
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(LIVE_HOME_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<LiveHomeSnapshot>;
+    if (!parsed || typeof parsed.fetchedAt !== 'number' || !parsed.moodTracks) {
+      return null;
+    }
+    const sanitizeList = (list: unknown): Track[] =>
+      Array.isArray(list) ? withGuaranteedTrackArtworks(list as Track[]) : [];
+    const moodTracks: Record<MoodCategory, Track[]> = {
+      'Viral TikTok': sanitizeList(parsed.moodTracks['Viral TikTok']),
+      Senang: sanitizeList(parsed.moodTracks['Senang']),
+      Bersantai: sanitizeList(parsed.moodTracks['Bersantai']),
+      'Jedag-Jedug': sanitizeList(parsed.moodTracks['Jedag-Jedug']),
+    };
+    if (moodTracks['Viral TikTok'].length === 0) {
+      return null;
+    }
+    const youtubeTrending = sanitizeList(parsed.youtubeTrending);
+    const crossPlatformHits = sanitizeList(parsed.crossPlatformHits);
+    const allRankedTracks = sanitizeList(parsed.allRankedTracks);
+    return {
+      fetchedAt: parsed.fetchedAt,
+      chartSignature:
+        typeof parsed.chartSignature === 'string' && parsed.chartSignature
+          ? parsed.chartSignature
+          : computeHomeChartSignature([...moodTracks['Viral TikTok'], ...crossPlatformHits]),
+      moodTracks,
+      youtubeTrending,
+      crossPlatformHits,
+      allRankedTracks: allRankedTracks.length > 0 ? allRankedTracks : moodTracks['Viral TikTok'],
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveLiveHomeSnapshot(snapshot: LiveHomeSnapshot): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(LIVE_HOME_STORAGE_KEY, JSON.stringify(snapshot));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 function getCuratedViralFallbackTracks(): Track[] {
   return withGuaranteedTrackArtworks(STARTER_TRACKS_BY_MOOD['Viral TikTok'] || []);
 }
@@ -2547,31 +2645,419 @@ function getCuratedTopHitsTracks(): Track[] {
   );
 }
 
-export async function fetchBackendViralTikTok(_forceRefresh = false): Promise<Track[]> {
-  return getCuratedViralFallbackTracks();
+async function fetchAppleMusicMostPlayedIndonesia(): Promise<MultiPlatformRawCandidate[]> {
+  try {
+    const res = await fetchJsonWithTimeout<{
+      feed?: {
+        results?: Array<{
+          name?: string;
+          artistName?: string;
+          artworkUrl100?: string;
+          releaseDate?: string;
+        }>;
+      };
+    }>('https://rss.marketingtools.apple.com/api/v2/id/music/most-played/25/songs.json', 4500);
+    if (!res.ok || !res.data?.feed?.results) return [];
+    return res.data.feed.results
+      .map((item, idx): MultiPlatformRawCandidate | null => {
+        const title = item.name?.trim() || '';
+        const artist = item.artistName?.trim() || '';
+        if (!title || !artist) return null;
+        return {
+          platform: 'apple',
+          title,
+          artist,
+          rank: idx + 1,
+          artworkUrl: item.artworkUrl100 ? upgradeItunesArtwork(item.artworkUrl100) : '',
+          releaseDate: item.releaseDate,
+        };
+      })
+      .filter((x): x is MultiPlatformRawCandidate => x !== null);
+  } catch {
+    return [];
+  }
 }
 
-export async function fetchMultiPlatformCharts(_options?: {
+async function fetchItunesUsTopSongs(limit = 20): Promise<MultiPlatformRawCandidate[]> {
+  try {
+    const res = await fetchJsonWithTimeout<{
+      feed?: {
+        entry?: Array<{
+          ['im:name']?: { label?: string };
+          ['im:artist']?: { label?: string };
+          ['im:image']?: Array<{ label?: string }>;
+          ['im:releaseDate']?: { label?: string };
+        }>;
+      };
+    }>(`https://itunes.apple.com/us/rss/topsongs/limit=${limit}/json`, 4500);
+    if (!res.ok || !res.data) return [];
+    const entries = Array.isArray(res.data?.feed?.entry) ? res.data.feed.entry : [];
+    return entries
+      .map((entry, idx): MultiPlatformRawCandidate | null => {
+        const title = entry['im:name']?.label?.trim() || '';
+        const artist = entry['im:artist']?.label?.trim() || '';
+        if (!title || !artist) return null;
+        const imgs = Array.isArray(entry['im:image']) ? entry['im:image'] : [];
+        const rawThumb = imgs[imgs.length - 1]?.label || '';
+        return {
+          platform: 'apple',
+          title,
+          artist,
+          rank: idx + 10,
+          artworkUrl: rawThumb ? upgradeItunesArtwork(rawThumb) : '',
+          releaseDate: entry['im:releaseDate']?.label,
+        };
+      })
+      .filter((x): x is MultiPlatformRawCandidate => x !== null);
+  } catch {
+    return [];
+  }
+}
+
+async function fetchDeezerViralIndonesiaSearch(): Promise<MultiPlatformRawCandidate[]> {
+  try {
+    const yearNow = new Date().getFullYear();
+    const tracks = await searchDeezerTracks(`viral tiktok indonesia ${yearNow}`, 20);
+    return tracks.map((t, idx) => ({
+      platform: 'deezer',
+      title: t.title,
+      artist: t.artist,
+      duration: t.duration,
+      rank: idx + 1,
+      artworkUrl: t.artworkUrl,
+    }));
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchMultiPlatformCharts(options?: {
   forceRefresh?: boolean;
   onBackgroundUpdate?: (fresh: MultiPlatformChartsResult) => void;
 }): Promise<MultiPlatformChartsResult> {
-  const viral = getCuratedViralFallbackTracks();
-  const topHits = getCuratedTopHitsTracks();
-  const now = Date.now();
-  return {
-    consensusTop9: viral.slice(0, 9),
-    youtubeTrending: viral,
-    crossPlatformHits: topHits,
-    allRankedTracks: viral,
-    updatedAt: now,
-    expiresAt: now + MULTI_CHART_CACHE_TTL_MS,
-  };
+  const stored = readStoredMultiCharts();
+  if (!options?.forceRefresh && stored && !stored.isExpired) {
+    return stored.data;
+  }
+
+  if (options?.forceRefresh || !stored) {
+    if (inFlightMultiCharts) {
+      return await inFlightMultiCharts;
+    }
+    inFlightMultiCharts = (async (): Promise<MultiPlatformChartsResult> => {
+      const [
+        appleIdRes,
+        appleMostRes,
+        appleUsRes,
+        deezerChartRes,
+        deezerViralRes,
+        ytRes,
+        lastFmRes,
+      ] = await Promise.allSettled([
+        fetchAppleItunesTop30Indonesia(30),
+        fetchAppleMusicMostPlayedIndonesia(),
+        fetchItunesUsTopSongs(20),
+        fetchDeezerTopChart(),
+        fetchDeezerViralIndonesiaSearch(),
+        fetchYoutubeMusicTrendingIndonesia(),
+        fetchLastFmMultiPlatformCharts(),
+      ]);
+
+      const rawCandidates: MultiPlatformRawCandidate[] = [
+        ...(appleIdRes.status === 'fulfilled' ? appleIdRes.value : []),
+        ...(appleMostRes.status === 'fulfilled' ? appleMostRes.value : []),
+        ...(appleUsRes.status === 'fulfilled' ? appleUsRes.value : []),
+        ...(deezerChartRes.status === 'fulfilled' ? deezerChartRes.value : []),
+        ...(deezerViralRes.status === 'fulfilled' ? deezerViralRes.value : []),
+        ...(ytRes.status === 'fulfilled' ? ytRes.value : []),
+        ...(lastFmRes.status === 'fulfilled' ? lastFmRes.value : []),
+      ];
+
+      if (rawCandidates.length === 0) {
+        if (stored?.data) return stored.data;
+        const viralFallback = getCuratedViralFallbackTracks();
+        const topFallback = getCuratedTopHitsTracks();
+        const now = Date.now();
+        return {
+          consensusTop9: viralFallback.slice(0, 9),
+          youtubeTrending: viralFallback,
+          crossPlatformHits: topFallback,
+          allRankedTracks: viralFallback,
+          updatedAt: now,
+          expiresAt: now + 5 * 60 * 1000,
+        };
+      }
+
+      const scored = mergeAndScoreMultiPlatformCharts(rawCandidates);
+      const enriched = await enrichTracksWithItunesHdMetadata(scored, 28);
+      const liveRanked = withGuaranteedTrackArtworks(
+        deduplicateTracksByTitle(enriched.map((e) => e.track))
+      );
+
+      if (liveRanked.length < 4) {
+        if (stored?.data) return stored.data;
+        const viralFallback = getCuratedViralFallbackTracks();
+        const topFallback = getCuratedTopHitsTracks();
+        const now = Date.now();
+        return {
+          consensusTop9: viralFallback.slice(0, 9),
+          youtubeTrending: viralFallback,
+          crossPlatformHits: topFallback,
+          allRankedTracks: viralFallback,
+          updatedAt: now,
+          expiresAt: now + 5 * 60 * 1000,
+        };
+      }
+
+      const ytOnly = withGuaranteedTrackArtworks(
+        deduplicateTracksByTitle(
+          enriched.filter((e) => e.platforms.includes('youtube')).map((e) => e.track)
+        )
+      );
+      const multiPlat = withGuaranteedTrackArtworks(
+        deduplicateTracksByTitle(
+          enriched.filter((e) => e.platforms.length >= 2).map((e) => e.track)
+        )
+      );
+
+      const seenViral = new Set<string>();
+      const seenCoreViral = new Set<string>();
+      const consensusTop9 = filterDistinctHomeTracks(liveRanked, seenViral, seenCoreViral, 9);
+      const youtubeTrending = ytOnly.length >= 4 ? ytOnly.slice(0, 15) : liveRanked.slice(0, 15);
+      const crossPlatformHits = filterDistinctHomeTracks(
+        multiPlat.length >= 6 ? multiPlat : liveRanked,
+        new Set<string>(),
+        new Set<string>(),
+        15
+      );
+
+      const now = Date.now();
+      const result: MultiPlatformChartsResult = {
+        consensusTop9,
+        youtubeTrending,
+        crossPlatformHits: crossPlatformHits.length > 0 ? crossPlatformHits : liveRanked.slice(0, 12),
+        allRankedTracks: liveRanked,
+        updatedAt: now,
+        expiresAt: now + MULTI_CHART_CACHE_TTL_MS,
+      };
+      saveStoredMultiCharts(result);
+      lastViralCacheMeta = {
+        updatedAt: now,
+        expiresAt: result.expiresAt,
+        dataVersion: computeHomeChartSignature(liveRanked),
+      };
+      prewarmTopCoverArt(liveRanked, 16);
+      return result;
+    })().finally(() => {
+      inFlightMultiCharts = null;
+    });
+    return await inFlightMultiCharts;
+  }
+
+  // Stale-while-revalidate when expired cache is returned immediately
+  void fetchMultiPlatformCharts({ forceRefresh: true }).then((fresh) => {
+    options?.onBackgroundUpdate?.(fresh);
+  });
+  return stored.data;
 }
 
-export async function fetchLiveViralCharts(mood: MoodCategory = 'Viral TikTok'): Promise<Track[]> {
+export async function fetchBackendViralTikTok(forceRefresh = false): Promise<Track[]> {
+  if (!forceRefresh && inFlightViralTikTok) {
+    return await inFlightViralTikTok;
+  }
+  const task = fetchMultiPlatformCharts({ forceRefresh }).then((res) =>
+    res.allRankedTracks.length > 0 ? res.allRankedTracks : res.consensusTop9
+  );
+  inFlightViralTikTok = task.finally(() => {
+    if (inFlightViralTikTok === task) inFlightViralTikTok = null;
+  });
+  return await task;
+}
+
+async function fetchLiveMoodCategoryTracks(
+  mood: MoodCategory,
+  chartsResult?: MultiPlatformChartsResult
+): Promise<Track[]> {
+  const yearNow = new Date().getFullYear();
+  if (mood === 'Viral TikTok') {
+    const charts = chartsResult || (await fetchMultiPlatformCharts());
+    const tracks = charts.allRankedTracks.length > 0 ? charts.allRankedTracks : charts.consensusTop9;
+    return withGuaranteedTrackArtworks(tracks.map((t) => ({ ...t, mood: 'Viral TikTok' }))).slice(0, 15);
+  }
+
+  let queryTerms: string[];
+  let allowYearMin = 2016;
+  if (mood === 'Senang') {
+    queryTerms = [
+      `pop upbeat indonesia hits ${yearNow}`,
+      'top pop hits feel good upbeat',
+      'lagu indonesia ceria populer',
+    ];
+  } else if (mood === 'Bersantai') {
+    queryTerms = [
+      `indie akustik santai indonesia ${yearNow}`,
+      'lagu galau chill indonesia populer',
+      'chill acoustic r&b pop hits',
+    ];
+  } else {
+    allowYearMin = 2018;
+    queryTerms = [
+      `dj remix viral tiktok ${yearNow}`,
+      'jedag jedug breakbeat bass horeg',
+      'funkot dj remix indonesia',
+    ];
+  }
+
+  const [itSettled, dzRes, pipedRes] = await Promise.all([
+    Promise.allSettled(queryTerms.map((q) => searchItunesMetadata(q, 10, 'ID'))),
+    searchDeezerTracks(queryTerms[0], 15).catch(() => [] as Track[]),
+    mood === 'Jedag-Jedug' ? searchPiped(queryTerms[0], 8).catch(() => [] as Track[]) : Promise.resolve([] as Track[]),
+  ]);
+
+  const lists: Track[][] = [];
+  for (const r of itSettled) {
+    if (r.status === 'fulfilled' && r.value.length > 0) {
+      lists.push(filterCleanIndonesianTracks(r.value, allowYearMin));
+    }
+  }
+  if (dzRes.length > 0) {
+    lists.push(dzRes.filter((t) => isCleanQualityTrack(t)));
+  }
+  if (pipedRes.length > 0) {
+    lists.push(pipedRes.filter((t) => isCleanQualityTrack(t)));
+  }
+
+  const ranked = deduplicateTracksByTitle(rankTracksByRecencyAndPopularity(lists, mood)).slice(0, 15);
+  if (ranked.length >= 4) {
+    return withGuaranteedTrackArtworks(ranked);
+  }
+  return [];
+}
+
+export async function fetchLiveViralCharts(
+  mood: MoodCategory = 'Viral TikTok',
+  forceRefresh = false
+): Promise<Track[]> {
+  if (!forceRefresh) {
+    const cachedMood = moodChartCache.get(mood);
+    if (cachedMood && cachedMood.expiresAt > Date.now() && cachedMood.tracks.length >= 4) {
+      return cachedMood.tracks;
+    }
+    const snap = readLiveHomeSnapshot();
+    if (
+      snap &&
+      Date.now() - snap.fetchedAt < LIVE_HOME_FOREGROUND_STALE_MS &&
+      snap.moodTracks[mood]?.length >= 4
+    ) {
+      return snap.moodTracks[mood];
+    }
+  }
+
+  const live = await fetchLiveMoodCategoryTracks(mood);
+  if (live.length >= 4) {
+    moodChartCache.set(mood, { tracks: live, expiresAt: Date.now() + CHART_CACHE_TTL_MS });
+    return live;
+  }
+
+  const snap = readLiveHomeSnapshot();
+  if (snap && snap.moodTracks[mood]?.length > 0) {
+    return snap.moodTracks[mood];
+  }
   return withGuaranteedTrackArtworks(
     STARTER_TRACKS_BY_MOOD[mood] || STARTER_TRACKS_BY_MOOD['Viral TikTok'] || []
   );
+}
+
+let inFlightLiveHomeFetch: Promise<LiveHomeSnapshot | null> | null = null;
+
+export async function fetchLiveHomeSnapshot(options?: {
+  forceRefresh?: boolean;
+}): Promise<LiveHomeSnapshot | null> {
+  const existing = readLiveHomeSnapshot();
+  if (
+    !options?.forceRefresh &&
+    existing &&
+    Date.now() - existing.fetchedAt < LIVE_HOME_FOREGROUND_STALE_MS
+  ) {
+    return existing;
+  }
+
+  if (inFlightLiveHomeFetch) {
+    return await inFlightLiveHomeFetch;
+  }
+
+  inFlightLiveHomeFetch = (async (): Promise<LiveHomeSnapshot | null> => {
+    try {
+      const charts = await fetchMultiPlatformCharts({ forceRefresh: options?.forceRefresh });
+      const [senang, bersantai, jj] = await Promise.all([
+        fetchLiveMoodCategoryTracks('Senang', charts),
+        fetchLiveMoodCategoryTracks('Bersantai', charts),
+        fetchLiveMoodCategoryTracks('Jedag-Jedug', charts),
+      ]);
+
+      const viralTracks = withGuaranteedTrackArtworks(
+        (charts.allRankedTracks.length > 0 ? charts.allRankedTracks : charts.consensusTop9).map((t) => ({
+          ...t,
+          mood: 'Viral TikTok' as MoodCategory,
+        }))
+      );
+
+      if (viralTracks.length < 4 && existing) {
+        return existing;
+      }
+
+      const safeMood = (live: Track[], m: MoodCategory): Track[] => {
+        if (live.length >= 4) return live;
+        if (existing?.moodTracks[m]?.length) return existing.moodTracks[m];
+        return withGuaranteedTrackArtworks(STARTER_TRACKS_BY_MOOD[m] || []);
+      };
+
+      const moodTracks: Record<MoodCategory, Track[]> = {
+        'Viral TikTok': viralTracks.length >= 4 ? viralTracks : existing?.moodTracks['Viral TikTok'] || getCuratedViralFallbackTracks(),
+        Senang: safeMood(senang, 'Senang'),
+        Bersantai: safeMood(bersantai, 'Bersantai'),
+        'Jedag-Jedug': safeMood(jj, 'Jedag-Jedug'),
+      };
+
+      const youtubeTrending = withGuaranteedTrackArtworks(charts.youtubeTrending);
+      const crossPlatformHits = withGuaranteedTrackArtworks(charts.crossPlatformHits);
+      const signature = computeHomeChartSignature([
+        ...moodTracks['Viral TikTok'],
+        ...youtubeTrending,
+        ...crossPlatformHits,
+      ]);
+
+      const snapshot: LiveHomeSnapshot = {
+        fetchedAt: Date.now(),
+        chartSignature: signature,
+        moodTracks,
+        youtubeTrending,
+        crossPlatformHits,
+        allRankedTracks: moodTracks['Viral TikTok'],
+      };
+
+      saveLiveHomeSnapshot(snapshot);
+      Object.entries(moodTracks).forEach(([m, list]) => {
+        if (list.length > 0) {
+          moodChartCache.set(m as MoodCategory, {
+            tracks: list,
+            expiresAt: Date.now() + CHART_CACHE_TTL_MS,
+          });
+        }
+      });
+      prewarmTopCoverArt(
+        [...moodTracks['Viral TikTok'], ...youtubeTrending, ...crossPlatformHits],
+        20
+      );
+      return snapshot;
+    } catch {
+      return existing;
+    } finally {
+      inFlightLiveHomeFetch = null;
+    }
+  })();
+
+  return await inFlightLiveHomeFetch;
 }
 
 export async function fetchExploreEraOrGenre(eraId: HomeEraId): Promise<Track[]> {
@@ -3057,9 +3543,12 @@ export function buildPersonalizedRadioQueue(
   const currentGenre = inferTrackGenreBucket(currentTrack);
   const currentSubVibe = inferTrackSubVibe(currentTrack);
   const currentRegion = inferTrackRegion(currentTrack);
-  const currentLanguageRegion = detectLanguageRegion(currentTrack);
+  const seedDna = classifyTrackDNA(currentTrack);
   const currentBpm = estimateTrackBpm(currentTrack);
-  const allowRemix = currentSubVibe === 'dj_remix';
+  const allowRemix =
+    seedDna.languageBucket === 'dj_edm_jj' ||
+    seedDna.formatMode === 'dj_remix' ||
+    currentSubVibe === 'dj_remix';
   const likedTracks = options?.likedTracks || [];
   const likedIdSet = new Set(likedTracks.map((t) => t.id));
   const recentTasteIds = new Set((tasteProfile.recentTracks || []).map((t) => t.id));
@@ -3072,7 +3561,7 @@ export function buildPersonalizedRadioQueue(
     options?.playedNormalizedTitles
   ).filter(
     (t) =>
-      detectLanguageRegion(t) === currentLanguageRegion &&
+      classifyTrackDNA(t).languageBucket === seedDna.languageBucket &&
       isHitQualityRadioTrack(t, currentTrack) &&
       isCleanQualityTrack(t) &&
       !isMashupOrVariantTitle(t.title, allowRemix)
@@ -3269,22 +3758,27 @@ export async function fetchSmartAutoDjExpansion(
   const primaryArtist = splitCleanArtists(currentTrack.artist)[0] || currentTrack.artist.trim();
   const mixQuery = primaryArtist ? `${primaryArtist} lagu mix` : '';
 
+  const seedDna = classifyTrackDNA(currentTrack);
+  const searchCountry =
+    seedDna.languageBucket === 'japan'
+      ? 'JP'
+      : seedDna.languageBucket === 'korea'
+      ? 'KR'
+      : seedDna.languageBucket === 'western'
+      ? 'US'
+      : 'ID';
+
   const [itunesSettled, pipedMixRes] = await Promise.all([
-    Promise.allSettled(queries.map((q) => searchItunesMetadata(q, 10))),
+    Promise.allSettled(queries.map((q) => searchItunesMetadata(q, 10, searchCountry === 'US' ? 'US' : 'ID'))),
     mixQuery ? searchPiped(mixQuery, 8).catch(() => [] as Track[]) : Promise.resolve([] as Track[]),
   ]);
 
-  const seedLanguageRegion = detectLanguageRegion(currentTrack);
   const itunesTracks = itunesSettled
     .filter((r): r is PromiseFulfilledResult<Track[]> => r.status === 'fulfilled')
-    .flatMap((r) =>
-      seedLanguageRegion === 'indo' || seedLanguageRegion === 'jawa_daerah'
-        ? filterCleanIndonesianTracks(r.value, 2005)
-        : r.value.filter((t) => isCleanQualityTrack(t))
-    )
+    .flatMap((r) => r.value.filter((t) => isCleanQualityTrack(t)))
     .filter(
       (t) =>
-        detectLanguageRegion(t) === seedLanguageRegion &&
+        classifyTrackDNA(t).languageBucket === seedDna.languageBucket &&
         isHitQualityRadioTrack(t, currentTrack)
     );
 
@@ -3296,7 +3790,7 @@ export async function fetchSmartAutoDjExpansion(
     .filter(
       (t) =>
         isCleanQualityTrack(t) &&
-        detectLanguageRegion(t) === seedLanguageRegion &&
+        classifyTrackDNA(t).languageBucket === seedDna.languageBucket &&
         isHitQualityRadioTrack(t, currentTrack)
     );
 
@@ -3377,12 +3871,11 @@ export function resolveNextQueueStep(params: {
     };
   }
 
-  // Non-playlist mode: skip over any queued track that shares a played ID, >80% similar title, or mismatched languageRegion
-  const currentLanguageRegion = detectLanguageRegion(currentTrack);
+  const seedDna = classifyTrackDNA(currentTrack);
   for (let i = candidateStartIdx; i < queue.length; i++) {
     const cand = queue[i];
     if (!cand || cand.id === currentTrack.id) continue;
-    if (detectLanguageRegion(cand) !== currentLanguageRegion) continue;
+    if (classifyTrackDNA(cand).languageBucket !== seedDna.languageBucket) continue;
     if (!isHitQualityRadioTrack(cand, currentTrack)) continue;
     if (playedTrackIds && playedTrackIds.has(cand.id)) continue;
     if (areTitlesSimilar(currentTrack.title, cand.title, 0.8, currentTrack.artist, cand.artist)) {
@@ -3411,7 +3904,7 @@ export function resolveNextQueueStep(params: {
     playedNormalizedTitles
   ).filter((cand) => {
     if (existingIds.has(cand.id)) return false;
-    if (detectLanguageRegion(cand) !== currentLanguageRegion) return false;
+    if (classifyTrackDNA(cand).languageBucket !== seedDna.languageBucket) return false;
     if (!isHitQualityRadioTrack(cand, currentTrack)) return false;
     return !isSimilarToAnyTitle(cand, existingEntries, 0.8);
   });
@@ -3431,13 +3924,13 @@ export function resolveNextQueueStep(params: {
   const nonSameTitleFallback = queue.find(
     (t) =>
       t.id !== currentTrack.id &&
-      detectLanguageRegion(t) === currentLanguageRegion &&
+      classifyTrackDNA(t).languageBucket === seedDna.languageBucket &&
       isHitQualityRadioTrack(t, currentTrack) &&
       !areTitlesSimilar(currentTrack.title, t.title, 0.8, currentTrack.artist, t.artist)
   );
   const sameRegionQueueTrack =
     nonSameTitleFallback ||
-    queue.find((t) => t.id !== currentTrack.id && detectLanguageRegion(t) === currentLanguageRegion);
+    queue.find((t) => t.id !== currentTrack.id && classifyTrackDNA(t).languageBucket === seedDna.languageBucket);
   if (!sameRegionQueueTrack) {
     return null;
   }
@@ -3560,7 +4053,7 @@ const DEMOTED_VERSION_RULES: Array<{ label: string; queryRe: RegExp; trackRe: Re
 ];
 
 const SECONDARY_MODIFIER_RE =
-  /\b(acoustic|akustik|live|remix|sped up|slowed|reverb|nightcore|8d audio|music box|lullaby|demo|mashup|medley|edit|koplo|jedag)\b/i;
+  /\b(acoustic|akustik|live|remix|rmx|dj|sped\s*up|speed\s*up|slowed|reverb|nightcore|8d audio|music box|lullaby|demo|mashup|medley|edit|koplo|jedag|jedug|breakbeat|funkot)\b/i;
 
 export function isDemotedNonOriginalTrack(
   track: Pick<Track, 'title' | 'artist'>,
