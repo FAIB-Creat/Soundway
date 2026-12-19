@@ -1696,8 +1696,8 @@ export function FullPlayer({
             </div>
 
             <OledEqualizerBars
-              isPlaying={isPlaying && isPrepared && !isBuffering}
-              isLoading={showLoadingSpinner}
+              isPlaying={Boolean(isPlaying && isPrepared && !isBuffering)}
+              isLoading={Boolean(showLoadingSpinner)}
               paused={lyricsOpen || !isPlaying || showLoadingSpinner || isBuffering}
               effect={effect}
             />

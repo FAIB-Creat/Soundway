@@ -1632,7 +1632,7 @@ export default function App() {
         engineIsLoadingRef.current = true;
         engineIsPlayingRef.current = event.isPlaying !== false;
         setNativePlaybackFlags({
-          isPrepared: event.isPrepared !== false,
+          isPrepared: true,
           isBuffering: true,
         });
         const holdPos = rawPosSec > 0 ? rawPosSec : lastEngineTimePushValRef.current;
@@ -1664,8 +1664,7 @@ export default function App() {
       const isPlayingReady =
         event.state === 'PLAYING' &&
         event.isPlaying === true &&
-        event.isBuffering !== true &&
-        event.isPrepared !== false;
+        event.isBuffering !== true;
 
       if (isPlayingReady) {
         engineIsLoadingRef.current = false;

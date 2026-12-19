@@ -1305,7 +1305,7 @@ public class MusicPlaybackService extends Service {
                         try {
                             mpPlaying = nativePlayer.isPlaying();
                         } catch (Throwable ignored) {}
-                        if (mpPrepared || mpPlaying) {
+                        if (mpPrepared) {
                             try {
                                 safePosMs = Math.max(0L, nativePlayer.getCurrentPosition());
                             } catch (Throwable ignored) {

@@ -3359,10 +3359,6 @@ class SoundclubAudioEngine {
     if (playing) {
       this.startBackgroundKeepAlive();
       this.nativeAnchorPosSec = this.state.currentTime;
-      this.nativeAnchorPosSec = nextPos;
-      this.nativeAnchorPosSec = nextPos;
-      this.nativeAnchorPosSec = this.state.currentTime;
-      this.nativeAnchorPosSec = clamped;
       this.nativeLastTickPerfMs =
         typeof performance !== 'undefined' ? performance.now() : Date.now();
       this.startNativeProgressTicker();
