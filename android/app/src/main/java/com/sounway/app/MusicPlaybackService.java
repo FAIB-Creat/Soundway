@@ -669,7 +669,7 @@ public class MusicPlaybackService extends Service {
     public static Snapshot getSnapshot() {
         MusicPlaybackService svc = activeInstance;
         if (svc == null) {
-            return new Snapshot("IDLE", false, false, false, false, 0L, 0L, SystemClock.elapsedRealtime(), 1.0f, "original", 0L, "", "", "", "", "", "", "", "", "", "js_bridge", false, "", "[]", "[]");
+            return new Snapshot("IDLE", false, false, false, false, 0L, 0L, SystemClock.elapsedRealtime(), 1.0f, "original", 0L, 0L, 0L, "", "", "", "", "", "", "", "", "", "js_bridge", false, "", "[]", "[]");
         }
         return svc.buildSnapshot();
     }
