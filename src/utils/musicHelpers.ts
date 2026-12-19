@@ -372,6 +372,16 @@ export function deletePlaylistById(playlists: Playlist[], playlistId: string): P
   return playlists.filter((pl) => pl.id !== playlistId);
 }
 
+export function renamePlaylistById(
+  playlists: Playlist[],
+  playlistId: string,
+  newName: string
+): Playlist[] {
+  const cleanName = newName.trim().slice(0, 80);
+  if (!cleanName) return playlists;
+  return playlists.map((pl) => (pl.id === playlistId ? { ...pl, name: cleanName } : pl));
+}
+
 export function isHeadsetDeviceLabel(label: string): boolean {
   if (!label) return false;
   const lower = label.toLowerCase();

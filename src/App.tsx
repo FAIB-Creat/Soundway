@@ -191,6 +191,7 @@ import {
   mergePlaylists,
   removeSearchHistoryItem,
   removeTrackFromPlaylist,
+  renamePlaylistById,
   sortTracksForAutoDjMix,
 } from './utils/musicHelpers';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -4579,6 +4580,78 @@ export default function App() {
     setPlaylists((prev) => deletePlaylistById(prev, playlistId));
   }, []);
 
+  const handleRenamePlaylist = useCallback((playlistId: string, newName: string) => {
+    setPlaylists((prev) => renamePlaylistById(prev, playlistId, newName));
+  }, []);
+
+  const handleRemoveQueueTrack = useCallback(
+    (trackId: string) => {
+      const current = queueRef.current;
+      const idx = current.findIndex((t) => t.id === trackId);
+      if (idx < 0) return;
+      const next = current.filter((t) => t.id !== trackId);
+      if (idx < currentQueueIndexRef.current) {
+        currentQueueIndexRef.current = Math.max(0, currentQueueIndexRef.current - 1);
+      }
+      syncQueue(next);
+    },
+    [syncQueue]
+  );
+
+  const handleMoveQueueTrack = useCallback(
+    (fromIndex: number, toIndex: number) => {
+      const current = queueRef.current;
+      if (
+        fromIndex === toIndex ||
+        fromIndex < 0 ||
+        toIndex < 0 ||
+        fromIndex >= current.length ||
+        toIndex >= current.length
+      ) {
+        return;
+      }
+      const next = [...current];
+      const [moved] = next.splice(fromIndex, 1);
+      next.splice(toIndex, 0, moved);
+      const activeIdx = currentQueueIndexRef.current;
+      if (activeIdx === fromIndex) {
+        currentQueueIndexRef.current = toIndex;
+      } else if (fromIndex < activeIdx && toIndex >= activeIdx) {
+        currentQueueIndexRef.current = activeIdx - 1;
+      } else if (fromIndex > activeIdx && toIndex <= activeIdx) {
+        currentQueueIndexRef.current = activeIdx + 1;
+      }
+      syncQueue(next);
+    },
+    [syncQueue]
+  );
+
+  const handleClearAppCache = useCallback(() => {
+    const transientCacheKeys = [
+      'soundway_stream_cache_v466_complete',
+      'soundway_audio_resolver_cache_v466',
+      'soundway_invidious_health_pool_v1',
+      'soundway_multi_charts_v2',
+      'soundway_multi_charts_v1',
+      'soundway_artwork_cache_v1',
+      'soundway_home_snapshot_v1',
+      'soundway_live_home_v2',
+      'soundway_live_home_v1',
+      'soundway_search_catalog_lru_v3',
+      'soundway_smart_radio_cache_v1',
+      'soundway_lyrics_cache_v3',
+      'soundway_lyrics_tr_v1',
+    ];
+    try {
+      for (const key of transientCacheKeys) {
+        localStorage.removeItem(key);
+      }
+    } catch {
+      // ignore storage restrictions
+    }
+    void refreshLiveHomeCharts('manual');
+  }, [refreshLiveHomeCharts]);
+
   const handleAddTrackToPlaylist = useCallback(
     (playlistId: string, track: Track, effect: SoundEffectMode) => {
       setPlaylists((prev) => addTrackToPlaylist(prev, playlistId, track, effect));
@@ -4716,6 +4789,10 @@ export default function App() {
                     onPlayTrack={(track, list) => void handlePlayTrack(track, list)}
                     onTogglePlay={handleTogglePlay}
                     onOpenEffects={() => setEffectsOpen(true)}
+                    onOpenSettings={() => {
+                      setPlayerSettingsTab('settings');
+                      setPlayerSettingsOpen(true);
+                    }}
                     onOpenFullPlayer={() => setFullPlayerOpen(true)}
                   />
                 </motion.div>
@@ -4774,6 +4851,7 @@ export default function App() {
                     isPlaying={engineState.isPlaying}
                     isLoading={engineState.isLoading}
                     onCreatePlaylist={handleCreatePlaylist}
+                    onRenamePlaylist={handleRenamePlaylist}
                     onDeletePlaylist={handleDeletePlaylist}
                     onRemoveTrack={handleRemoveTrackFromPlaylist}
                     onToggleLike={handleToggleLike}
@@ -4927,6 +5005,10 @@ export default function App() {
                 onSeek={handleSeekTo}
                 onSelectEffect={handleSelectEffect}
                 onSaveToPlaylist={(track) => setTrackToSave(track)}
+                queue={queue}
+                onPlayQueueTrack={(track) => void handlePlayTrack(track, queueRef.current)}
+                onRemoveQueueTrack={handleRemoveQueueTrack}
+                onMoveQueueTrack={handleMoveQueueTrack}
               />
             )}
           </AnimatePresence>
@@ -4935,13 +5017,14 @@ export default function App() {
         {/* Lazy-loaded Secondary Modals for smaller APK/initial JS bundle */}
         <ErrorBoundary silent>
           <Suspense fallback={null}>
-          {playerSettingsOpen && currentTrack && (
+          {playerSettingsOpen && (
             <PlayerSettingsSheet
               open={playerSettingsOpen}
               initialTab={playerSettingsTab}
               onClose={() => setPlayerSettingsOpen(false)}
               track={currentTrack}
               duration={engineState.duration}
+              onClearCache={handleClearAppCache}
               masterVolume={masterVolume}
               onChangeMasterVolume={handleChangeMasterVolume}
               lyricsTextSize={lyricsTextSize}

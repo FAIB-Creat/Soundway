@@ -1,7 +1,8 @@
 import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type TouchEvent } from 'react';
 import { motion } from 'motion/react';
-import { Disc3, Headphones, Loader2, Pause, Play, RefreshCw, SlidersHorizontal } from 'lucide-react';
+import { Disc3, Headphones, Loader2, Pause, Play, RefreshCw, Settings, SlidersHorizontal } from 'lucide-react';
 import { MOOD_CATEGORIES, STARTER_TRACKS_BY_MOOD } from '../data/starterTracks';
+import { optimizeArtworkUrl } from '../services/audioResolver';
 import {
   filterDistinctHomeTracks,
   HOME_ERA_OPTIONS,
@@ -40,11 +41,13 @@ function InstantCoverImage({
   alt,
   className = '',
   iconSize = 20,
+  sizePx = 160,
 }: {
   src?: string;
   alt: string;
   className?: string;
   iconSize?: number;
+  sizePx?: number;
 }) {
   const [, setBlobTick] = useState(0);
   const [failed, setFailed] = useState(false);
@@ -55,7 +58,12 @@ function InstantCoverImage({
 
   useEffect(() => subscribeCoverBlobReady(() => setBlobTick((n) => n + 1)), []);
 
-  const resolvedSrc = resolveCoverDisplayUrl(src);
+  const cachedOrRaw = resolveCoverDisplayUrl(src);
+  const resolvedSrc = cachedOrRaw
+    ? sizePx && !cachedOrRaw.startsWith('blob:') && !cachedOrRaw.startsWith('data:')
+      ? optimizeArtworkUrl(cachedOrRaw, sizePx) || cachedOrRaw
+      : cachedOrRaw
+    : '';
   if (!resolvedSrc || failed) {
     return (
       <div
@@ -123,6 +131,7 @@ interface HomeViewProps {
   onPlayTrack: (track: Track, queue: Track[]) => void;
   onTogglePlay: () => void;
   onOpenEffects: () => void;
+  onOpenSettings?: () => void;
   onOpenFullPlayer: () => void;
 }
 
@@ -148,6 +157,7 @@ export const HomeView = memo(function HomeView({
   onPlayTrack,
   onTogglePlay,
   onOpenEffects,
+  onOpenSettings,
   onOpenFullPlayer,
 }: HomeViewProps) {
   const activeMoodTracks =
@@ -191,7 +201,7 @@ export const HomeView = memo(function HomeView({
         )
       : [];
 
-    const ytTrending = filterDistinctHomeTracks(youtubeTrendingTracks, usedIds, usedCoreTitles, 10, {
+    const ytTrending = filterDistinctHomeTracks(youtubeTrendingTracks, usedIds, usedCoreTitles, 15, {
       excludeBlacklistedHome: true,
       moodTab: selectedMood,
     });
@@ -312,14 +322,26 @@ export const HomeView = memo(function HomeView({
         <h1 className="text-[30px] sm:text-[32px] font-bold tracking-[-0.025em] text-[#F4F4F5] leading-tight truncate">
           Beranda
         </h1>
-        <button
-          type="button"
-          onClick={onOpenEffects}
-          aria-label="Pengaturan Efek Suara"
-          className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-[#A1A1AA] hover:text-[#F4F4F5] hover:bg-[#141418] active:scale-[0.96] transition-[transform,background-color,color] duration-150 shrink-0"
-        >
-          <SlidersHorizontal size={20} strokeWidth={1.8} />
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={onOpenEffects}
+            aria-label="Pengaturan Efek Suara"
+            className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-[#A1A1AA] hover:text-[#F4F4F5] hover:bg-[#141418] active:scale-[0.96] transition-[transform,background-color,color] duration-150 shrink-0"
+          >
+            <SlidersHorizontal size={20} strokeWidth={1.8} />
+          </button>
+          {onOpenSettings && (
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              aria-label="Pengaturan Aplikasi"
+              className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-[#A1A1AA] hover:text-[#F4F4F5] hover:bg-[#141418] active:scale-[0.96] transition-[transform,background-color,color] duration-150 shrink-0"
+            >
+              <Settings size={20} strokeWidth={1.8} />
+            </button>
+          )}
+        </div>
       </header>
 
       <div className="relative">
@@ -455,6 +477,7 @@ export const HomeView = memo(function HomeView({
                     <InstantCoverImage
                       src={featuredTrack.artworkUrl}
                       alt={featuredTrack.title}
+                      sizePx={256}
                       className="w-[72px] h-[72px] rounded-lg shrink-0"
                       iconSize={24}
                     />
@@ -528,6 +551,7 @@ export const HomeView = memo(function HomeView({
               <InstantCoverImage
                 src={currentTrack.artworkUrl}
                 alt={currentTrack.title}
+                sizePx={256}
                 className="w-16 h-16 rounded-lg shrink-0"
                 iconSize={22}
               />
@@ -597,6 +621,7 @@ export const HomeView = memo(function HomeView({
                       <InstantCoverImage
                         src={track.artworkUrl}
                         alt={track.title}
+                        sizePx={256}
                         className="w-full h-full"
                         iconSize={24}
                       />
@@ -649,7 +674,7 @@ export const HomeView = memo(function HomeView({
           </div>
 
           <div className="divide-y divide-white/[0.06]">
-            {visibleYoutubeTrending.slice(0, 6).map((track, idx) => {
+            {visibleYoutubeTrending.slice(0, 15).map((track, idx) => {
               const isCurrent = currentTrack?.id === track.id;
               const rankStr = String(idx + 1).padStart(2, '0');
               const isTopThree = idx < 3;

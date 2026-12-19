@@ -728,6 +728,7 @@ public class MusicPlaybackService extends Service {
     private volatile boolean nativePlayerPrepared = false;
     private volatile boolean isBuffering = false;
     private volatile boolean isTransitioning = false;
+    private final AtomicLong resettingDepth = new AtomicLong(0L);
     private volatile boolean pendingAutoAdvanceOnRefill = false;
     private volatile String activeActionSource = "js_bridge";
     private volatile boolean takeoverActive = false;
@@ -3128,15 +3129,20 @@ public class MusicPlaybackService extends Service {
                 fade.addListener(new AnimatorListenerAdapter() {
                     @Override
                     public void onAnimationEnd(Animator animation) {
+                        resettingDepth.incrementAndGet();
                         try {
-                            if (outgoingMp.isPlaying()) outgoingMp.stop();
-                        } catch (Throwable ignored) {}
-                        try {
-                            outgoingMp.reset();
-                        } catch (Throwable ignored) {}
-                        try {
-                            outgoingMp.release();
-                        } catch (Throwable ignored) {}
+                            try {
+                                if (outgoingMp.isPlaying()) outgoingMp.stop();
+                            } catch (Throwable ignored) {}
+                            try {
+                                outgoingMp.reset();
+                            } catch (Throwable ignored) {}
+                            try {
+                                outgoingMp.release();
+                            } catch (Throwable ignored) {}
+                        } finally {
+                            resettingDepth.decrementAndGet();
+                        }
                     }
                 });
                 fade.start();
@@ -3603,17 +3609,22 @@ public class MusicPlaybackService extends Service {
                 stale.setOnCompletionListener(null);
                 stale.setOnErrorListener(null);
             } catch (Throwable ignored) {}
+            resettingDepth.incrementAndGet();
             try {
-                if (stale.isPlaying()) {
-                    stale.stop();
-                }
-            } catch (Throwable ignored) {}
-            try {
-                stale.reset();
-            } catch (Throwable ignored) {}
-            try {
-                stale.release();
-            } catch (Throwable ignored) {}
+                try {
+                    if (stale.isPlaying()) {
+                        stale.stop();
+                    }
+                } catch (Throwable ignored) {}
+                try {
+                    stale.reset();
+                } catch (Throwable ignored) {}
+                try {
+                    stale.release();
+                } catch (Throwable ignored) {}
+            } finally {
+                resettingDepth.decrementAndGet();
+            }
         }
         nativePlayer = new MediaPlayer();
         return nativePlayer;
@@ -3640,17 +3651,22 @@ public class MusicPlaybackService extends Service {
                 oldMp.setOnErrorListener(null);
             } catch (Throwable ignored) {}
             Runnable releaseTask = () -> {
+                resettingDepth.incrementAndGet();
                 try {
-                    if (oldMp.isPlaying()) {
-                        oldMp.stop();
-                    }
-                } catch (Throwable ignored) {}
-                try {
-                    oldMp.reset();
-                } catch (Throwable ignored) {}
-                try {
-                    oldMp.release();
-                } catch (Throwable ignored) {}
+                    try {
+                        if (oldMp.isPlaying()) {
+                            oldMp.stop();
+                        }
+                    } catch (Throwable ignored) {}
+                    try {
+                        oldMp.reset();
+                    } catch (Throwable ignored) {}
+                    try {
+                        oldMp.release();
+                    } catch (Throwable ignored) {}
+                } finally {
+                    resettingDepth.decrementAndGet();
+                }
             };
             try {
                 if (!playbackExecutor.isShutdown()) {
@@ -3937,9 +3953,11 @@ public class MusicPlaybackService extends Service {
                             }
                             cancelPrepareTimeout();
                             int dur = 0;
-                            try {
-                                dur = player.getDuration();
-                            } catch (Throwable ignored) {}
+                            if (resettingDepth.get() == 0L && player == nativePlayer) {
+                                try {
+                                    dur = player.getDuration();
+                                } catch (Throwable ignored) {}
+                            }
                             if (dur > 0 && dur < 70_000) {
                                 nativePlayerPrepared = false;
                                 releaseNativePlayerOnly();
@@ -4204,7 +4222,7 @@ public class MusicPlaybackService extends Service {
                             long completedPosMs = Math.max(lastKnownPositionMs, safeGetNativePosition());
                             long mpDurMs = 0L;
                             synchronized (playerLock) {
-                                if (nativePlayerPrepared && player == nativePlayer) {
+                                if (nativePlayerPrepared && !isTransitioning && resettingDepth.get() == 0L && player == nativePlayer) {
                                     try {
                                         mpDurMs = Math.max(0L, player.getDuration());
                                     } catch (Throwable ignored) {}
@@ -5215,7 +5233,7 @@ public class MusicPlaybackService extends Service {
 
     private long safeGetNativePosition() {
         synchronized (playerLock) {
-            if (nativePlayer != null && nativePlayerPrepared) {
+            if (nativePlayer != null && nativePlayerPrepared && !isTransitioning && resettingDepth.get() == 0L) {
                 try {
                     return Math.max(0L, nativePlayer.getCurrentPosition());
                 } catch (Throwable ignored) {}
@@ -5998,7 +6016,7 @@ public class MusicPlaybackService extends Service {
         }
         synchronized (playerLock) {
             MediaPlayer mp = nativePlayer;
-            if (mp != null && nativePlayerPrepared) {
+            if (mp != null && nativePlayerPrepared && !isTransitioning && resettingDepth.get() == 0L) {
                 try {
                     int mpDur = mp.getDuration();
                     if (mpDur > 0) {

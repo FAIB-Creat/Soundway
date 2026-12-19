@@ -1,15 +1,18 @@
 import { memo, useMemo, useState, type CSSProperties } from 'react';
 import { motion } from 'motion/react';
 import {
+  Check,
   ChevronLeft,
   ChevronRight,
   Heart,
   ListMusic,
   Loader2,
   Pause,
+  Pencil,
   Play,
   Plus,
   Trash2,
+  X,
 } from 'lucide-react';
 import type { Playlist, SoundEffectMode, Track } from '../types/music';
 import { formatTrackCardDuration, getEffectLabel } from '../utils/musicHelpers';
@@ -24,6 +27,7 @@ interface LibraryViewProps {
   isPlaying: boolean;
   isLoading: boolean;
   onCreatePlaylist: (name: string) => void;
+  onRenamePlaylist: (playlistId: string, newName: string) => void;
   onDeletePlaylist: (playlistId: string) => void;
   onRemoveTrack: (playlistId: string, trackId: string) => void;
   onToggleLike: (track: Track) => void;
@@ -59,6 +63,7 @@ function PlaylistCollage({ tracks }: { tracks: Playlist['tracks'] }) {
       <TrackArtwork
         src={tracks[0].track.artworkUrl}
         alt={tracks[0].track.title}
+        sizePx={160}
         className="w-[52px] h-[52px] rounded-lg shrink-0"
         iconSize={20}
       />
@@ -75,6 +80,7 @@ function PlaylistCollage({ tracks }: { tracks: Playlist['tracks'] }) {
             key={idx}
             src={item.track.artworkUrl}
             alt={item.track.title}
+            sizePx={160}
             className="w-full h-full"
             iconSize={10}
           />
@@ -91,6 +97,7 @@ export const LibraryView = memo(function LibraryView({
   isPlaying,
   isLoading,
   onCreatePlaylist,
+  onRenamePlaylist,
   onDeletePlaylist,
   onRemoveTrack,
   onToggleLike,
@@ -102,6 +109,8 @@ export const LibraryView = memo(function LibraryView({
   const [filterTab, setFilterTab] = useState<LibraryFilterTab>('semua');
   const [isCreating, setIsCreating] = useState(false);
   const [newName, setNewName] = useState('');
+  const [isRenaming, setIsRenaming] = useState(false);
+  const [renameDraft, setRenameDraft] = useState('');
 
   const activePlaylist =
     selectedView !== 'list' && selectedView !== 'liked'
@@ -210,6 +219,7 @@ export const LibraryView = memo(function LibraryView({
                     <TrackArtwork
                       src={track.artworkUrl}
                       alt={track.title}
+                      sizePx={160}
                       className="w-12 h-12 rounded-lg shrink-0"
                       iconSize={17}
                     />
@@ -291,32 +301,88 @@ export const LibraryView = memo(function LibraryView({
         <header className="pt-2 flex items-center justify-between gap-3">
           <button
             type="button"
-            onClick={() => setSelectedView('list')}
+            onClick={() => {
+              setIsRenaming(false);
+              setSelectedView('list');
+            }}
             className="inline-flex items-center gap-1.5 text-sm font-medium text-[#A1A1AA] hover:text-[#F4F4F5] min-h-[44px] pr-3 active:scale-[0.96] transition-transform"
           >
             <ChevronLeft size={18} />
             <span>Koleksi</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              onDeletePlaylist(activePlaylist.id);
-              setSelectedView('list');
-            }}
-            aria-label={`Hapus playlist ${activePlaylist.name}`}
-            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full text-[#A1A1AA] hover:text-red-400 hover:bg-[#141418] active:scale-[0.96] transition-colors"
-          >
-            <Trash2 size={18} />
-          </button>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => {
+                setRenameDraft(activePlaylist.name);
+                setIsRenaming((prev) => !prev);
+              }}
+              aria-label={`Ubah nama playlist ${activePlaylist.name}`}
+              className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full text-[#A1A1AA] hover:text-[#F4F4F5] hover:bg-[#141418] active:scale-[0.96] transition-colors"
+            >
+              <Pencil size={17} />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setIsRenaming(false);
+                onDeletePlaylist(activePlaylist.id);
+                setSelectedView('list');
+              }}
+              aria-label={`Hapus playlist ${activePlaylist.name}`}
+              className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full text-[#A1A1AA] hover:text-red-400 hover:bg-[#141418] active:scale-[0.96] transition-colors"
+            >
+              <Trash2 size={18} />
+            </button>
+          </div>
         </header>
 
         <div className="flex items-center gap-4">
           <PlaylistCollage tracks={activePlaylist.tracks} />
-          <div className="min-w-0 space-y-1">
-            <h1 className="text-2xl font-bold tracking-[-0.025em] text-[#F4F4F5] break-words">
-              {activePlaylist.name}
-            </h1>
+          <div className="min-w-0 flex-1 space-y-1">
+            {isRenaming ? (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const trimmed = renameDraft.trim();
+                  if (!trimmed) return;
+                  onRenamePlaylist(activePlaylist.id, trimmed);
+                  setIsRenaming(false);
+                }}
+                className="flex items-center gap-1.5"
+              >
+                <input
+                  type="text"
+                  autoFocus
+                  maxLength={80}
+                  value={renameDraft}
+                  onChange={(e) => setRenameDraft(e.target.value)}
+                  aria-label="Nama baru playlist"
+                  className="flex-1 min-w-0 h-10 px-3 rounded-lg bg-[#141418] border border-[var(--accent-border)] text-sm font-semibold text-[#F4F4F5] focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={!renameDraft.trim()}
+                  aria-label="Simpan nama playlist"
+                  className="w-10 h-10 rounded-lg bg-[#FFFFFF] text-[#000000] flex items-center justify-center shrink-0 disabled:opacity-40 active:scale-[0.95]"
+                >
+                  <Check size={16} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsRenaming(false)}
+                  aria-label="Batal ubah nama playlist"
+                  className="w-10 h-10 rounded-lg bg-[#141418] text-[#A1A1AA] flex items-center justify-center shrink-0 active:scale-[0.95]"
+                >
+                  <X size={16} />
+                </button>
+              </form>
+            ) : (
+              <h1 className="text-2xl font-bold tracking-[-0.025em] text-[#F4F4F5] break-words">
+                {activePlaylist.name}
+              </h1>
+            )}
             <p className="text-xs text-[#A1A1AA] tabular-nums">
               {activePlaylist.tracks.length} lagu
             </p>
@@ -358,6 +424,7 @@ export const LibraryView = memo(function LibraryView({
                     <TrackArtwork
                       src={item.track.artworkUrl}
                       alt={item.track.title}
+                      sizePx={160}
                       className="w-12 h-12 rounded-lg shrink-0"
                       iconSize={17}
                     />
@@ -594,6 +661,7 @@ export const LibraryView = memo(function LibraryView({
                     <TrackArtwork
                       src={track.artworkUrl}
                       alt={track.title}
+                      sizePx={160}
                       className="w-12 h-12 rounded-lg shrink-0"
                       iconSize={17}
                     />

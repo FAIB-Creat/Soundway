@@ -186,6 +186,7 @@ body::-webkit-scrollbar {
 .soundway-hidden .animate-vinyl-spin,
 .soundway-hidden .micro-wave-dot,
 .soundway-hidden .soundway-marquee,
+.soundway-hidden .animate-pulse,
 .soundway-paused .eq-bar-1,
 .soundway-paused .eq-bar-2,
 .soundway-paused .eq-bar-3,
@@ -194,7 +195,8 @@ body::-webkit-scrollbar {
 .soundway-paused .soundway-eq-bar,
 .soundway-paused .animate-slow-spin,
 .soundway-paused .animate-vinyl-spin,
-.soundway-paused .soundway-marquee {
+.soundway-paused .soundway-marquee,
+.soundway-paused .animate-pulse {
   animation-play-state: paused !important;
 }
 
@@ -207,7 +209,8 @@ body::-webkit-scrollbar {
   .animate-vinyl-spin,
   .micro-wave-dot,
   .animate-stagger-in,
-  .soundway-marquee {
+  .soundway-marquee,
+  .animate-pulse {
     animation: none !important;
     opacity: 1;
     transform: none;

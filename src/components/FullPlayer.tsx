@@ -6,6 +6,7 @@ import {
   Headphones,
   Heart,
   Languages,
+  ListMusic,
   Loader2,
   Mic2,
   Moon,
@@ -29,6 +30,7 @@ import {
   alignLyricsToAudioDuration,
   buildLineWordTimings,
   computeExactEnhancedWordProgress,
+  computeWeightedWordProgress,
   distributePlainLyricsAcrossDuration,
   fetchTrackLyrics,
   getCachedLyrics,
@@ -41,6 +43,7 @@ import {
   type LyricsResult,
   type LyricsTranslationResult,
 } from '../services/lyricsService';
+import { QueueSheet } from './QueueSheet';
 import {
   getLocalMonotonicClockState,
   registerNativePlaybackStateListener,
@@ -134,6 +137,10 @@ interface FullPlayerProps {
   onSeek: (seconds: number) => void;
   onSelectEffect: (effect: SoundEffectMode) => void;
   onSaveToPlaylist: (track: Track) => void;
+  queue?: Track[];
+  onPlayQueueTrack?: (track: Track) => void;
+  onRemoveQueueTrack?: (trackId: string) => void;
+  onMoveQueueTrack?: (fromIndex: number, toIndex: number) => void;
 }
 
 const COVER_TRANSITION_VARIANTS = {
@@ -173,7 +180,7 @@ const EFFECT_CARDS: Array<{
 }> = [
   { id: 'original', label: 'Original', caption: 'Studio Master · Multi-band Clarity EQ & Limiter' },
   { id: 'sped_up', label: 'Sped Up', caption: '1.22x Viral Pitch · Punchy Drum Boost' },
-  { id: 'slowed_reverb', label: 'Slowed + Reverb', caption: '0.85x Slowed · Cathedral Reverb 2.2s' },
+  { id: 'slowed_reverb', label: 'Slowed', caption: '0.85x Slowed · Cathedral Reverb 2.2s' },
   { id: 'bass_boost', label: 'Bass Boost', caption: 'Sub-Bass 65Hz +7dB · Mode Jedag-Jedug' },
 ];
 
@@ -318,11 +325,12 @@ function FullPlayerScrubber({
       fillBarRef.current.style.transform = `scaleX(${ratio.toFixed(5)})`;
     }
     if (thumbRef.current) {
-      thumbRef.current.style.left = pct;
+      thumbRef.current.style.transform = `translate3d(${pct}, 0, 0)`;
     }
     if (tooltipRef.current) {
-      tooltipRef.current.style.left = pct;
-      tooltipRef.current.textContent = formattedTime;
+      tooltipRef.current.style.transform = `translate3d(${pct}, 0, 0)`;
+      const inner = tooltipRef.current.firstElementChild as HTMLElement | null;
+      if (inner) inner.textContent = formattedTime;
     }
     if (elapsedTextRef.current) {
       elapsedTextRef.current.textContent = formattedTime;
@@ -518,14 +526,21 @@ function FullPlayerScrubber({
         <div
           ref={tooltipRef}
           aria-hidden="true"
-          style={{ left: initialPct }}
-          className={`pointer-events-none absolute -top-4 -translate-x-1/2 px-2 py-0.5 rounded-md bg-[#121216] border border-white/[0.12] text-[11px] font-mono tabular-nums text-[#F4F4F5] transition-[transform,opacity] duration-150 ${
-            isScrubbing || isScrubHover
-              ? 'opacity-100 translate-y-0 scale-100'
-              : 'opacity-0 translate-y-1 scale-95'
-          }`}
+          style={{
+            transform: `translate3d(${initialPct}, 0, 0)`,
+            willChange: 'transform',
+          }}
+          className="pointer-events-none absolute -top-4 left-0 w-full h-0"
         >
-          {formatDuration(initialClamped)}
+          <span
+            className={`inline-block -translate-x-1/2 -translate-y-full px-2 py-0.5 rounded-md bg-[#121216] border border-white/[0.12] text-[11px] font-mono tabular-nums text-[#F4F4F5] transition-[transform,opacity] duration-150 ${
+              isScrubbing || isScrubHover
+                ? 'opacity-100 scale-100'
+                : 'opacity-0 scale-95'
+            }`}
+          >
+            {formatDuration(initialClamped)}
+          </span>
         </div>
 
         <div
@@ -549,18 +564,29 @@ function FullPlayerScrubber({
             ref={thumbRef}
             aria-hidden="true"
             style={{
-              left: initialPct,
-              transform: `translate3d(-50%, -50%, 0) scale(${
-                isScrubbing ? 1.25 : isScrubHover ? 1.05 : 0.78
-              })`,
+              transform: `translate3d(${initialPct}, 0, 0)`,
+              willChange: 'transform',
             }}
-            className="absolute top-1/2 w-3.5 h-3.5 rounded-full bg-[#F4F4F5] transition-transform duration-150"
-          />
+            className="pointer-events-none absolute inset-0 w-full h-full"
+          >
+            <span
+              style={{
+                transform: `translate3d(-50%, -50%, 0) scale(${
+                  isScrubbing ? 1.25 : isScrubHover ? 1.05 : 0.78
+                })`,
+              }}
+              className="absolute top-1/2 left-0 w-3.5 h-3.5 rounded-full bg-[#F4F4F5] transition-transform duration-150"
+            />
+          </span>
         </div>
       </div>
       <div className="flex items-center justify-between text-[11px] text-[#71717A] font-mono tabular-nums">
-        <span ref={elapsedTextRef}>{formatDuration(initialClamped)}</span>
-        <span ref={durationTextRef}>{formatDuration(safeDuration)}</span>
+        <span ref={elapsedTextRef} className="shrink-0 whitespace-nowrap">
+          {formatDuration(initialClamped)}
+        </span>
+        <span ref={durationTextRef} className="shrink-0 whitespace-nowrap">
+          {formatDuration(safeDuration)}
+        </span>
       </div>
     </div>
   );
@@ -640,6 +666,10 @@ export function FullPlayer({
   onSeek,
   onSelectEffect,
   onSaveToPlaylist,
+  queue = [],
+  onPlayQueueTrack,
+  onRemoveQueueTrack,
+  onMoveQueueTrack,
 }: FullPlayerProps) {
   const showLoadingSpinner = isLoading && !isPlaying && currentTime < 0.05;
   const normPropDuration = normalizeFullPlayerDurationSec(duration);
@@ -650,6 +680,7 @@ export function FullPlayer({
     210;
   const safeDuration = normPropDuration > 0 ? normPropDuration : normTrackDuration;
   const [isScrubbingClock, setIsScrubbingClock] = useState(false);
+  const [queueOpen, setQueueOpen] = useState(false);
   const [tiltStyle, setTiltStyle] = useState({ rotateX: 0, rotateY: 0 });
   const coverPlayingScale = isPlaying ? 1 : 0.93;
 
@@ -1079,8 +1110,7 @@ export function FullPlayer({
   ]);
 
   const autoTimelineScale = useMemo(() => {
-    const activeMode = anchorRef.current.audioMode || effect;
-    if (!isSpeedAlteredTrackOrMode(track.title, activeMode)) {
+    if (!isSpeedAlteredTrackOrMode(track.title, effect)) {
       return 1.0;
     }
     const sourceDur = lyricsData?.sourceDurationSec || lyricsData?.matchedDuration || 0;
@@ -1241,7 +1271,8 @@ export function FullPlayer({
     setTiltStyle({ rotateX: 0, rotateY: 0 });
   };
 
-  const isPrimaryPillActive = effect === 'original' || effect === 'sped_up';
+  const primaryPillIndex =
+    effect === 'original' ? 0 : effect === 'sped_up' ? 1 : effect === 'slowed_reverb' ? 2 : -1;
 
   return (
     <motion.div
@@ -1294,35 +1325,43 @@ export function FullPlayer({
             )}
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
               onClick={() => setLyricsOpen((prev) => !prev)}
               aria-label={lyricsOpen ? 'Tutup lirik lagu' : 'Tampilkan lirik lagu'}
               aria-pressed={lyricsOpen}
-              className={`min-w-[42px] min-h-[42px] rounded-full flex items-center justify-center transition-[transform,background-color,color] duration-150 active:scale-[0.96] ${
+              className={`min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center transition-[transform,background-color,color] duration-150 active:scale-[0.96] ${
                 lyricsOpen
                   ? 'bg-[#FFFFFF] text-[#000000]'
                   : 'bg-[#141418] text-[#F4F4F5] hover:bg-[#1C1C22]'
               }`}
             >
-              <Mic2 size={17} />
+              <Mic2 size={16} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setQueueOpen(true)}
+              aria-label="Buka antrean lagu"
+              className="min-w-[40px] min-h-[40px] rounded-full bg-[#141418] flex items-center justify-center text-[#F4F4F5] hover:bg-[#1C1C22] active:scale-[0.96] transition-[transform,background-color] duration-150"
+            >
+              <ListMusic size={16} />
             </button>
             <button
               type="button"
               onClick={() => onSaveToPlaylist(track)}
               aria-label="Simpan lagu ke playlist"
-              className="min-w-[42px] min-h-[42px] rounded-full bg-[#141418] flex items-center justify-center text-[#F4F4F5] hover:bg-[#1C1C22] active:scale-[0.96] transition-[transform,background-color] duration-150"
+              className="min-w-[40px] min-h-[40px] rounded-full bg-[#141418] flex items-center justify-center text-[#F4F4F5] hover:bg-[#1C1C22] active:scale-[0.96] transition-[transform,background-color] duration-150"
             >
-              <Plus size={18} />
+              <Plus size={17} />
             </button>
             <button
               type="button"
               onClick={() => onOpenSettings('settings')}
               aria-label="Pengaturan pemutar dan timer tidur"
-              className="min-w-[42px] min-h-[42px] rounded-full bg-[#141418] flex items-center justify-center text-[#F4F4F5] hover:bg-[#1C1C22] active:scale-[0.96] transition-[transform,background-color] duration-150"
+              className="min-w-[40px] min-h-[40px] rounded-full bg-[#141418] flex items-center justify-center text-[#F4F4F5] hover:bg-[#1C1C22] active:scale-[0.96] transition-[transform,background-color] duration-150"
             >
-              <Settings size={17} />
+              <Settings size={16} />
             </button>
           </div>
         </div>
@@ -1447,14 +1486,6 @@ export function FullPlayer({
                               lineStart + 0.4,
                               safeDuration > lineStart ? safeDuration : lineStart + 4
                             );
-                        const lineProgress = Math.max(
-                          0,
-                          Math.min(
-                            1,
-                            (effectiveTime - lineStart) / Math.max(0.4, lineEnd - lineStart)
-                          )
-                        );
-
                         const estEndSec =
                           typeof line.estimatedEndSec === 'number' &&
                           Number.isFinite(line.estimatedEndSec)
@@ -1542,9 +1573,12 @@ export function FullPlayer({
                                         typeof wSlot.exactStartTime === 'number' &&
                                         typeof wSlot.exactEndTime === 'number'
                                           ? computeExactEnhancedWordProgress(wSlot, effectiveTime)
-                                          : Math.max(
-                                              0,
-                                              Math.min(1, lineProgress * meta.words.length - wIdx)
+                                          : computeWeightedWordProgress(
+                                              meta.words.map((w) => w.text),
+                                              wIdx,
+                                              effectiveTime,
+                                              lineStart,
+                                              Math.min(lineEnd, estEndSec)
                                             );
                                     } else if (activeLineIndex > idx) {
                                       wordProg = 1;
@@ -1846,19 +1880,16 @@ export function FullPlayer({
             />
           </div>
 
-          <div className="relative grid grid-cols-2 bg-[#141418] rounded-xl p-1 h-[40px]">
+          <div className="relative grid grid-cols-3 bg-[#141418] rounded-xl p-1 h-[40px]">
             <span
               aria-hidden="true"
               style={{
-                transform:
-                  effect === 'sped_up'
-                    ? 'translate3d(100%, 0, 0)'
-                    : 'translate3d(0%, 0, 0)',
-                opacity: isPrimaryPillActive ? 1 : 0,
+                transform: `translate3d(${Math.max(0, primaryPillIndex) * 100}%, 0, 0)`,
+                opacity: primaryPillIndex >= 0 ? 1 : 0,
               }}
-              className="pointer-events-none absolute top-1 bottom-1 left-1 w-[calc(50%-4px)] rounded-lg bg-[#FFFFFF] transition-[transform,opacity] duration-240 ease-[cubic-bezier(0.22,1,0.36,1)]"
+              className="pointer-events-none absolute top-1 bottom-1 left-1 w-[calc(33.3333%-2.67px)] rounded-lg bg-[#FFFFFF] transition-[transform,opacity] duration-240 ease-[cubic-bezier(0.22,1,0.36,1)]"
             />
-            {(['original', 'sped_up'] as const).map((modeId) => {
+            {(['original', 'sped_up', 'slowed_reverb'] as const).map((modeId) => {
               const card = EFFECT_CARDS.find((c) => c.id === modeId)!;
               const active = effect === modeId;
               return (
@@ -1866,7 +1897,7 @@ export function FullPlayer({
                   key={card.id}
                   type="button"
                   onClick={() => onSelectEffect(card.id)}
-                  className={`relative z-10 h-full rounded-lg px-3 flex items-center justify-center text-xs tracking-tight transition-colors duration-200 active:scale-[0.96] ${
+                  className={`relative z-10 h-full rounded-lg px-2 flex items-center justify-center text-xs tracking-tight transition-colors duration-200 active:scale-[0.96] ${
                     active
                       ? 'text-[#000000] font-semibold'
                       : 'text-[#A1A1AA] hover:text-[#F4F4F5] font-medium'
@@ -1878,32 +1909,38 @@ export function FullPlayer({
             })}
           </div>
 
-          <div className="grid grid-cols-2 gap-2">
-            {(['slowed_reverb', 'bass_boost'] as const).map((modeId) => {
-              const card = EFFECT_CARDS.find((c) => c.id === modeId)!;
-              const active = effect === modeId;
-              return (
-                <button
-                  key={card.id}
-                  type="button"
-                  onClick={() => onSelectEffect(card.id)}
-                  className={`h-[34px] rounded-xl px-3 flex items-center justify-center text-xs tracking-tight transition-[transform,background-color,color] duration-150 active:scale-[0.96] ${
-                    active
-                      ? 'bg-[#FFFFFF] text-[#000000] font-semibold'
-                      : 'bg-[#141418] text-[#A1A1AA] hover:text-[#F4F4F5] hover:bg-[#1C1C22] font-medium'
-                  }`}
-                >
-                  <span className="whitespace-nowrap">{card.label}</span>
-                </button>
-              );
-            })}
-          </div>
+          <button
+            type="button"
+            onClick={() => onSelectEffect(effect === 'bass_boost' ? 'original' : 'bass_boost')}
+            aria-pressed={effect === 'bass_boost'}
+            className={`w-full h-[32px] rounded-xl px-3 flex items-center justify-center text-xs tracking-tight transition-[transform,background-color,color] duration-150 active:scale-[0.97] ${
+              effect === 'bass_boost'
+                ? 'bg-[#FFFFFF] text-[#000000] font-semibold'
+                : 'bg-[#141418] text-[#A1A1AA] hover:text-[#F4F4F5] hover:bg-[#1C1C22] font-medium'
+            }`}
+          >
+            <span className="whitespace-nowrap">
+              {effect === 'bass_boost' ? 'Bass Boost · Aktif' : 'Bass Boost'}
+            </span>
+          </button>
 
           <p className="text-center text-[11px] text-[#71717A] tracking-tight truncate">
             {EFFECT_CARDS.find((p) => p.id === effect)?.caption}
           </p>
         </div>
       </div>
+
+      <QueueSheet
+        open={queueOpen}
+        onClose={() => setQueueOpen(false)}
+        currentTrack={track}
+        queue={queue}
+        onPlayTrack={(t) => {
+          onPlayQueueTrack?.(t);
+        }}
+        onRemoveTrack={onRemoveQueueTrack}
+        onMoveTrack={onMoveQueueTrack}
+      />
     </motion.div>
   );
 }

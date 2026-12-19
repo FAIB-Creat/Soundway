@@ -3,6 +3,7 @@ import { AnimatePresence, motion, useDragControls } from 'motion/react';
 import {
   AudioLines,
   BellOff,
+  Check,
   Disc3,
   FastForward,
   Moon,
@@ -10,6 +11,7 @@ import {
   RotateCcw,
   SlidersHorizontal,
   Smartphone,
+  Trash2,
   Type,
   Volume2,
   VolumeX,
@@ -41,7 +43,7 @@ interface PlayerSettingsSheetProps {
   open: boolean;
   initialTab?: 'settings' | 'sleep';
   onClose: () => void;
-  track: Track;
+  track?: Track | null;
   duration: number;
   masterVolume: number;
   onChangeMasterVolume: (volume: number) => void;
@@ -66,6 +68,7 @@ interface PlayerSettingsSheetProps {
   sleepTimer: ActiveSleepTimerInfo | null;
   onSelectSleepTimer: (preset: SleepTimerPreset) => void;
   onCancelSleepTimer: () => void;
+  onClearCache?: () => void;
 }
 
 const SLEEP_PRESETS: Array<{ value: SleepTimerPreset; label: string }> = [
@@ -142,12 +145,14 @@ export function PlayerSettingsSheet({
   sleepTimer,
   onSelectSleepTimer,
   onCancelSleepTimer,
+  onClearCache,
 }: PlayerSettingsSheetProps) {
   const [activeTab, setActiveTab] = useState<'settings' | 'sleep'>(initialTab);
   const [localIslandStatus, setLocalIslandStatus] = useState<DynamicIslandStatus | null>(
     dynamicIslandStatus
   );
   const [isTogglingIsland, setIsTogglingIsland] = useState(false);
+  const [cacheCleared, setCacheCleared] = useState(false);
   const dragControls = useDragControls();
 
   useEffect(() => {
@@ -169,6 +174,7 @@ export function PlayerSettingsSheet({
   useEffect(() => {
     if (open) {
       setActiveTab(initialTab);
+      setCacheCleared(false);
       void refreshIslandStatus();
     }
   }, [open, initialTab, refreshIslandStatus]);
@@ -204,18 +210,18 @@ export function PlayerSettingsSheet({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [open, onClose]);
 
-  const safeDuration = duration > 0 ? duration : track.duration > 0 ? track.duration : 210;
+  const safeDuration = duration > 0 ? duration : track && track.duration > 0 ? track.duration : 210;
   const volumePercent = Math.round(Math.max(0, Math.min(1, masterVolume)) * 100);
-  const estimatedBpm = useMemo(() => estimateTrackBpm(track), [track]);
+  const estimatedBpm = useMemo(() => (track ? estimateTrackBpm(track) : 0), [track]);
   const releaseYear = useMemo(() => {
-    if (!track.releaseDate) return 'Terbaru';
+    if (!track?.releaseDate) return 'Terbaru';
     const match = track.releaseDate.match(/\d{4}/);
     return match ? match[0] : track.releaseDate;
-  }, [track.releaseDate]);
+  }, [track?.releaseDate]);
 
-  const albumLabel = track.album?.trim()
+  const albumLabel = track?.album?.trim()
     ? track.album.trim()
-    : track.releaseDate
+    : track?.releaseDate
     ? `Single (${releaseYear})`
     : 'Single Digital';
 
@@ -324,7 +330,7 @@ export function PlayerSettingsSheet({
                     {activeTab === 'sleep' ? 'Sleep Timer' : 'Pengaturan Pemutar'}
                   </h3>
                   <p className="text-[11px] text-[#A1A1AA] truncate">
-                    {track.title} · {track.artist}
+                    {track ? `${track.title} · ${track.artist}` : `Soundway · v${APP_VERSION}`}
                   </p>
                 </div>
               </div>
@@ -742,51 +748,81 @@ export function PlayerSettingsSheet({
                     )}
                   </section>
 
-                  <section className="pt-2 border-t border-white/[0.06]">
-                    <div className="py-2.5 flex items-center gap-2 text-xs font-semibold text-[#F4F4F5]">
-                      <Disc3 size={14} className="text-[#A1A1AA]" />
-                      <span>Detail Lengkap Lagu</span>
-                    </div>
+                  {track && (
+                    <section className="pt-2 border-t border-white/[0.06]">
+                      <div className="py-2.5 flex items-center gap-2 text-xs font-semibold text-[#F4F4F5]">
+                        <Disc3 size={14} className="text-[#A1A1AA]" />
+                        <span>Detail Lengkap Lagu</span>
+                      </div>
 
-                    <dl className="divide-y divide-white/[0.06] text-xs">
-                      <div className="py-2.5 flex flex-col gap-0.5">
-                        <dt className="text-[11px] text-[#71717A]">Judul Lengkap</dt>
-                        <dd className="text-[#F4F4F5] font-medium leading-snug break-words">
-                          {track.title}
-                        </dd>
-                      </div>
-                      <div className="py-2.5 flex items-start justify-between gap-4">
-                        <dt className="text-[#71717A] shrink-0">Artis</dt>
-                        <dd className="text-[#E4E4E7] text-right font-medium break-words">
-                          {track.artist}
-                        </dd>
-                      </div>
-                      <div className="py-2.5 flex items-start justify-between gap-4">
-                        <dt className="text-[#71717A] shrink-0">Album / Rilis</dt>
-                        <dd className="text-[#E4E4E7] text-right break-words">{albumLabel}</dd>
-                      </div>
-                      <div className="py-2.5 flex items-center justify-between gap-4">
-                        <dt className="text-[#71717A]">Tahun Rilis</dt>
-                        <dd className="text-[#E4E4E7] font-mono tabular-nums">{releaseYear}</dd>
-                      </div>
-                      <div className="py-2.5 flex items-center justify-between gap-4">
-                        <dt className="text-[#71717A]">Durasi Asli</dt>
-                        <dd className="text-[#E4E4E7] font-mono tabular-nums">
-                          {formatDuration(safeDuration)}
-                        </dd>
-                      </div>
-                      <div className="py-2.5 flex items-center justify-between gap-4">
-                        <dt className="text-[#71717A]">Perkiraan Tempo</dt>
-                        <dd className="text-[#E4E4E7] font-mono tabular-nums">
-                          ~{estimatedBpm} BPM
-                        </dd>
-                      </div>
-                      <div className="py-2.5 flex items-center justify-between gap-4">
-                        <dt className="text-[#71717A]">Status Kualitas</dt>
-                        <dd className="text-[#F4F4F5] font-semibold">Lossless Spatial Ready</dd>
-                      </div>
-                    </dl>
-                  </section>
+                      <dl className="divide-y divide-white/[0.06] text-xs">
+                        <div className="py-2.5 flex flex-col gap-0.5">
+                          <dt className="text-[11px] text-[#71717A]">Judul Lengkap</dt>
+                          <dd className="text-[#F4F4F5] font-medium leading-snug break-words">
+                            {track.title}
+                          </dd>
+                        </div>
+                        <div className="py-2.5 flex items-start justify-between gap-4">
+                          <dt className="text-[#71717A] shrink-0">Artis</dt>
+                          <dd className="text-[#E4E4E7] text-right font-medium break-words">
+                            {track.artist}
+                          </dd>
+                        </div>
+                        <div className="py-2.5 flex items-start justify-between gap-4">
+                          <dt className="text-[#71717A] shrink-0">Album / Rilis</dt>
+                          <dd className="text-[#E4E4E7] text-right break-words">{albumLabel}</dd>
+                        </div>
+                        <div className="py-2.5 flex items-center justify-between gap-4">
+                          <dt className="text-[#71717A]">Tahun Rilis</dt>
+                          <dd className="text-[#E4E4E7] font-mono tabular-nums">{releaseYear}</dd>
+                        </div>
+                        <div className="py-2.5 flex items-center justify-between gap-4">
+                          <dt className="text-[#71717A]">Durasi Asli</dt>
+                          <dd className="text-[#E4E4E7] font-mono tabular-nums">
+                            {formatDuration(safeDuration)}
+                          </dd>
+                        </div>
+                        <div className="py-2.5 flex items-center justify-between gap-4">
+                          <dt className="text-[#71717A]">Perkiraan Tempo</dt>
+                          <dd className="text-[#E4E4E7] font-mono tabular-nums">
+                            ~{estimatedBpm} BPM
+                          </dd>
+                        </div>
+                        <div className="py-2.5 flex items-center justify-between gap-4">
+                          <dt className="text-[#71717A]">Status Kualitas</dt>
+                          <dd className="text-[#F4F4F5] font-semibold">Lossless Spatial Ready</dd>
+                        </div>
+                      </dl>
+                    </section>
+                  )}
+
+                  {onClearCache && (
+                    <section className="pt-2 border-t border-white/[0.06]">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClearCache();
+                          setCacheCleared(true);
+                          window.setTimeout(() => setCacheCleared(false), 2600);
+                        }}
+                        className="w-full min-h-[46px] rounded-xl bg-[#15151B] hover:bg-[#1C1C24] px-3.5 py-2.5 flex items-center justify-between gap-3 text-left transition-colors active:scale-[0.98]"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-[#F4F4F5]">
+                            {cacheCleared ? 'Cache dibersihkan' : 'Bersihkan Cache'}
+                          </p>
+                          <p className="text-[11px] text-[#71717A] mt-0.5 leading-snug">
+                            Hapus cache katalog &amp; lirik sementara tanpa menghapus playlist
+                          </p>
+                        </div>
+                        {cacheCleared ? (
+                          <Check size={16} className="text-[#F4F4F5] shrink-0" />
+                        ) : (
+                          <Trash2 size={15} className="text-[#A1A1AA] shrink-0" />
+                        )}
+                      </button>
+                    </section>
+                  )}
 
                   <footer className="pt-1 pb-2 px-1 flex items-center justify-between gap-3">
                     <span className="text-xs text-[#71717A] font-mono tabular-nums whitespace-nowrap">

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   AnimatePresence,
   motion,
@@ -224,7 +224,7 @@ function MiniPlayerProgressRing({ progress }: { progress: number }) {
   );
 }
 
-export function MiniPlayer({
+export const MiniPlayer = memo(function MiniPlayer({
   track,
   isPlaying,
   isLoading,
@@ -553,4 +553,4 @@ export function MiniPlayer({
       </motion.div>
     </div>
   );
-}
+});

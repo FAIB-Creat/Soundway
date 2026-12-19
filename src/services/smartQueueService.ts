@@ -1391,7 +1391,32 @@ function detectDaerahSubRegion(
   return null;
 }
 
+const MAX_DNA_CACHE_SIZE = 300;
+const trackDnaLruCache = new Map<string, TrackDNA>();
+
+function buildTrackDnaCacheKey(track: Track): string {
+  const extraCategory = (track as Track & { category?: string }).category || '';
+  return [
+    track.id || '',
+    track.title || '',
+    track.artist || '',
+    track.album || '',
+    track.mood || '',
+    extraCategory,
+    track.languageBucket || '',
+    track.subRegion || '',
+    track.releaseDate || '',
+  ].join('|');
+}
+
 export function classifyTrackDNA(track: Track): TrackDNA {
+  const cacheKey = buildTrackDnaCacheKey(track);
+  const cached = trackDnaLruCache.get(cacheKey);
+  if (cached) {
+    trackDnaLruCache.delete(cacheKey);
+    trackDnaLruCache.set(cacheKey, cached);
+    return cached;
+  }
   const title = (track.title || '').trim();
   const artist = (track.artist || '').trim();
   const album = (track.album || '').trim();
@@ -1594,7 +1619,7 @@ export function classifyTrackDNA(track: Track): TrackDNA {
     mood = 'intense';
   }
 
-  return {
+  const dnaResult: TrackDNA = {
     languageBucket,
     ...(subRegion ? { subRegion } : {}),
     subGenre,
@@ -1604,6 +1629,12 @@ export function classifyTrackDNA(track: Track): TrackDNA {
     era: classifyTrackEraBucket(track),
     artistKey,
   };
+  if (trackDnaLruCache.size >= MAX_DNA_CACHE_SIZE) {
+    const oldestKey = trackDnaLruCache.keys().next().value;
+    if (oldestKey !== undefined) trackDnaLruCache.delete(oldestKey);
+  }
+  trackDnaLruCache.set(cacheKey, dnaResult);
+  return dnaResult;
 }
 
 export function detectLanguageRegion(track: Track): SmartLanguageRegion {

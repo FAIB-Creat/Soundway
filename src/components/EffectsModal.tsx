@@ -1,3 +1,5 @@
+import { useEffect } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import { Headphones, SlidersHorizontal, X } from 'lucide-react';
 import type { AudioDeviceStatus, SoundEffectMode } from '../types/music';
 
@@ -23,8 +25,8 @@ const EFFECTS: Array<{
   },
   {
     id: 'sped_up',
-    title: 'Sped Up · 1.18x Viral',
-    desc: 'Kecepatan 1.18x dengan pitch naik natural + punchy bass agar ketukan drum tetap padat.',
+    title: 'Sped Up · 1.22x Viral',
+    desc: 'Kecepatan 1.22x dengan pitch naik natural + punchy bass agar ketukan drum tetap padat.',
   },
   {
     id: 'slowed_reverb',
@@ -47,18 +49,39 @@ export function EffectsModal({
   onToggleEightD,
   onToggleTwsDemo,
 }: EffectsModalProps) {
-  if (!open) return null;
+  useEffect(() => {
+    if (!open) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [open, onClose]);
 
   return (
-    <div
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-      className="fixed inset-0 z-50 bg-black/80 flex items-end sm:items-center justify-center p-0 sm:p-4"
-      role="dialog"
-      aria-label="Pengaturan Efek Suara"
-    >
-      <div className="w-full max-w-md max-h-[88dvh] overflow-y-auto no-scrollbar bg-[#0D0D12] border-t sm:border border-white/[0.08] rounded-t-[28px] sm:rounded-[28px] p-5 pt-3 space-y-4">
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) onClose();
+          }}
+          className="fixed inset-0 z-50 bg-black/80 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Pengaturan Efek Suara"
+        >
+          <motion.div
+            initial={{ transform: 'translate3d(0, 100%, 0)' }}
+            animate={{ transform: 'translate3d(0, 0, 0)' }}
+            exit={{ transform: 'translate3d(0, 100%, 0)' }}
+            transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+            style={{ willChange: 'transform' }}
+            className="w-full max-w-md max-h-[88dvh] overflow-y-auto no-scrollbar bg-[#0D0D12] border-t sm:border border-white/[0.08] rounded-t-[28px] sm:rounded-[28px] p-5 pt-3 space-y-4"
+          >
         <div className="flex justify-center pb-1">
           <span className="w-10 h-1 rounded-full bg-white/25" aria-hidden="true" />
         </div>
@@ -161,7 +184,9 @@ export function EffectsModal({
             </button>
           </div>
         </div>
-      </div>
-    </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 }

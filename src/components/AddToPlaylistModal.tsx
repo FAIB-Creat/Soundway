@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import { Check, Plus, X } from 'lucide-react';
 import type { Playlist, SoundEffectMode, Track } from '../types/music';
 import { getEffectLabel } from '../utils/musicHelpers';
@@ -22,26 +23,47 @@ export function AddToPlaylistModal({
 }: AddToPlaylistModalProps) {
   const [newName, setNewName] = useState('');
 
-  if (!track) return null;
+  useEffect(() => {
+    if (!track) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [track, onClose]);
 
   const handleQuickCreate = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newName.trim()) return;
+    if (!track || !newName.trim()) return;
     onCreateAndAdd(newName.trim(), track, activeEffect);
     setNewName('');
     onClose();
   };
 
   return (
-    <div
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-      className="fixed inset-0 z-50 bg-black/80 flex items-end sm:items-center justify-center p-0 sm:p-4"
-      role="dialog"
-      aria-label="Simpan ke Playlist"
-    >
-      <div className="w-full max-w-md bg-[#0D0D12] border-t sm:border border-white/[0.08] rounded-t-[28px] sm:rounded-[28px] p-5 pt-3 space-y-4">
+    <AnimatePresence>
+      {track && (
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) onClose();
+          }}
+          className="fixed inset-0 z-50 bg-black/80 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Simpan ke Playlist"
+        >
+          <motion.div
+            initial={{ transform: 'translate3d(0, 100%, 0)' }}
+            animate={{ transform: 'translate3d(0, 0, 0)' }}
+            exit={{ transform: 'translate3d(0, 100%, 0)' }}
+            transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+            style={{ willChange: 'transform' }}
+            className="w-full max-w-md bg-[#0D0D12] border-t sm:border border-white/[0.08] rounded-t-[28px] sm:rounded-[28px] p-5 pt-3 space-y-4"
+          >
         <div className="flex justify-center pb-1">
           <span className="w-10 h-1 rounded-full bg-white/25" aria-hidden="true" />
         </div>
@@ -117,7 +139,9 @@ export function AddToPlaylistModal({
             })
           )}
         </div>
-      </div>
-    </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 }

@@ -60,6 +60,8 @@ export interface LrclibRecord {
   plainLyrics?: string | null;
   syncedLyrics?: string | null;
   instrumental?: boolean;
+  hasWordSync?: boolean;
+  lyricsfile?: string | null;
 }
 
 const MAX_LYRICS_CACHE = 150;
@@ -1718,8 +1720,14 @@ async function fetchLrclibClient(
         }`
       : '';
 
+  const lrclibHeaders: Record<string, string> = {
+    'Lrclib-App-Id': 'Soundway/4.6.6',
+  };
+
   let fallbackExact: LyricsResult | null = null;
-  const exactRes = getUrl ? await httpGetJsonClient<LrclibRecord>(getUrl, 4500) : null;
+  const exactRes = getUrl
+    ? await httpGetJsonClient<LrclibRecord>(getUrl, 4500, lrclibHeaders)
+    : null;
   if (exactRes && isStrictLyricRecordMatch(exactRes, cleanTitle, cleanArtist, expectedDuration)) {
     const parsedExact = toLyricsResult(exactRes, rawTitle, rawArtist);
     if (parsedExact) {
@@ -1770,7 +1778,8 @@ async function fetchLrclibClient(
 
   const structuredList = await httpGetJsonClient<LrclibRecord[]>(
     `https://lrclib.net/api/search?${searchParams.toString()}`,
-    4500
+    4500,
+    lrclibHeaders
   );
 
   const bestStructured = structuredList
@@ -1833,7 +1842,16 @@ function toLyricsResult(
   artist?: string
 ): LyricsResult | null {
   if (!record) return null;
-  const rawSyncedLines = record.syncedLyrics ? parseLrcLyrics(record.syncedLyrics, record.duration) : [];
+  const yamlSyncedLines =
+    typeof record.lyricsfile === 'string' && record.lyricsfile.includes('words:')
+      ? parseLyricsfileYamlWordSync(record.lyricsfile)
+      : [];
+  const rawSyncedLines =
+    yamlSyncedLines.length > 0
+      ? yamlSyncedLines
+      : record.syncedLyrics
+      ? parseLrcLyrics(record.syncedLyrics, record.duration)
+      : [];
   const syncedLines = filterMandarinLyricLines(
     rawSyncedLines,
     title ?? record.trackName,
@@ -1890,7 +1908,7 @@ export function isStrictLyricRecordMatch(
   maxDurationDeltaSec = 10
 ): boolean {
   if (!record) return false;
-  if (!record.syncedLyrics && !record.plainLyrics && !record.instrumental) return false;
+  if (!record.syncedLyrics && !record.lyricsfile && !record.plainLyrics && !record.instrumental) return false;
   if (
     hasUnrequestedLyricVariant(
       `${cleanTitle} ${cleanArtist}`,
@@ -1951,22 +1969,32 @@ export function pickBestSearchMatch(
   const scoreForCeiling = (ceilingSec: number) =>
     records
       .filter((r) => isStrictLyricRecordMatch(r, cleanTitle, cleanArtist, expectedDuration, ceilingSec))
-      .filter((r) => Boolean(r.syncedLyrics || r.plainLyrics))
+      .filter((r) => Boolean(r.syncedLyrics || r.lyricsfile || r.plainLyrics))
       .map((r) => {
         const rTitle = (r.trackName || '').toLowerCase();
         const rArtist = (r.artistName || '').toLowerCase();
         let score = 0;
 
-        const parsedSyncedCount = r.syncedLyrics ? parseLrcLyrics(r.syncedLyrics).length : 0;
+        const parsedSyncedCount =
+          typeof r.lyricsfile === 'string' && r.lyricsfile.includes('words:')
+            ? parseLyricsfileYamlWordSync(r.lyricsfile).length
+            : r.syncedLyrics
+            ? parseLrcLyrics(r.syncedLyrics).length
+            : 0;
         const hasValidSynced = parsedSyncedCount > 0;
         const hasAngleWordTags = /<\d{1,2}:\d{2}(?:[.:]\d{1,3})?>/.test(r.syncedLyrics || '');
         const hasInlineBracketWordTags =
           /\[\d{1,2}:\d{2}(?:[.:]\d{1,3})?\][^\[\r\n]+\[\d{1,2}:\d{2}(?:[.:]\d{1,3})?\]/.test(
             r.syncedLyrics || ''
           );
-        const isEnhanced = hasValidSynced && (hasAngleWordTags || hasInlineBracketWordTags);
+        const hasYamlWordSync = Boolean(
+          r.hasWordSync || (typeof r.lyricsfile === 'string' && r.lyricsfile.includes('words:'))
+        );
+        const isEnhanced = hasValidSynced && (hasYamlWordSync || hasAngleWordTags || hasInlineBracketWordTags);
 
-        if (isEnhanced) {
+        if (hasYamlWordSync && hasValidSynced) {
+          score += 360;
+        } else if (isEnhanced) {
           score += 320;
         } else if (hasValidSynced) {
           score += 180;
@@ -3111,4 +3139,145 @@ export function detectChorusTimestampSec(
 
   return fallbackChorus;
 }
+
+export function parseLyricsfileYamlWordSync(yaml: string): SyncedLyricLine[] {
+  if (!yaml || typeof yaml !== 'string') return [];
+  const rawLines = yaml.split(/\r?\n/);
+  const result: SyncedLyricLine[] = [];
+  let curLineText = '';
+  let curLineTime: number | null = null;
+  let curWords: EnhancedWordTimestamp[] = [];
+  let pendingWordText = '';
+  let pendingWordStart: number | null = null;
+  let pendingWordEnd: number | null = null;
+
+  const flushPendingWord = () => {
+    if (pendingWordText && pendingWordStart !== null) {
+      const start = Math.max(0, pendingWordStart);
+      const end =
+        pendingWordEnd !== null && pendingWordEnd > start
+          ? pendingWordEnd
+          : Number((start + 0.28).toFixed(3));
+      curWords.push({
+        text: pendingWordText,
+        startTime: Number(start.toFixed(3)),
+        endTime: Number(end.toFixed(3)),
+      });
+    }
+    pendingWordText = '';
+    pendingWordStart = null;
+    pendingWordEnd = null;
+  };
+
+  const flushLine = () => {
+    flushPendingWord();
+    const text = curLineText.trim() || curWords.map((w) => w.text).join(' ').trim();
+    if (!text) {
+      curLineText = '';
+      curLineTime = null;
+      curWords = [];
+      return;
+    }
+    const lineTime =
+      curLineTime !== null
+        ? curLineTime
+        : curWords.length > 0
+        ? curWords[0].startTime
+        : 0;
+    result.push({
+      time: Number(Math.max(0, lineTime).toFixed(3)),
+      text,
+      ...(curWords.length > 0 ? { words: curWords } : {}),
+    });
+    curLineText = '';
+    curLineTime = null;
+    curWords = [];
+  };
+
+  const parseTimeSec = (raw: string, forceMs = false): number | null => {
+    const clean = raw.trim().replace(/^["']|["']$/g, '');
+    const mmss = clean.match(/^(\d{1,2}):(\d{2}(?:\.\d{1,3})?)$/);
+    if (mmss) return Number(mmss[1]) * 60 + Number(mmss[2]);
+    const isMsSuffix = /ms$/i.test(clean);
+    const num = Number(clean.replace(/(?:ms|s)$/i, ''));
+    if (!Number.isFinite(num)) return null;
+    if (forceMs || isMsSuffix) return num / 1000;
+    return num;
+  };
+
+  for (const rawLine of rawLines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    if (/^-\s*text\s*:|^-\s*line\s*:/i.test(trimmed)) {
+      if (curLineText || curWords.length > 0) flushLine();
+      curLineText = trimmed.replace(/^-\s*(?:text|line)\s*:\s*/i, '').replace(/^["']|["']$/g, '');
+      continue;
+    }
+    const lineTimeMatch = trimmed.match(/^(?:time|start|startSec|startMs)\s*:\s*(.+)$/i);
+    if (lineTimeMatch && curWords.length === 0 && !pendingWordText) {
+      const parsed = parseTimeSec(lineTimeMatch[1], /^startMs/i.test(trimmed));
+      if (parsed !== null) {
+        curLineTime = parsed;
+      }
+      continue;
+    }
+    const wordStartMatch = trimmed.match(/^-\s*word\s*:\s*(.+)$/i);
+    if (wordStartMatch) {
+      flushPendingWord();
+      pendingWordText = wordStartMatch[1].trim().replace(/^["']|["']$/g, '');
+      continue;
+    }
+    if (pendingWordText) {
+      const wsMatch = trimmed.match(/^(?:start|startTime|startSec|startMs)\s*:\s*(.+)$/i);
+      if (wsMatch) {
+        const parsed = parseTimeSec(wsMatch[1], /^startMs/i.test(trimmed));
+        if (parsed !== null) {
+          pendingWordStart = parsed;
+        }
+        continue;
+      }
+      const weMatch = trimmed.match(/^(?:end|endTime|endSec|endMs)\s*:\s*(.+)$/i);
+      if (weMatch) {
+        const parsed = parseTimeSec(weMatch[1], /^endMs/i.test(trimmed));
+        if (parsed !== null) {
+          pendingWordEnd = parsed;
+        }
+      }
+    }
+  }
+  if (curLineText || curWords.length > 0) flushLine();
+  return normalizeSyncedLyricLines(result);
+}
+
+function estimateWordSyllableWeight(word: string): number {
+  const clean = word.trim();
+  if (!clean) return 0.5;
+  const vowelGroups = (clean.toLowerCase().match(/[aiueoyàáâãäåèéêëìíîïòóôõöùúûü]+/g) || []).length;
+  const charFactor = Math.min(2.4, Math.max(0.55, clean.length * 0.14));
+  const punctPause = /[.!?…]$/.test(clean) ? 0.55 : /[,;:—–-]$/.test(clean) ? 0.3 : 0;
+  return Math.max(0.6, vowelGroups * 0.75 + charFactor * 0.65 + punctPause);
+}
+
+export function computeWeightedWordProgress(
+  words: string[],
+  wordIndex: number,
+  effectiveTimeSec: number,
+  lineStartSec: number,
+  lineEndSec: number
+): number {
+  if (!Array.isArray(words) || words.length === 0 || wordIndex < 0 || wordIndex >= words.length) {
+    return 0;
+  }
+  const safeSpan = Math.max(0.4, lineEndSec - lineStartSec);
+  const weights = words.map(estimateWordSyllableWeight);
+  const totalWeight = weights.reduce((acc, w) => acc + w, 0) || words.length;
+  let elapsedBefore = 0;
+  for (let i = 0; i < wordIndex; i++) {
+    elapsedBefore += (weights[i] / totalWeight) * safeSpan;
+  }
+  const wordDuration = Math.max(0.08, (weights[wordIndex] / totalWeight) * safeSpan);
+  const wordStart = lineStartSec + elapsedBefore;
+  return Math.max(0, Math.min(1, (effectiveTimeSec - wordStart) / wordDuration));
+}
+
 
