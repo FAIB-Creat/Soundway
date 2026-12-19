@@ -251,7 +251,7 @@ export const LibraryView = memo(function LibraryView({
                   {(() => {
                     const cardDur = formatTrackCardDuration(track.duration);
                     return cardDur ? (
-                      <span className="text-xs font-mono tabular-nums text-[#71717A] shrink-0">
+                      <span className="text-xs font-mono tabular-nums text-[#71717A] shrink-0 whitespace-nowrap">
                         {cardDur}
                       </span>
                     ) : null;
@@ -675,7 +675,7 @@ export const LibraryView = memo(function LibraryView({
                   {(() => {
                     const cardDur = formatTrackCardDuration(track.duration);
                     return cardDur ? (
-                      <span className="text-xs font-mono tabular-nums text-[#71717A] shrink-0">
+                      <span className="text-xs font-mono tabular-nums text-[#71717A] shrink-0 whitespace-nowrap">
                         {cardDur}
                       </span>
                     ) : null;

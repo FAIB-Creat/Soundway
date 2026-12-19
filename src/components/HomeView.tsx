@@ -499,7 +499,7 @@ export const HomeView = memo(function HomeView({
                             {cardDur && (
                               <>
                                 <span aria-hidden="true" className="shrink-0">·</span>
-                                <span className="shrink-0 font-mono tabular-nums text-[#D4D4D8]">
+                                <span className="shrink-0 whitespace-nowrap font-mono tabular-nums text-[#D4D4D8]">
                                   {cardDur}
                                 </span>
                               </>
@@ -737,7 +737,7 @@ export const HomeView = memo(function HomeView({
                   {(() => {
                     const cardDur = formatTrackCardDuration(track.duration);
                     return cardDur ? (
-                      <span className="text-xs font-mono tabular-nums text-[#71717A] shrink-0">
+                      <span className="text-xs font-mono tabular-nums text-[#71717A] shrink-0 whitespace-nowrap">
                         {cardDur}
                       </span>
                     ) : null;
@@ -841,7 +841,7 @@ export const HomeView = memo(function HomeView({
                   {(() => {
                     const cardDur = formatTrackCardDuration(track.duration);
                     return cardDur ? (
-                      <span className="text-xs font-mono tabular-nums text-[#71717A] shrink-0">
+                      <span className="text-xs font-mono tabular-nums text-[#71717A] shrink-0 whitespace-nowrap">
                         {cardDur}
                       </span>
                     ) : null;
@@ -968,7 +968,7 @@ export const HomeView = memo(function HomeView({
                   {(() => {
                     const cardDur = formatTrackCardDuration(track.duration);
                     return cardDur ? (
-                      <span className="text-xs font-mono tabular-nums text-[#71717A] shrink-0">
+                      <span className="text-xs font-mono tabular-nums text-[#71717A] shrink-0 whitespace-nowrap">
                         {cardDur}
                       </span>
                     ) : null;

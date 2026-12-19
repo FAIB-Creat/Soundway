@@ -1749,7 +1749,7 @@ export function FullPlayer({
                 type="button"
                 onClick={() => onToggleLike(track)}
                 aria-label={isLiked ? 'Hapus dari Lagu Disukai' : 'Sukai lagu ini'}
-                className={`min-w-[42px] min-h-[42px] rounded-full flex items-center justify-center transition-[transform,colors] active:scale-[0.96] ${
+                className={`min-w-[42px] min-h-[42px] rounded-full flex items-center justify-center transition-[transform,color,background-color] active:scale-[0.96] ${
                   isLiked
                     ? 'text-rose-400 bg-[#1B1318]'
                     : 'text-[#A1A1AA] bg-[#141418] hover:text-[#F4F4F5]'

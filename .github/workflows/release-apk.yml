@@ -65,6 +65,12 @@ jobs:
 
       - name: Sync Capacitor Android project
         run: |
+          restore_cap_ts() {
+            if [ -f capacitor.config.ts.ci-bak ]; then
+              mv capacitor.config.ts.ci-bak capacitor.config.ts
+            fi
+          }
+          trap restore_cap_ts EXIT
           if [ -f capacitor.config.ts ] && [ -f capacitor.config.json ]; then
             mv capacitor.config.ts capacitor.config.ts.ci-bak
           fi
@@ -72,9 +78,6 @@ jobs:
             npx cap add android
           fi
           npx cap sync android
-          if [ -f capacitor.config.ts.ci-bak ]; then
-            mv capacitor.config.ts.ci-bak capacitor.config.ts
-          fi
 
       - name: Prepare Android release signing keystore
         env:

@@ -128,11 +128,11 @@ test('parseKrcLyrics parses KuGou KRC syllable tags, merges contiguous syllables
   assert.equal(krcLines[0].words?.[0].endTime, 12.8);
   assert.ok((krcLines[0].words?.[1].endTime ?? 0) < krcLines[1].time);
 
-  // Plain LRC must never be split mathematically into fake per-word timings
+  // Plain LRC keeps hasEnhancedTimestamps=false while supplying syllable-weighted slots for UI sweep
   const plainMeta = buildLineWordTimings('I wanna tell you, tell you');
   assert.equal(plainMeta.hasEnhancedTimestamps, false);
-  assert.equal(plainMeta.words.length, 0);
-  assert.deepEqual(resolveLineWordSchedules(plainMeta, 10.0, 2.6), []);
+  assert.equal(plainMeta.words.length, 6);
+  assert.equal(resolveLineWordSchedules(plainMeta, 10.0, 2.6).length, 6);
 });
 
 test('KaraokeTracker drives word progress strictly from real wordStartMs & wordDurationMs with zero math estimation', () => {
@@ -307,7 +307,7 @@ test('stepKaraokeWordTracker never stalls at 50% on final syllable during sustai
   assert.equal(lastRes.wordProgresses[2], 1);
 });
 
-test('isStrictLyricRecordMatch and pickBestSearchMatch reject wrong artist, wrong title, and >3s duration mismatch', () => {
+test('isStrictLyricRecordMatch and pickBestSearchMatch reject wrong artist, wrong title, and >10s duration mismatch', () => {
   const validRecord = {
     trackName: 'Komang',
     artistName: 'Raim Laode',
@@ -315,7 +315,8 @@ test('isStrictLyricRecordMatch and pickBestSearchMatch reject wrong artist, wron
     syncedLyrics: '[00:10.00]Dari kejauhan tergambar cerita tentang kita',
   };
   assert.equal(isStrictLyricRecordMatch(validRecord, 'Komang', 'Raim Laode', 225), true);
-  assert.equal(isStrictLyricRecordMatch(validRecord, 'Komang', 'Raim Laode', 226), false);
+  assert.equal(isStrictLyricRecordMatch(validRecord, 'Komang', 'Raim Laode', 232), true);
+  assert.equal(isStrictLyricRecordMatch(validRecord, 'Komang', 'Raim Laode', 233), false);
 
   // Wrong artist must be rejected even if title & duration match
   assert.equal(

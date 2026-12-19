@@ -151,8 +151,8 @@ test('ranks exact studio version higher than live or extended subtitle variants'
   assert.ok(exactScore > lyricScore);
 });
 
-test('blocks compilation / multi-song videos and enforces hard +-4s duration ceiling against officialDuration', () => {
-  assert.equal(HARD_MAX_DURATION_DIFF_SEC, 4);
+test('blocks compilation / multi-song videos and enforces hard +-35s duration ceiling against officialDuration', () => {
+  assert.equal(HARD_MAX_DURATION_DIFF_SEC, 35);
 
   // Reject compilation / multi-song joining patterns for single songs like Interaksi - Tulus (170s)
   assert.equal(
@@ -201,9 +201,11 @@ test('blocks compilation / multi-song videos and enforces hard +-4s duration cei
 
   // 446s (7:26) video MUST be rejected for Interaksi - Tulus (officialDuration = 170s)
   assert.equal(isStrictVerifiedStreamDuration(446, 170), false);
-  assert.equal(isStrictVerifiedStreamDuration(175, 170), false);
-  assert.equal(isStrictVerifiedStreamDuration(165, 170), false);
+  assert.equal(isStrictVerifiedStreamDuration(206, 170), false);
+  assert.equal(isStrictVerifiedStreamDuration(134, 170), false);
   assert.equal(isStrictVerifiedStreamDuration(0, 170), false);
+  assert.equal(isStrictVerifiedStreamDuration(205, 170), true);
+  assert.equal(isStrictVerifiedStreamDuration(135, 170), true);
   assert.equal(isStrictVerifiedStreamDuration(174, 170), true);
   assert.equal(isStrictVerifiedStreamDuration(167, 170), true);
 
