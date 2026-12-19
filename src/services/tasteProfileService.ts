@@ -458,6 +458,70 @@ export function recordTasteTrackCompletion(
   return writeTasteProfile(updated);
 }
 
+export const TASTE_DECAY_HALF_LIFE_DAYS = 14;
+
+export function computeTasteDecayFactor(
+  lastTimestampMs: number | undefined,
+  nowMs = Date.now()
+): number {
+  if (!lastTimestampMs || !Number.isFinite(lastTimestampMs) || lastTimestampMs <= 0) {
+    return 1;
+  }
+  const ageDays = Math.max(0, (nowMs - lastTimestampMs) / (24 * 60 * 60 * 1000));
+  return Math.exp(-(ageDays * Math.LN2) / TASTE_DECAY_HALF_LIFE_DAYS);
+}
+
+export function getHourOfDayMoodBonus(
+  mood: string,
+  languageBucket?: string,
+  hour = new Date().getHours()
+): number {
+  if (languageBucket === 'dj_edm_jj' || mood === 'party' || mood === 'intense') {
+    return 0;
+  }
+  const isLateNight = hour >= 21 || hour < 4;
+  if (isLateNight) {
+    if (mood === 'chill' || mood === 'galau' || mood === 'romantic') {
+      return 3;
+    }
+  }
+  return 0;
+}
+
+export function recordTastePartialListen(
+  track: Track,
+  listenRatio: number,
+  currentProfile?: TasteProfileState
+): TasteProfileState {
+  if (!track || !track.id || !track.title || !Number.isFinite(listenRatio) || listenRatio < 0.6) {
+    return currentProfile || readTasteProfile();
+  }
+  if (listenRatio >= 0.9) {
+    return recordTasteTrackCompletion(track, currentProfile);
+  }
+  const base = currentProfile ? hydrateProfile(currentProfile) : readTasteProfile();
+  const { key, metric } = getOrCreateSongMetric(base, track);
+  const updatedMetric: SongTasteMetric = {
+    ...metric,
+    completedCount: metric.completedCount + 1,
+    lastPlayedAt: Date.now(),
+  };
+  const withSongs: TasteProfileState = {
+    ...base,
+    songs: {
+      ...base.songs,
+      [key]: updatedMetric,
+    },
+  };
+  const updated = applyAffinityDelta(withSongs, track, {
+    artist: 2.5,
+    languageRegion: 2.5,
+    subGenre: 2.5,
+    moodTempo: 2.5,
+  });
+  return writeTasteProfile(updated);
+}
+
 export function recordTasteTrackLike(
   track: Track,
   isLiked: boolean,
@@ -565,9 +629,16 @@ export function scoreCandidateTaste(
     (activeProfile.languageRegion[prof.subGenre] || 0) * 0.35;
   const moodAffinity = activeProfile.moodTempo[prof.moodTempo] || 0;
   const songMetric = findSongTasteMetric(track, activeProfile);
-  const earlySkipPenalty = songMetric ? songMetric.earlySkipCount * 2.5 : 0;
+  const decayFactor = songMetric
+    ? computeTasteDecayFactor(songMetric.lastPlayedAt)
+    : computeTasteDecayFactor(activeProfile.updatedAt);
+  const decayedArtistAffinity = artistAffinity * (0.45 + 0.55 * decayFactor);
+  const decayedSubGenreAffinity = subGenreAffinity * (0.5 + 0.5 * decayFactor);
+  const decayedMoodAffinity = moodAffinity * (0.5 + 0.5 * decayFactor);
+  const earlySkipPenalty = songMetric ? songMetric.earlySkipCount * 2.5 * (0.4 + 0.6 * decayFactor) : 0;
 
-  const rawTotal = artistAffinity + subGenreAffinity + moodAffinity - earlySkipPenalty;
+  const rawTotal =
+    decayedArtistAffinity + decayedSubGenreAffinity + decayedMoodAffinity - earlySkipPenalty;
   const total = Math.max(-120, Math.min(180, roundWeight(rawTotal)));
 
   return {

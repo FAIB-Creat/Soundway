@@ -1701,8 +1701,8 @@ function toIdSet(recentTrackIds: ReadonlySet<string> | string[]): ReadonlySet<st
 function toCoreTitleSet(recentCoreTitles?: ReadonlySet<string> | string[]): ReadonlySet<string> {
   if (!recentCoreTitles) return new Set<string>();
   const items = Array.isArray(recentCoreTitles)
-    ? recentCoreTitles.slice(-50)
-    : Array.from(recentCoreTitles).slice(-50);
+    ? recentCoreTitles.slice(-MAX_RECENT_CORE_DEDUPE)
+    : Array.from(recentCoreTitles).slice(-MAX_RECENT_CORE_DEDUPE);
   const out = new Set<string>();
   for (const raw of items) {
     const core = extractCoreTitle(raw);
@@ -1736,7 +1736,24 @@ export type SmartEraBucket = 'classic_90s_2000s' | '2010s' | 'modern_2020s';
 const CLASSIC_90S_2000S_ARTIST_RE =
   /\b(sheila on 7|dewa 19|peterpan|noah|padi|ungu|slank|st12|d'?masiv|nidji|samson|kerispatih|let?to|kangen band|radja|jamrud|ari lasso|rossa|krisdayanti|glenn fredly|chrisye|westlife|backstreet boys|simple plan|linkin park|green day|blink[\s-]?182|my chemical romance|avril lavigne|coldplay|usher|alicia keys|ne-?yo|akon|eminem|50 cent|maroon 5|britney spears|beyonce|rihanna|maria(h)? carey|whitney houston|boyz ii men|aaliyah|destiny'?s child|lauryn hill|craig david)\b/i;
 
-const SKIP_COOLDOWN_MS = 25 * 60 * 1000;
+const SKIP_COOLDOWN_MS = 30 * 60 * 1000;
+const FAST_SKIP_THRESHOLD_SEC = 8;
+const MAX_SESSION_ACTION_LOG = 5;
+const MAX_RECENT_CORE_DEDUPE = 60;
+const NON_SONG_JUNK_RE =
+  /\b(soundtrack|ost\.?|motion\s+picture|original\s+score|film\s+score|christmas|xmas|natal|jingle\s+bells|holiday\s+mix|stock\s+music|royalty[\s-]?free|no\s+copyright|background\s+music|bgm|minus\s*one|karaoke|instrumental|instrumen|off\s*vocal|backing\s*track|compilation|best\s+of\s+the|top\s+\d+\s+songs|full\s+album|non[\s-]?stop\s+album|1\s*hour|3\s*hours?|podcast|interview|reaction|reacts\s+to|news\s+update|breaking\s+news|talk\s*show|audiobook|ceramah|kajian|episode\s*\d+|tutorial)\b/i;
+
+export interface SessionActionEntry {
+  trackId: string;
+  artistKey: string;
+  languageBucket: SmartLanguageBucket;
+  subGenre: SmartQueueSubGenre;
+  energyLevel: SmartEnergyLevel;
+  mood: SmartMoodDNA;
+  kind: 'engage' | 'skip' | 'like';
+  atMs: number;
+}
+
 const sessionSkipArtistPenalties = new Map<string, number>();
 const sessionSkipSubGenrePenalties = new Map<SmartQueueSubGenre, number>();
 const sessionCooldownArtists = new Map<string, number>();
@@ -1745,12 +1762,22 @@ const sessionCooldownSubGenres = new Map<SmartQueueSubGenre, number>();
 interface SessionVibeState {
   anchorSeed: Track | null;
   recentEngaged: Track[];
+  sessionActionLog: SessionActionEntry[];
+  consecutiveFastSkips: number;
+  pivotActive: boolean;
+  pivotSubGenres: SmartQueueSubGenre[];
+  pivotLanguageBucket: SmartLanguageBucket | null;
   lastUpdatedAt: number;
 }
 
 const sessionVibeState: SessionVibeState = {
   anchorSeed: null,
   recentEngaged: [],
+  sessionActionLog: [],
+  consecutiveFastSkips: 0,
+  pivotActive: false,
+  pivotSubGenres: [],
+  pivotLanguageBucket: null,
   lastUpdatedAt: 0,
 };
 
@@ -1780,14 +1807,20 @@ export function getAdjacentSubGenres(subGenre: SmartQueueSubGenre): SmartQueueSu
 export function resetSessionVibe(seedTrack: Track | null): void {
   sessionVibeState.anchorSeed = seedTrack ? { ...seedTrack } : null;
   sessionVibeState.recentEngaged = [];
+  sessionVibeState.sessionActionLog = [];
+  sessionVibeState.consecutiveFastSkips = 0;
+  sessionVibeState.pivotActive = false;
+  sessionVibeState.pivotSubGenres = [];
+  sessionVibeState.pivotLanguageBucket = seedTrack ? classifyTrackDNA(seedTrack).languageBucket : null;
   sessionVibeState.lastUpdatedAt = Date.now();
 }
 
 export function recordSessionEngagement(
   track: Track,
-  _type: 'complete' | 'like' = 'complete'
+  type: 'complete' | 'like' = 'complete'
 ): void {
   if (!track || !track.id || !track.title) return;
+  const dna = classifyTrackDNA(track);
   const deduped = sessionVibeState.recentEngaged.filter(
     (t) =>
       t.id !== track.id &&
@@ -1795,12 +1828,33 @@ export function recordSessionEngagement(
         normalizeTrackIdentityKey(track.title, track.artist)
   );
   deduped.push({ ...track });
-  sessionVibeState.recentEngaged = deduped.slice(-3);
+  sessionVibeState.recentEngaged = deduped.slice(-5);
+  sessionVibeState.sessionActionLog = [
+    ...sessionVibeState.sessionActionLog,
+    {
+      trackId: track.id,
+      artistKey: dna.artistKey,
+      languageBucket: dna.languageBucket,
+      subGenre: dna.subGenre,
+      energyLevel: dna.energyLevel,
+      mood: dna.mood,
+      kind: (type === 'like' ? 'like' : 'engage') as SessionActionEntry['kind'],
+      atMs: Date.now(),
+    },
+  ].slice(-MAX_SESSION_ACTION_LOG);
+  sessionVibeState.consecutiveFastSkips = 0;
+  sessionVibeState.pivotActive = false;
+  sessionVibeState.pivotSubGenres = [];
+  sessionVibeState.pivotLanguageBucket = dna.languageBucket;
   sessionVibeState.lastUpdatedAt = Date.now();
 }
 
 export function getSessionVibeState(): SessionVibeState {
   return sessionVibeState;
+}
+
+export function getCurrentSkipStreak(): number {
+  return sessionVibeState.consecutiveFastSkips;
 }
 
 export function isArtistInSessionCooldown(artistKey: string, now = Date.now()): boolean {
@@ -1836,45 +1890,137 @@ export function isTrackInSessionCooldown(track: Track, now = Date.now()): boolea
   );
 }
 
+function getSameBucketSiblingSubGenres(
+  bucket: SmartLanguageBucket,
+  currentSubGenre: SmartQueueSubGenre
+): SmartQueueSubGenre[] {
+  const raw = getAdjacentSubGenres(currentSubGenre);
+  const bucketFilter = (sg: SmartQueueSubGenre): boolean => {
+    if (bucket === 'dj_edm_jj') return sg === 'jedag_jedug_edm';
+    if (bucket === 'daerah') return sg === 'jawa_koplo' || sg === 'timur_pop';
+    if (bucket === 'indo') {
+      return (
+        sg === 'indo_galau' ||
+        sg === 'indo_pop_upbeat' ||
+        sg === 'indo_indie_chill' ||
+        sg === 'indo_rock_2000s' ||
+        sg === 'indo_hiphop_rnb' ||
+        sg === 'timur_pop'
+      );
+    }
+    if (bucket === 'western') {
+      return (
+        sg === 'western_pop' ||
+        sg === 'western_rnb_soul' ||
+        sg === 'western_indie_alt' ||
+        sg === 'western_hiphop' ||
+        sg === 'western_rock' ||
+        sg === 'western_ballad'
+      );
+    }
+    if (bucket === 'korea') return sg === 'kpop';
+    if (bucket === 'japan') return sg === 'jpop';
+    return true;
+  };
+  const filtered = raw.filter((sg) => sg !== currentSubGenre && bucketFilter(sg));
+  if (filtered.length > 0) return filtered;
+  return raw.filter(bucketFilter);
+}
+
 export function recordSessionSkipPenalty(
   track: Track,
   skipPositionSec?: number
 ): {
   artistCooldownTriggered: boolean;
   subGenreCooldownTriggered: boolean;
+  shouldRerankQueue: boolean;
+  shouldPivotSiblingSubGenre: boolean;
+  skipStreak: number;
   adjacentSubGenres: SmartQueueSubGenre[];
 } {
   if (!track || !track.title) {
-    return { artistCooldownTriggered: false, subGenreCooldownTriggered: false, adjacentSubGenres: [] };
+    return {
+      artistCooldownTriggered: false,
+      subGenreCooldownTriggered: false,
+      shouldRerankQueue: false,
+      shouldPivotSiblingSubGenre: false,
+      skipStreak: sessionVibeState.consecutiveFastSkips,
+      adjacentSubGenres: [],
+    };
   }
-  const prof = classifyTrackMusicalProfile(track);
-  const isFastSkip = typeof skipPositionSec !== 'number' || skipPositionSec < 15;
+  const dna = classifyTrackDNA(track);
+  const isFastSkip = typeof skipPositionSec !== 'number' || skipPositionSec < FAST_SKIP_THRESHOLD_SEC;
+  const isEarlySkip = typeof skipPositionSec !== 'number' || skipPositionSec < 15;
   let artistCooldownTriggered = false;
   let subGenreCooldownTriggered = false;
+  let shouldRerankQueue = false;
+  let shouldPivotSiblingSubGenre = false;
+  const siblingSubGenres = getSameBucketSiblingSubGenres(dna.languageBucket, dna.subGenre);
 
-  if (isFastSkip) {
-    if (prof.artistKey) {
-      const nextCount = (sessionSkipArtistPenalties.get(prof.artistKey) || 0) + 1;
-      sessionSkipArtistPenalties.set(prof.artistKey, nextCount);
+  if (isEarlySkip) {
+    sessionVibeState.sessionActionLog = [
+      ...sessionVibeState.sessionActionLog,
+      {
+        trackId: track.id,
+        artistKey: dna.artistKey,
+        languageBucket: dna.languageBucket,
+        subGenre: dna.subGenre,
+        energyLevel: dna.energyLevel,
+        mood: dna.mood,
+        kind: 'skip' as const,
+        atMs: Date.now(),
+      },
+    ].slice(-MAX_SESSION_ACTION_LOG);
+
+    if (dna.artistKey) {
+      const nextCount = (sessionSkipArtistPenalties.get(dna.artistKey) || 0) + 1;
+      sessionSkipArtistPenalties.set(dna.artistKey, nextCount);
       if (nextCount >= 2) {
-        sessionCooldownArtists.set(prof.artistKey, Date.now() + SKIP_COOLDOWN_MS);
+        sessionCooldownArtists.set(dna.artistKey, Date.now() + SKIP_COOLDOWN_MS);
         artistCooldownTriggered = true;
       }
     }
-    if (prof.subGenre) {
-      const nextSubCount = (sessionSkipSubGenrePenalties.get(prof.subGenre) || 0) + 1;
-      sessionSkipSubGenrePenalties.set(prof.subGenre, nextSubCount);
+    if (isFastSkip) {
+      sessionVibeState.consecutiveFastSkips += 1;
+      const streak = sessionVibeState.consecutiveFastSkips;
+      if (dna.artistKey && streak >= 2) {
+        sessionCooldownArtists.set(dna.artistKey, Date.now() + SKIP_COOLDOWN_MS);
+        artistCooldownTriggered = true;
+        shouldRerankQueue = true;
+      }
+      if (dna.subGenre && streak >= 2) {
+        const nextSubCount = (sessionSkipSubGenrePenalties.get(dna.subGenre) || 0) + 1;
+        sessionSkipSubGenrePenalties.set(dna.subGenre, nextSubCount);
+        if (nextSubCount >= 2) {
+          sessionCooldownSubGenres.set(dna.subGenre, Date.now() + SKIP_COOLDOWN_MS);
+          subGenreCooldownTriggered = true;
+        }
+      }
+      if (streak >= 3) {
+        shouldPivotSiblingSubGenre = true;
+        shouldRerankQueue = true;
+        sessionVibeState.pivotActive = true;
+        sessionVibeState.pivotLanguageBucket = dna.languageBucket;
+        sessionVibeState.pivotSubGenres = siblingSubGenres;
+      }
+    } else if (dna.subGenre) {
+      const nextSubCount = (sessionSkipSubGenrePenalties.get(dna.subGenre) || 0) + 1;
+      sessionSkipSubGenrePenalties.set(dna.subGenre, nextSubCount);
       if (nextSubCount >= 2) {
-        sessionCooldownSubGenres.set(prof.subGenre, Date.now() + SKIP_COOLDOWN_MS);
+        sessionCooldownSubGenres.set(dna.subGenre, Date.now() + SKIP_COOLDOWN_MS);
         subGenreCooldownTriggered = true;
       }
     }
+    sessionVibeState.lastUpdatedAt = Date.now();
   }
 
   return {
     artistCooldownTriggered,
     subGenreCooldownTriggered,
-    adjacentSubGenres: getAdjacentSubGenres(prof.subGenre),
+    shouldRerankQueue,
+    shouldPivotSiblingSubGenre,
+    skipStreak: sessionVibeState.consecutiveFastSkips,
+    adjacentSubGenres: siblingSubGenres,
   };
 }
 
@@ -1883,6 +2029,9 @@ export function clearSessionSkipPenalties(): void {
   sessionSkipSubGenrePenalties.clear();
   sessionCooldownArtists.clear();
   sessionCooldownSubGenres.clear();
+  sessionVibeState.consecutiveFastSkips = 0;
+  sessionVibeState.pivotActive = false;
+  sessionVibeState.pivotSubGenres = [];
 }
 
 export function classifyTrackEnergyLevel(
@@ -1950,20 +2099,22 @@ export function classifyTrackEraBucket(track: Track): SmartEraBucket | null {
 
 function pickWeightedFromTopCandidates<T extends { score: number }>(
   candidates: T[],
-  topK = 6
+  topK = 8,
+  discoveryRatio = 0.3
 ): T | null {
   if (candidates.length === 0) return null;
   const sorted = [...candidates].sort((a, b) => b.score - a.score).slice(0, topK);
   if (sorted.length === 1) return sorted[0];
 
-  const primaryPool = sorted.slice(0, 3);
-  const discoveryPool = sorted.slice(3, topK);
+  const primaryCount = discoveryRatio >= 0.45 ? 4 : 3;
+  const primaryPool = sorted.slice(0, primaryCount);
+  const discoveryPool = sorted.slice(primaryCount, topK);
   const bucket =
-    discoveryPool.length > 0 && Math.random() >= 0.7 ? discoveryPool : primaryPool;
+    discoveryPool.length > 0 && Math.random() < discoveryRatio ? discoveryPool : primaryPool;
   if (bucket.length === 1) return bucket[0];
 
   const minScore = bucket[bucket.length - 1].score;
-  const weights = bucket.map((item) => Math.max(1, item.score - minScore + 25));
+  const weights = bucket.map((item) => Math.max(1, item.score - minScore + 12));
   const totalWeight = weights.reduce((sum, w) => sum + w, 0);
   if (!Number.isFinite(totalWeight) || totalWeight <= 0) return bucket[0];
 
@@ -1976,19 +2127,20 @@ function pickWeightedFromTopCandidates<T extends { score: number }>(
 }
 
 function getTimeOfDayMoodBias(
-  candProf: TrackMusicalProfile,
-  candEnergy: SmartEnergyLevel,
-  seedProf: TrackMusicalProfile,
+  candDna: TrackDNA,
+  seedDna: TrackDNA,
   hour = new Date().getHours()
 ): number {
-  if (candProf.languageRegion !== seedProf.languageRegion) return 0;
-  if (hour >= 22 || hour < 5) {
-    return candEnergy <= 2 ? 25 : 0;
+  if (candDna.languageBucket !== seedDna.languageBucket) return 0;
+  if (seedDna.languageBucket === 'dj_edm_jj' || seedDna.mood === 'party' || seedDna.mood === 'intense') {
+    return 0;
   }
-  if (hour >= 6 && hour < 18) {
-    return candEnergy >= 3 && candEnergy <= 4 ? 20 : 0;
+  if (hour >= 21 || hour < 4) {
+    if (candDna.mood === 'chill' || candDna.mood === 'galau' || candDna.energyLevel <= 2) {
+      return 3;
+    }
   }
-  return candEnergy >= 2 && candEnergy <= 3 ? 20 : 0;
+  return 0;
 }
 
 function isHighEnergyEdmOrJedag(prof: TrackMusicalProfile, track: Track): boolean {
@@ -2010,11 +2162,14 @@ export function isHitQualityRadioTrack(candidate: Track, seed: Track): boolean {
   if (SKIT_OR_FILLER_RE.test(titleTrimmed) || INTRO_OUTRO_TAG_RE.test(titleTrimmed)) {
     return false;
   }
+  if (NON_SONG_JUNK_RE.test(`${text} ${candidate.album || ''}`)) {
+    return false;
+  }
   if (UNAUTHORIZED_COVER_OR_REMIX_RE.test(text)) {
     return false;
   }
   const durSec = Math.round(candidate.officialDuration || candidate.duration || 0);
-  if (durSec > 0 && (durSec < 75 || durSec > 480)) {
+  if (durSec > 0 && (durSec < 90 || durSec > 420)) {
     return false;
   }
 
@@ -2054,7 +2209,27 @@ export function isAuthorizedCohesiveTrack(candidate: Track, seed: Track): boolea
   return isHitQualityRadioTrack(candidate, seed);
 }
 
-export function scoreSmartNextCandidate(
+export interface SmartNextScoreBreakdown {
+  total: number;
+  rejected: boolean;
+  reason?: string;
+  subGenreRegionFit: number;
+  moodTempoEnergy: number;
+  consensusPopularity: number;
+  personalSessionTaste: number;
+  formatSimilarity: number;
+  penalties: number;
+}
+
+function clampCoreTitleSet(recentCoreTitles?: ReadonlySet<string> | string[]): ReadonlySet<string> {
+  if (!recentCoreTitles) return new Set();
+  if (Array.isArray(recentCoreTitles)) {
+    return toCoreTitleSet(recentCoreTitles.slice(-MAX_RECENT_CORE_DEDUPE));
+  }
+  return toCoreTitleSet(recentCoreTitles);
+}
+
+export function scoreSmartNextCandidateDetailed(
   seed: Track,
   candidate: Track,
   recentTrackIds: ReadonlySet<string> | string[],
@@ -2062,47 +2237,58 @@ export function scoreSmartNextCandidate(
   recentCoreTitles?: ReadonlySet<string> | string[],
   tasteProfile?: TasteProfileState,
   popularityBoostMap?: ReadonlyMap<string, number>,
-  consensusCountMap?: ReadonlyMap<string, number>
-): number {
-  if (!candidate || !candidate.id) return -9999;
-  if (candidate.id === seed.id) return -9999;
+  consensusCountMap?: ReadonlyMap<string, number>,
+  violatesArtistSpacing = false
+): SmartNextScoreBreakdown {
+  const reject = (reason: string): SmartNextScoreBreakdown => ({
+    total: -1,
+    rejected: true,
+    reason,
+    subGenreRegionFit: 0,
+    moodTempoEnergy: 0,
+    consensusPopularity: 0,
+    personalSessionTaste: 0,
+    formatSimilarity: 0,
+    penalties: 0,
+  });
+
+  if (!candidate || !candidate.id) return reject('missing_id');
+  if (candidate.id === seed.id) return reject('same_id');
 
   const seedCore = extractCoreTitle(seed.title);
   const candCore = extractCoreTitle(candidate.title);
   if (seedCore && candCore && seedCore === candCore) {
-    return -9999;
+    return reject('duplicate_seed_core_title');
   }
-
   if (
     normalizeTrackIdentityKey(seed.title, seed.artist) ===
     normalizeTrackIdentityKey(candidate.title, candidate.artist)
   ) {
-    return -9999;
+    return reject('duplicate_seed_identity');
   }
 
-  const recentCoreSet = toCoreTitleSet(recentCoreTitles);
+  const recentCoreSet = clampCoreTitleSet(recentCoreTitles);
   if (candCore && recentCoreSet.has(candCore)) {
-    return -9999;
+    return reject('duplicate_recent_core_title');
   }
 
   const recentSet = toIdSet(recentTrackIds);
   if (recentSet.has(candidate.id)) {
-    return -9999;
+    return reject('duplicate_recent_id');
   }
 
   const seedDna = classifyTrackDNA(seed);
   const candDna = classifyTrackDNA(candidate);
   if (seedDna.languageBucket !== candDna.languageBucket) {
-    return -9999;
+    return reject('cross_bucket_leak');
   }
-  if (!isHitQualityRadioTrack(candidate, seed)) return -9999;
-
-  const seedProf = classifyTrackMusicalProfile(seed);
-  const candProf = classifyTrackMusicalProfile(candidate);
+  if (!isHitQualityRadioTrack(candidate, seed)) {
+    return reject('quality_or_junk_gate');
+  }
 
   const nowMs = Date.now();
   if (candDna.artistKey && isArtistInSessionCooldown(candDna.artistKey, nowMs)) {
-    return -9999;
+    return reject('artist_cooldown');
   }
 
   const engagedBucketTracks = sessionVibeState.recentEngaged.filter(
@@ -2120,134 +2306,206 @@ export function scoreSmartNextCandidate(
 
   const energyDiff = Math.abs(targetEnergy - candDna.energyLevel);
   if (energyDiff >= 3) {
-    return -9999;
+    return reject('energy_jump_too_large');
   }
 
-  let score = 0;
+  const seedProf = classifyTrackMusicalProfile(seed);
+  const candProf = classifyTrackMusicalProfile(candidate);
+  const pivotActiveForBucket =
+    sessionVibeState.pivotActive &&
+    sessionVibeState.pivotLanguageBucket === seedDna.languageBucket &&
+    sessionVibeState.pivotSubGenres.length > 0;
+  const isPivotTargetSubGenre =
+    pivotActiveForBucket && sessionVibeState.pivotSubGenres.includes(candDna.subGenre);
 
-  if (energyDiff === 0) {
-    score += 220;
-  } else if (energyDiff === 1) {
-    score += 120;
-  } else {
-    score -= 110;
-  }
-
-  if (seedDna.languageBucket === 'daerah' && seedDna.subRegion && candDna.subRegion) {
-    if (seedDna.subRegion === candDna.subRegion) {
-      score += 260;
+  // 1. Sub-Genre & Sub-Region Fit (0-24)
+  let subGenreRegionFit = 0;
+  if (pivotActiveForBucket) {
+    if (isPivotTargetSubGenre) {
+      subGenreRegionFit += 18;
+    } else if (candDna.subGenre === seedDna.subGenre) {
+      subGenreRegionFit += 5;
     } else {
-      score -= 420;
+      subGenreRegionFit += 9;
     }
-  }
-
-  if (seedDna.formatMode === candDna.formatMode) {
-    score += 180;
-  } else if (seedDna.formatMode === 'acoustic' && candDna.formatMode === 'studio') {
-    score += 35;
-  } else if (seedDna.formatMode === 'koplo' && candDna.formatMode === 'studio' && candDna.languageBucket === 'daerah') {
-    score += 45;
-  } else if (seedDna.formatMode !== 'studio') {
-    score -= 80;
-  }
-
-  if (seedDna.mood === candDna.mood) {
-    score += 110;
-  }
-
-  // 55% active seed sub-genre + 30% sliding engaged same-bucket tracks + 15% taste profile
-  if (seedDna.subGenre === candDna.subGenre) {
-    score += 165;
+  } else if (seedDna.subGenre === candDna.subGenre) {
+    subGenreRegionFit += 16;
   } else if (getAdjacentSubGenres(seedDna.subGenre).includes(candDna.subGenre)) {
-    score += 65;
+    subGenreRegionFit += 11;
   } else if (seedProf.genre === candProf.genre) {
-    score += 45;
+    subGenreRegionFit += 7;
   }
-
-  if (engagedBucketTracks.length > 0) {
-    let engagedMatchScore = 0;
-    for (const engagedTrack of engagedBucketTracks) {
-      const eDna = classifyTrackDNA(engagedTrack);
-      if (eDna.subGenre === candDna.subGenre) {
-        engagedMatchScore += 45;
-      }
-      if (eDna.mood === candDna.mood) {
-        engagedMatchScore += 25;
-      }
-      if (eDna.formatMode === candDna.formatMode) {
-        engagedMatchScore += 20;
-      }
+  if (seedDna.languageBucket === 'daerah' && seedDna.subRegion) {
+    if (candDna.subRegion === seedDna.subRegion) {
+      subGenreRegionFit += 8;
     }
-    score += Math.round(engagedMatchScore / engagedBucketTracks.length);
+  } else {
+    subGenreRegionFit += 8;
   }
+  subGenreRegionFit = Math.max(0, Math.min(24, subGenreRegionFit));
 
-  if (seedDna.era && candDna.era) {
-    if (seedDna.era === candDna.era) {
-      score += 95;
-    } else if (
-      (seedDna.era === 'classic_90s_2000s' && candDna.era === 'modern_2020s') ||
-      (seedDna.era === 'modern_2020s' && candDna.era === 'classic_90s_2000s')
-    ) {
-      score -= 45;
-    }
+  // 2. Mood / Tempo / Energy Smoothness (0-22)
+  let moodTempoEnergy = 0;
+  if (energyDiff === 0) moodTempoEnergy += 11;
+  else if (energyDiff === 1) moodTempoEnergy += 7;
+  else moodTempoEnergy += 2;
+  if (seedDna.mood === candDna.mood) moodTempoEnergy += 6;
+  else if (
+    (seedDna.mood === 'galau' && candDna.mood === 'chill') ||
+    (seedDna.mood === 'chill' && candDna.mood === 'galau') ||
+    (seedDna.mood === 'upbeat' && candDna.mood === 'party') ||
+    (seedDna.mood === 'party' && candDna.mood === 'upbeat')
+  ) {
+    moodTempoEnergy += 3;
   }
+  if (seedProf.moodTempo === candProf.moodTempo) moodTempoEnergy += 5;
+  else if (seedProf.moodTempo === 'mid' || candProf.moodTempo === 'mid') moodTempoEnergy += 2;
+  moodTempoEnergy = Math.max(0, Math.min(22, moodTempoEnergy));
 
-  const relatedGraph = RELATED_HITMAKERS_BY_ARTIST[seedDna.artistKey] || [];
-  const isRelatedHitmaker =
-    relatedGraph.length > 0 &&
-    relatedGraph.some((rel) => normalizeArtistKey(rel) === candDna.artistKey);
-
-  if (seedDna.artistKey && candDna.artistKey) {
-    if (seedDna.artistKey === candDna.artistKey) {
-      score -= 90;
-    } else if (isRelatedHitmaker) {
-      score += 95;
-    } else if (seedDna.subGenre === candDna.subGenre && energyDiff <= 1) {
-      score += 45;
-    }
-  }
-
-  if (sameArtistCountInQueue > 0) {
-    score -= sameArtistCountInQueue * 55;
-  }
-
-  if (candDna.artistKey) {
-    const artistSkips = sessionSkipArtistPenalties.get(candDna.artistKey) || 0;
-    if (artistSkips > 0) score -= Math.min(540, artistSkips * 180);
-  }
-  if (candDna.subGenre) {
-    const subGenreSkips = sessionSkipSubGenrePenalties.get(candDna.subGenre) || 0;
-    if (subGenreSkips > 0) score -= Math.min(270, subGenreSkips * 90);
-    if (isSubGenreInSessionCooldown(candDna.subGenre, nowMs)) {
-      score -= 360;
-    }
-  }
-
-  const popBoost = lookupPopularityBoost(candidate, popularityBoostMap);
-  if (popBoost > 0) {
-    score += popBoost;
-  }
-
+  // 3. Cross-Source Consensus & Popularity (0-20)
+  let consensusPopularity = 6;
   if (consensusCountMap) {
     const candIdentity = normalizeTrackIdentityKey(candidate.title, candidate.artist);
     const consensusSources =
       (candIdentity ? consensusCountMap.get(candIdentity) : undefined) ??
       consensusCountMap.get(candidate.id) ??
       0;
-    if (consensusSources >= 3) {
-      score += 260;
-    } else if (consensusSources === 2) {
-      score += 160;
-    }
+    if (consensusSources >= 3) consensusPopularity += 10;
+    else if (consensusSources === 2) consensusPopularity += 6;
+    else if (consensusSources === 1) consensusPopularity += 2;
   }
+  const popBoost = lookupPopularityBoost(candidate, popularityBoostMap);
+  if (popBoost > 0) {
+    consensusPopularity += Math.min(6, Math.round(popBoost / 45));
+  }
+  if (pivotActiveForBucket && consensusPopularity >= 12) {
+    consensusPopularity += 2;
+  }
+  consensusPopularity = Math.max(0, Math.min(20, consensusPopularity));
 
-  score += getTimeOfDayMoodBias(candProf, candDna.energyLevel, seedProf);
-
+  // 4. Personal & Session Taste Affinity (0-18)
   const activeProfile = tasteProfile || readTasteProfile();
   const tasteBreakdown = scoreCandidateTaste(candidate, activeProfile, seedProf.languageRegion);
-  score += Math.round(tasteBreakdown.total * 0.35);
+  let personalSessionTaste = Math.max(0, Math.min(10, Math.round(5 + tasteBreakdown.total / 25)));
+  if (engagedBucketTracks.length > 0) {
+    let sessionFit = 0;
+    for (const et of engagedBucketTracks) {
+      const eDna = classifyTrackDNA(et);
+      if (eDna.subGenre === candDna.subGenre) sessionFit += 2.5;
+      if (eDna.mood === candDna.mood) sessionFit += 1.5;
+      if (eDna.formatMode === candDna.formatMode) sessionFit += 1;
+    }
+    personalSessionTaste += Math.min(5, Math.round(sessionFit / engagedBucketTracks.length));
+  }
+  personalSessionTaste += getTimeOfDayMoodBias(candDna, seedDna);
+  personalSessionTaste = Math.max(0, Math.min(18, personalSessionTaste));
 
-  return score;
+  // 5. Format Continuity & Artist/Era Similarity (0-16)
+  let formatSimilarity = 0;
+  if (seedDna.formatMode === candDna.formatMode) {
+    formatSimilarity += 8;
+  } else if (
+    (seedDna.formatMode === 'acoustic' && candDna.formatMode === 'studio') ||
+    (seedDna.formatMode === 'koplo' && candDna.formatMode === 'studio' && candDna.languageBucket === 'daerah')
+  ) {
+    formatSimilarity += 4;
+  }
+  const relatedGraph = RELATED_HITMAKERS_BY_ARTIST[seedDna.artistKey] || [];
+  const isRelatedHitmaker =
+    relatedGraph.length > 0 &&
+    relatedGraph.some((rel) => normalizeArtistKey(rel) === candDna.artistKey);
+  if (seedDna.artistKey && candDna.artistKey && seedDna.artistKey !== candDna.artistKey) {
+    formatSimilarity += isRelatedHitmaker ? 5 : 2;
+  }
+  if (seedDna.era && candDna.era) {
+    if (seedDna.era === candDna.era) formatSimilarity += 3;
+    else if (
+      !(
+        (seedDna.era === 'classic_90s_2000s' && candDna.era === 'modern_2020s') ||
+        (seedDna.era === 'modern_2020s' && candDna.era === 'classic_90s_2000s')
+      )
+    ) {
+      formatSimilarity += 1;
+    }
+  } else {
+    formatSimilarity += 1;
+  }
+  formatSimilarity = Math.max(0, Math.min(16, formatSimilarity));
+
+  // Penalties
+  let penalties = 0;
+  if (candDna.artistKey) {
+    const artistSkips = sessionSkipArtistPenalties.get(candDna.artistKey) || 0;
+    if (artistSkips === 1) penalties += 25;
+    else if (artistSkips >= 2) penalties += 35;
+  }
+  if (candDna.subGenre) {
+    const subSkips = sessionSkipSubGenrePenalties.get(candDna.subGenre) || 0;
+    if (subSkips === 1) penalties += 18;
+    else if (subSkips >= 2) penalties += 20;
+    if (isSubGenreInSessionCooldown(candDna.subGenre, nowMs)) {
+      penalties += 20;
+    }
+  }
+  if (violatesArtistSpacing || (seedDna.artistKey && candDna.artistKey && seedDna.artistKey === candDna.artistKey)) {
+    penalties += 45;
+  } else if (sameArtistCountInQueue > 0) {
+    penalties += Math.min(30, sameArtistCountInQueue * 12);
+  }
+  if (seedDna.languageBucket === 'daerah' && seedDna.subRegion && candDna.subRegion && seedDna.subRegion !== candDna.subRegion) {
+    penalties += 25;
+  }
+  if (
+    seedDna.subGenre !== candDna.subGenre &&
+    !getAdjacentSubGenres(seedDna.subGenre).includes(candDna.subGenre) &&
+    seedProf.genre !== candProf.genre &&
+    !isPivotTargetSubGenre
+  ) {
+    penalties += 25;
+  }
+
+  const rawTotal =
+    subGenreRegionFit +
+    moodTempoEnergy +
+    consensusPopularity +
+    personalSessionTaste +
+    formatSimilarity -
+    penalties;
+  const total = Math.max(0, Math.min(100, Math.round(rawTotal)));
+
+  return {
+    total,
+    rejected: false,
+    subGenreRegionFit,
+    moodTempoEnergy,
+    consensusPopularity,
+    personalSessionTaste,
+    formatSimilarity,
+    penalties,
+  };
+}
+
+export function scoreSmartNextCandidate(
+  seed: Track,
+  candidate: Track,
+  recentTrackIds: ReadonlySet<string> | string[],
+  sameArtistCountInQueue = 0,
+  recentCoreTitles?: ReadonlySet<string> | string[],
+  tasteProfile?: TasteProfileState,
+  popularityBoostMap?: ReadonlyMap<string, number>,
+  consensusCountMap?: ReadonlyMap<string, number>
+): number {
+  return scoreSmartNextCandidateDetailed(
+    seed,
+    candidate,
+    recentTrackIds,
+    sameArtistCountInQueue,
+    recentCoreTitles,
+    tasteProfile,
+    popularityBoostMap,
+    consensusCountMap,
+    false
+  ).total;
 }
 
 export function pickSmartNextTrack(
@@ -2260,11 +2518,10 @@ export function pickSmartNextTrack(
   consensusCountMap?: ReadonlyMap<string, number>
 ): Track | null {
   const recentSet = toIdSet(recentTrackIds);
-  const recentCoreSet = toCoreTitleSet(recentCoreTitles);
-  const seedKey = normalizeTrackIdentityKey(seed.title, seed.artist);
-  const seedCore = extractCoreTitle(seed.title);
+  const recentCoreSet = clampCoreTitleSet(recentCoreTitles);
   const seedDna = classifyTrackDNA(seed);
   const activeProfile = tasteProfile || readTasteProfile();
+  const discoveryRatio = sessionVibeState.consecutiveFastSkips >= 3 ? 0.5 : 0.3;
 
   const nonCooldownDiffArtist: Array<{ track: Track; score: number }> = [];
   const diffArtistCandidates: Array<{ track: Track; score: number }> = [];
@@ -2272,16 +2529,8 @@ export function pickSmartNextTrack(
 
   for (const cand of pool) {
     if (!cand || !cand.id || cand.id === seed.id) continue;
-    const candCore = extractCoreTitle(cand.title);
-    if (seedCore && candCore && candCore === seedCore) continue;
-    if (candCore && recentCoreSet.has(candCore)) continue;
-    if (normalizeTrackIdentityKey(cand.title, cand.artist) === seedKey) continue;
-
     const candDna = classifyTrackDNA(cand);
-    if (candDna.languageBucket !== seedDna.languageBucket) continue;
-    if (!isHitQualityRadioTrack(cand, seed)) continue;
-
-    const score = scoreSmartNextCandidate(
+    const detail = scoreSmartNextCandidateDetailed(
       seed,
       cand,
       recentSet,
@@ -2289,26 +2538,27 @@ export function pickSmartNextTrack(
       recentCoreSet,
       activeProfile,
       popularityBoostMap,
-      consensusCountMap
+      consensusCountMap,
+      false
     );
-    if (score <= -300) continue;
+    if (detail.rejected || detail.total < 0) continue;
 
     const isDifferentArtist =
       !seedDna.artistKey || !candDna.artistKey || candDna.artistKey !== seedDna.artistKey;
     const inSubCooldown = isSubGenreInSessionCooldown(candDna.subGenre);
     if (isDifferentArtist) {
       if (!inSubCooldown) {
-        nonCooldownDiffArtist.push({ track: cand, score });
+        nonCooldownDiffArtist.push({ track: cand, score: detail.total });
       }
-      diffArtistCandidates.push({ track: cand, score });
+      diffArtistCandidates.push({ track: cand, score: detail.total });
     }
-    allCandidates.push({ track: cand, score });
+    allCandidates.push({ track: cand, score: detail.total });
   }
 
   const chosen =
-    pickWeightedFromTopCandidates(nonCooldownDiffArtist, 6) ||
-    pickWeightedFromTopCandidates(diffArtistCandidates, 6) ||
-    pickWeightedFromTopCandidates(allCandidates, 6);
+    pickWeightedFromTopCandidates(nonCooldownDiffArtist, 8, discoveryRatio) ||
+    pickWeightedFromTopCandidates(diffArtistCandidates, 8, discoveryRatio) ||
+    pickWeightedFromTopCandidates(allCandidates, 8, discoveryRatio);
   return chosen ? chosen.track : null;
 }
 
@@ -2323,7 +2573,7 @@ export function buildCohesiveSmartQueue(
   consensusCountMap?: ReadonlyMap<string, number>
 ): Track[] {
   const recentSet = toIdSet(recentTrackIds);
-  const recentCoreSet = toCoreTitleSet(recentCoreTitles);
+  const recentCoreSet = clampCoreTitleSet(recentCoreTitles);
   const activeProfile = tasteProfile || readTasteProfile();
   const seedDna = classifyTrackDNA(seed);
   const seedKey = normalizeTrackIdentityKey(seed.title, seed.artist);
@@ -2332,6 +2582,7 @@ export function buildCohesiveSmartQueue(
   const seenCores = new Set<string>(seedCore ? [seedCore] : []);
   const seenIds = new Set<string>([seed.id]);
   const uniquePool: Track[] = [];
+  const discoveryRatio = sessionVibeState.consecutiveFastSkips >= 3 ? 0.5 : 0.3;
 
   for (const cand of pool) {
     if (!cand || !cand.id || seenIds.has(cand.id) || recentSet.has(cand.id)) continue;
@@ -2351,18 +2602,23 @@ export function buildCohesiveSmartQueue(
   const ordered: Track[] = [];
   const artistCounts = new Map<string, number>();
   const recentArtistWindow: string[] = seedDna.artistKey ? [seedDna.artistKey] : [];
+  const tenTrackWindow: string[] = seedDna.artistKey ? [seedDna.artistKey] : [];
 
   while (ordered.length < maxUpcoming && remaining.length > 0) {
     const spacedNonCooldown: Array<{ idx: number; score: number }> = [];
     const spacedCandidates: Array<{ idx: number; score: number }> = [];
-    const anyCandidates: Array<{ idx: number; score: number }> = [];
+    const fallbackCandidates: Array<{ idx: number; score: number }> = [];
 
     for (let i = 0; i < remaining.length; i++) {
       const cand = remaining[i];
       const candDna = classifyTrackDNA(cand);
       const artKey = candDna.artistKey || normalizeArtistKey(cand.artist);
-      const violatesSpacing = Boolean(artKey && recentArtistWindow.includes(artKey));
-      let s = scoreSmartNextCandidate(
+      const violates3TrackSpacing = Boolean(artKey && recentArtistWindow.includes(artKey));
+      const countIn10Window = artKey
+        ? tenTrackWindow.filter((k) => k === artKey).length
+        : 0;
+      const exceeds10WindowCap = Boolean(artKey && countIn10Window >= 2);
+      const detail = scoreSmartNextCandidateDetailed(
         seed,
         cand,
         recentSet,
@@ -2370,36 +2626,40 @@ export function buildCohesiveSmartQueue(
         recentCoreSet,
         activeProfile,
         popularityBoostMap,
-        consensusCountMap
+        consensusCountMap,
+        violates3TrackSpacing
       );
-      if (s <= -300) continue;
-      if (violatesSpacing) {
-        s -= 320;
-      } else {
+      if (detail.rejected || detail.total < 0) continue;
+
+      if (!violates3TrackSpacing && !exceeds10WindowCap) {
         if (!isSubGenreInSessionCooldown(candDna.subGenre)) {
-          spacedNonCooldown.push({ idx: i, score: s });
+          spacedNonCooldown.push({ idx: i, score: detail.total });
         }
-        spacedCandidates.push({ idx: i, score: s });
+        spacedCandidates.push({ idx: i, score: detail.total });
       }
-      anyCandidates.push({ idx: i, score: s });
+      fallbackCandidates.push({ idx: i, score: detail.total });
     }
 
     const chosen =
-      pickWeightedFromTopCandidates(spacedNonCooldown, 6) ||
-      pickWeightedFromTopCandidates(spacedCandidates, 6) ||
-      pickWeightedFromTopCandidates(anyCandidates, 6);
+      pickWeightedFromTopCandidates(spacedNonCooldown, 8, discoveryRatio) ||
+      pickWeightedFromTopCandidates(spacedCandidates, 8, discoveryRatio) ||
+      pickWeightedFromTopCandidates(fallbackCandidates, 8, discoveryRatio);
     if (!chosen) {
       break;
     }
 
     const picked = remaining.splice(chosen.idx, 1)[0];
     ordered.push(picked);
-    const pKey = normalizeArtistKey(picked.artist);
+    const pKey = classifyTrackDNA(picked).artistKey || normalizeArtistKey(picked.artist);
     if (pKey) {
       artistCounts.set(pKey, (artistCounts.get(pKey) || 0) + 1);
       recentArtistWindow.push(pKey);
       if (recentArtistWindow.length > 3) {
         recentArtistWindow.shift();
+      }
+      tenTrackWindow.push(pKey);
+      if (tenTrackWindow.length > 10) {
+        tenTrackWindow.shift();
       }
     }
   }

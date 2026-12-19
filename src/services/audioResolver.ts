@@ -192,7 +192,8 @@ const RANGE_VERIFY_TIMEOUT_MS = 1800;
 const SPONSORBLOCK_TIMEOUT_MS = 350;
 const STREAM_CACHE_STORAGE_KEY = 'soundway_audio_resolver_cache_v466';
 const LEGACY_SHARED_STREAM_CACHE_KEY = 'soundway_stream_cache_v466_complete';
-const STREAM_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const STREAM_CACHE_TTL_MS = 4 * 60 * 60 * 1000;
+const YOUTUBE_SIGNED_URL_TTL_MS = 45 * 60 * 1000;
 const STREAM_CACHE_MAX_ENTRIES = 80;
 const INVIDIOUS_HEALTH_CACHE_KEY = 'soundway_invidious_health_pool_v1';
 const INVIDIOUS_HEALTH_TTL_MS = 6 * 60 * 60 * 1000;
@@ -543,17 +544,26 @@ function readCachedResolvedStream(cacheKey: string, maxAgeMs?: number): Resolved
   }
 }
 
+function resolveStreamCacheTtlMs(stream: ResolvedAudioStream): number {
+  const url = (stream?.url || '').toLowerCase();
+  if (url.includes('googlevideo.com') || url.includes('youtube.com')) {
+    return YOUTUBE_SIGNED_URL_TTL_MS;
+  }
+  return STREAM_CACHE_TTL_MS;
+}
+
 function writeCachedResolvedStream(cacheKey: string, stream: ResolvedAudioStream): void {
   if (!isCacheableResolvedStream(stream)) return;
   const now = Date.now();
   const resolvedAt = stream.resolvedAt ?? now;
+  const ttlMs = resolveStreamCacheTtlMs(stream);
   const stampedStream: ResolvedAudioStream = {
     ...stream,
     resolvedAt,
   };
   const record: CachedStreamRecord = {
     stream: stampedStream,
-    expiresAt: now + STREAM_CACHE_TTL_MS,
+    expiresAt: now + ttlMs,
     resolvedAt,
   };
   if (memStreamCache.has(cacheKey)) memStreamCache.delete(cacheKey);
@@ -3589,5 +3599,62 @@ export function isVerifiedFullLengthVocalTrack(track: {
   }
 
   return true;
+}
+
+export async function prewarmStreamMetadataBatch(
+  tracks: ResolveTrackInput[],
+  options?: {
+    maxTracks?: number;
+    concurrency?: number;
+    isPlaying?: boolean;
+    signal?: AbortSignal;
+    onResolved?: (track: ResolveTrackInput, stream: ResolvedAudioStream) => void;
+  }
+): Promise<number> {
+  if (!Array.isArray(tracks) || tracks.length === 0) return 0;
+  if (
+    typeof document !== 'undefined' &&
+    document.hidden &&
+    options?.isPlaying === false
+  ) {
+    return 0;
+  }
+  const maxTracks = Math.max(1, Math.min(5, Math.floor(options?.maxTracks ?? 5)));
+  const concurrency = Math.max(1, Math.min(2, Math.floor(options?.concurrency ?? 2)));
+  const queue = tracks.slice(0, maxTracks);
+  let cursor = 0;
+  let resolvedCount = 0;
+
+  const worker = async () => {
+    while (cursor < queue.length) {
+      if (options?.signal?.aborted) return;
+      if (
+        typeof document !== 'undefined' &&
+        document.hidden &&
+        options?.isPlaying === false
+      ) {
+        return;
+      }
+      const idx = cursor;
+      cursor += 1;
+      const track = queue[idx];
+      if (!track || !track.title) continue;
+      try {
+        const res = await resolveAudioStream(track, {
+          signal: options?.signal,
+          allowWhileHiddenPlayback: options?.isPlaying === true,
+        });
+        if (res && res.url && !options?.signal?.aborted) {
+          resolvedCount += 1;
+          options?.onResolved?.(track, res);
+        }
+      } catch {
+        // ignore prewarm failure
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, () => worker()));
+  return resolvedCount;
 }
 

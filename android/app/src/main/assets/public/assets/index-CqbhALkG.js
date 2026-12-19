@@ -1,4 +1,4 @@
-const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/EffectsModal-BQz8l0ft.js","assets/rolldown-runtime-8HltpAfk.js","assets/vendor_motion-DJLKWaCR.js","assets/AddToPlaylistModal-BXF9yHj6.js","assets/PlayerSettingsSheet-CFf7-CM4.js","assets/ReleaseUpdateSheet-CfwXahjF.js"])))=>i.map(i=>d[i]);
+const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/EffectsModal-Cw6gWkMb.js","assets/rolldown-runtime-8HltpAfk.js","assets/vendor_motion-DJLKWaCR.js","assets/AddToPlaylistModal-C_IrFCeq.js","assets/PlayerSettingsSheet-BRh3t_sf.js","assets/ReleaseUpdateSheet-krK3hYXs.js"])))=>i.map(i=>d[i]);
 import { a as __toESM, r as __exportAll } from "./rolldown-runtime-8HltpAfk.js";
 import { t as require_client } from "./vendor_react-BIsgTa7I.js";
 import { a as useMotionValue, c as require_react, i as useTransform, o as AnimatePresence, r as useReducedMotion, s as require_jsx_runtime, t as motion } from "./vendor_motion-DJLKWaCR.js";
@@ -33929,7 +33929,8 @@ var RANGE_VERIFY_TIMEOUT_MS = 1800;
 var SPONSORBLOCK_TIMEOUT_MS = 350;
 var STREAM_CACHE_STORAGE_KEY$1 = "soundway_audio_resolver_cache_v466";
 var LEGACY_SHARED_STREAM_CACHE_KEY = "soundway_stream_cache_v466_complete";
-var STREAM_CACHE_TTL_MS = 216e5;
+var STREAM_CACHE_TTL_MS = 144e5;
+var YOUTUBE_SIGNED_URL_TTL_MS = 27e5;
 var STREAM_CACHE_MAX_ENTRIES = 80;
 var INVIDIOUS_HEALTH_CACHE_KEY = "soundway_invidious_health_pool_v1";
 var INVIDIOUS_HEALTH_TTL_MS = 216e5;
@@ -34191,16 +34192,22 @@ function readCachedResolvedStream(cacheKey, maxAgeMs) {
 		return null;
 	}
 }
+function resolveStreamCacheTtlMs(stream) {
+	const url = (stream?.url || "").toLowerCase();
+	if (url.includes("googlevideo.com") || url.includes("youtube.com")) return YOUTUBE_SIGNED_URL_TTL_MS;
+	return STREAM_CACHE_TTL_MS;
+}
 function writeCachedResolvedStream(cacheKey, stream) {
 	if (!isCacheableResolvedStream(stream)) return;
 	const now = Date.now();
 	const resolvedAt = stream.resolvedAt ?? now;
+	const ttlMs = resolveStreamCacheTtlMs(stream);
 	const record = {
 		stream: {
 			...stream,
 			resolvedAt
 		},
-		expiresAt: now + STREAM_CACHE_TTL_MS,
+		expiresAt: now + ttlMs,
 		resolvedAt
 	};
 	if (memStreamCache.has(cacheKey)) memStreamCache.delete(cacheKey);
@@ -37248,6 +37255,34 @@ function recordTasteTrackCompletion(track, currentProfile) {
 		moodTempo: 3.5
 	}));
 }
+function computeTasteDecayFactor(lastTimestampMs, nowMs = Date.now()) {
+	if (!lastTimestampMs || !Number.isFinite(lastTimestampMs) || lastTimestampMs <= 0) return 1;
+	const ageDays = Math.max(0, (nowMs - lastTimestampMs) / 864e5);
+	return Math.exp(-(ageDays * Math.LN2) / 14);
+}
+function recordTastePartialListen(track, listenRatio, currentProfile) {
+	if (!track || !track.id || !track.title || !Number.isFinite(listenRatio) || listenRatio < .6) return currentProfile || readTasteProfile();
+	if (listenRatio >= .9) return recordTasteTrackCompletion(track, currentProfile);
+	const base = currentProfile ? hydrateProfile(currentProfile) : readTasteProfile();
+	const { key, metric } = getOrCreateSongMetric(base, track);
+	const updatedMetric = {
+		...metric,
+		completedCount: metric.completedCount + 1,
+		lastPlayedAt: Date.now()
+	};
+	return writeTasteProfile(applyAffinityDelta({
+		...base,
+		songs: {
+			...base.songs,
+			[key]: updatedMetric
+		}
+	}, track, {
+		artist: 2.5,
+		languageRegion: 2.5,
+		subGenre: 2.5,
+		moodTempo: 2.5
+	}));
+}
 function recordTasteTrackLike(track, isLiked, currentProfile) {
 	if (!track || !track.id || !track.title) return currentProfile || readTasteProfile();
 	const base = currentProfile ? hydrateProfile(currentProfile) : readTasteProfile();
@@ -37319,8 +37354,12 @@ function scoreCandidateTaste(track, profile, expectedRegion) {
 	const subGenreAffinity = (activeProfile.subGenre[prof.subGenre] || 0) + (activeProfile.languageRegion[prof.subGenre] || 0) * .35;
 	const moodAffinity = activeProfile.moodTempo[prof.moodTempo] || 0;
 	const songMetric = findSongTasteMetric(track, activeProfile);
-	const earlySkipPenalty = songMetric ? songMetric.earlySkipCount * 2.5 : 0;
-	const rawTotal = artistAffinity + subGenreAffinity + moodAffinity - earlySkipPenalty;
+	const decayFactor = songMetric ? computeTasteDecayFactor(songMetric.lastPlayedAt) : computeTasteDecayFactor(activeProfile.updatedAt);
+	const decayedArtistAffinity = artistAffinity * (.45 + .55 * decayFactor);
+	const decayedSubGenreAffinity = subGenreAffinity * (.5 + .5 * decayFactor);
+	const decayedMoodAffinity = moodAffinity * (.5 + .5 * decayFactor);
+	const earlySkipPenalty = songMetric ? songMetric.earlySkipCount * 2.5 * (.4 + .6 * decayFactor) : 0;
+	const rawTotal = decayedArtistAffinity + decayedSubGenreAffinity + decayedMoodAffinity - earlySkipPenalty;
 	return {
 		total: Math.max(-120, Math.min(180, roundWeight(rawTotal))),
 		artistAffinity: roundWeight(artistAffinity),
@@ -38711,7 +38750,7 @@ function toIdSet(recentTrackIds) {
 }
 function toCoreTitleSet(recentCoreTitles) {
 	if (!recentCoreTitles) return /* @__PURE__ */ new Set();
-	const items = Array.isArray(recentCoreTitles) ? recentCoreTitles.slice(-50) : Array.from(recentCoreTitles).slice(-50);
+	const items = Array.isArray(recentCoreTitles) ? recentCoreTitles.slice(-MAX_RECENT_CORE_DEDUPE) : Array.from(recentCoreTitles).slice(-MAX_RECENT_CORE_DEDUPE);
 	const out = /* @__PURE__ */ new Set();
 	for (const raw of items) {
 		const core = extractCoreTitle(raw);
@@ -38729,7 +38768,10 @@ function buildDynamicSubGenreQuery(seed, profile) {
 	return SUBGENRE_QUERIES[profile.subGenre];
 }
 var CLASSIC_90S_2000S_ARTIST_RE = /\b(sheila on 7|dewa 19|peterpan|noah|padi|ungu|slank|st12|d'?masiv|nidji|samson|kerispatih|let?to|kangen band|radja|jamrud|ari lasso|rossa|krisdayanti|glenn fredly|chrisye|westlife|backstreet boys|simple plan|linkin park|green day|blink[\s-]?182|my chemical romance|avril lavigne|coldplay|usher|alicia keys|ne-?yo|akon|eminem|50 cent|maroon 5|britney spears|beyonce|rihanna|maria(h)? carey|whitney houston|boyz ii men|aaliyah|destiny'?s child|lauryn hill|craig david)\b/i;
-var SKIP_COOLDOWN_MS = 15e5;
+var SKIP_COOLDOWN_MS = 18e5;
+var FAST_SKIP_THRESHOLD_SEC = 8;
+var MAX_RECENT_CORE_DEDUPE = 60;
+var NON_SONG_JUNK_RE = /\b(soundtrack|ost\.?|motion\s+picture|original\s+score|film\s+score|christmas|xmas|natal|jingle\s+bells|holiday\s+mix|stock\s+music|royalty[\s-]?free|no\s+copyright|background\s+music|bgm|minus\s*one|karaoke|instrumental|instrumen|off\s*vocal|backing\s*track|compilation|best\s+of\s+the|top\s+\d+\s+songs|full\s+album|non[\s-]?stop\s+album|1\s*hour|3\s*hours?|podcast|interview|reaction|reacts\s+to|news\s+update|breaking\s+news|talk\s*show|audiobook|ceramah|kajian|episode\s*\d+|tutorial)\b/i;
 var sessionSkipArtistPenalties = /* @__PURE__ */ new Map();
 var sessionSkipSubGenrePenalties = /* @__PURE__ */ new Map();
 var sessionCooldownArtists = /* @__PURE__ */ new Map();
@@ -38737,6 +38779,11 @@ var sessionCooldownSubGenres = /* @__PURE__ */ new Map();
 var sessionVibeState = {
 	anchorSeed: null,
 	recentEngaged: [],
+	sessionActionLog: [],
+	consecutiveFastSkips: 0,
+	pivotActive: false,
+	pivotSubGenres: [],
+	pivotLanguageBucket: null,
 	lastUpdatedAt: 0
 };
 var ADJACENT_SUBGENRES_MAP = {
@@ -38815,13 +38862,33 @@ function getAdjacentSubGenres(subGenre) {
 function resetSessionVibe(seedTrack) {
 	sessionVibeState.anchorSeed = seedTrack ? { ...seedTrack } : null;
 	sessionVibeState.recentEngaged = [];
+	sessionVibeState.sessionActionLog = [];
+	sessionVibeState.consecutiveFastSkips = 0;
+	sessionVibeState.pivotActive = false;
+	sessionVibeState.pivotSubGenres = [];
+	sessionVibeState.pivotLanguageBucket = seedTrack ? classifyTrackDNA(seedTrack).languageBucket : null;
 	sessionVibeState.lastUpdatedAt = Date.now();
 }
-function recordSessionEngagement(track, _type = "complete") {
+function recordSessionEngagement(track, type = "complete") {
 	if (!track || !track.id || !track.title) return;
+	const dna = classifyTrackDNA(track);
 	const deduped = sessionVibeState.recentEngaged.filter((t) => t.id !== track.id && normalizeTrackIdentityKey(t.title, t.artist) !== normalizeTrackIdentityKey(track.title, track.artist));
 	deduped.push({ ...track });
-	sessionVibeState.recentEngaged = deduped.slice(-3);
+	sessionVibeState.recentEngaged = deduped.slice(-5);
+	sessionVibeState.sessionActionLog = [...sessionVibeState.sessionActionLog, {
+		trackId: track.id,
+		artistKey: dna.artistKey,
+		languageBucket: dna.languageBucket,
+		subGenre: dna.subGenre,
+		energyLevel: dna.energyLevel,
+		mood: dna.mood,
+		kind: type === "like" ? "like" : "engage",
+		atMs: Date.now()
+	}].slice(-5);
+	sessionVibeState.consecutiveFastSkips = 0;
+	sessionVibeState.pivotActive = false;
+	sessionVibeState.pivotSubGenres = [];
+	sessionVibeState.pivotLanguageBucket = dna.languageBucket;
 	sessionVibeState.lastUpdatedAt = Date.now();
 }
 function isArtistInSessionCooldown(artistKey, now = Date.now()) {
@@ -38848,38 +38915,97 @@ function isTrackInSessionCooldown(track, now = Date.now()) {
 	const prof = classifyTrackMusicalProfile(track);
 	return isArtistInSessionCooldown(prof.artistKey, now) || isSubGenreInSessionCooldown(prof.subGenre, now);
 }
+function getSameBucketSiblingSubGenres(bucket, currentSubGenre) {
+	const raw = getAdjacentSubGenres(currentSubGenre);
+	const bucketFilter = (sg) => {
+		if (bucket === "dj_edm_jj") return sg === "jedag_jedug_edm";
+		if (bucket === "daerah") return sg === "jawa_koplo" || sg === "timur_pop";
+		if (bucket === "indo") return sg === "indo_galau" || sg === "indo_pop_upbeat" || sg === "indo_indie_chill" || sg === "indo_rock_2000s" || sg === "indo_hiphop_rnb" || sg === "timur_pop";
+		if (bucket === "western") return sg === "western_pop" || sg === "western_rnb_soul" || sg === "western_indie_alt" || sg === "western_hiphop" || sg === "western_rock" || sg === "western_ballad";
+		if (bucket === "korea") return sg === "kpop";
+		if (bucket === "japan") return sg === "jpop";
+		return true;
+	};
+	const filtered = raw.filter((sg) => sg !== currentSubGenre && bucketFilter(sg));
+	if (filtered.length > 0) return filtered;
+	return raw.filter(bucketFilter);
+}
 function recordSessionSkipPenalty(track, skipPositionSec) {
 	if (!track || !track.title) return {
 		artistCooldownTriggered: false,
 		subGenreCooldownTriggered: false,
+		shouldRerankQueue: false,
+		shouldPivotSiblingSubGenre: false,
+		skipStreak: sessionVibeState.consecutiveFastSkips,
 		adjacentSubGenres: []
 	};
-	const prof = classifyTrackMusicalProfile(track);
-	const isFastSkip = typeof skipPositionSec !== "number" || skipPositionSec < 15;
+	const dna = classifyTrackDNA(track);
+	const isFastSkip = typeof skipPositionSec !== "number" || skipPositionSec < FAST_SKIP_THRESHOLD_SEC;
+	const isEarlySkip = typeof skipPositionSec !== "number" || skipPositionSec < 15;
 	let artistCooldownTriggered = false;
 	let subGenreCooldownTriggered = false;
-	if (isFastSkip) {
-		if (prof.artistKey) {
-			const nextCount = (sessionSkipArtistPenalties.get(prof.artistKey) || 0) + 1;
-			sessionSkipArtistPenalties.set(prof.artistKey, nextCount);
+	let shouldRerankQueue = false;
+	let shouldPivotSiblingSubGenre = false;
+	const siblingSubGenres = getSameBucketSiblingSubGenres(dna.languageBucket, dna.subGenre);
+	if (isEarlySkip) {
+		sessionVibeState.sessionActionLog = [...sessionVibeState.sessionActionLog, {
+			trackId: track.id,
+			artistKey: dna.artistKey,
+			languageBucket: dna.languageBucket,
+			subGenre: dna.subGenre,
+			energyLevel: dna.energyLevel,
+			mood: dna.mood,
+			kind: "skip",
+			atMs: Date.now()
+		}].slice(-5);
+		if (dna.artistKey) {
+			const nextCount = (sessionSkipArtistPenalties.get(dna.artistKey) || 0) + 1;
+			sessionSkipArtistPenalties.set(dna.artistKey, nextCount);
 			if (nextCount >= 2) {
-				sessionCooldownArtists.set(prof.artistKey, Date.now() + SKIP_COOLDOWN_MS);
+				sessionCooldownArtists.set(dna.artistKey, Date.now() + SKIP_COOLDOWN_MS);
 				artistCooldownTriggered = true;
 			}
 		}
-		if (prof.subGenre) {
-			const nextSubCount = (sessionSkipSubGenrePenalties.get(prof.subGenre) || 0) + 1;
-			sessionSkipSubGenrePenalties.set(prof.subGenre, nextSubCount);
+		if (isFastSkip) {
+			sessionVibeState.consecutiveFastSkips += 1;
+			const streak = sessionVibeState.consecutiveFastSkips;
+			if (dna.artistKey && streak >= 2) {
+				sessionCooldownArtists.set(dna.artistKey, Date.now() + SKIP_COOLDOWN_MS);
+				artistCooldownTriggered = true;
+				shouldRerankQueue = true;
+			}
+			if (dna.subGenre && streak >= 2) {
+				const nextSubCount = (sessionSkipSubGenrePenalties.get(dna.subGenre) || 0) + 1;
+				sessionSkipSubGenrePenalties.set(dna.subGenre, nextSubCount);
+				if (nextSubCount >= 2) {
+					sessionCooldownSubGenres.set(dna.subGenre, Date.now() + SKIP_COOLDOWN_MS);
+					subGenreCooldownTriggered = true;
+				}
+			}
+			if (streak >= 3) {
+				shouldPivotSiblingSubGenre = true;
+				shouldRerankQueue = true;
+				sessionVibeState.pivotActive = true;
+				sessionVibeState.pivotLanguageBucket = dna.languageBucket;
+				sessionVibeState.pivotSubGenres = siblingSubGenres;
+			}
+		} else if (dna.subGenre) {
+			const nextSubCount = (sessionSkipSubGenrePenalties.get(dna.subGenre) || 0) + 1;
+			sessionSkipSubGenrePenalties.set(dna.subGenre, nextSubCount);
 			if (nextSubCount >= 2) {
-				sessionCooldownSubGenres.set(prof.subGenre, Date.now() + SKIP_COOLDOWN_MS);
+				sessionCooldownSubGenres.set(dna.subGenre, Date.now() + SKIP_COOLDOWN_MS);
 				subGenreCooldownTriggered = true;
 			}
 		}
+		sessionVibeState.lastUpdatedAt = Date.now();
 	}
 	return {
 		artistCooldownTriggered,
 		subGenreCooldownTriggered,
-		adjacentSubGenres: getAdjacentSubGenres(prof.subGenre)
+		shouldRerankQueue,
+		shouldPivotSiblingSubGenre,
+		skipStreak: sessionVibeState.consecutiveFastSkips,
+		adjacentSubGenres: siblingSubGenres
 	};
 }
 function classifyTrackEraBucket(track) {
@@ -38895,16 +39021,17 @@ function classifyTrackEraBucket(track) {
 	if (CLASSIC_90S_2000S_ARTIST_RE.test(combined)) return "classic_90s_2000s";
 	return null;
 }
-function pickWeightedFromTopCandidates(candidates, topK = 6) {
+function pickWeightedFromTopCandidates(candidates, topK = 8, discoveryRatio = .3) {
 	if (candidates.length === 0) return null;
 	const sorted = [...candidates].sort((a, b) => b.score - a.score).slice(0, topK);
 	if (sorted.length === 1) return sorted[0];
-	const primaryPool = sorted.slice(0, 3);
-	const discoveryPool = sorted.slice(3, topK);
-	const bucket = discoveryPool.length > 0 && Math.random() >= .7 ? discoveryPool : primaryPool;
+	const primaryCount = discoveryRatio >= .45 ? 4 : 3;
+	const primaryPool = sorted.slice(0, primaryCount);
+	const discoveryPool = sorted.slice(primaryCount, topK);
+	const bucket = discoveryPool.length > 0 && Math.random() < discoveryRatio ? discoveryPool : primaryPool;
 	if (bucket.length === 1) return bucket[0];
 	const minScore = bucket[bucket.length - 1].score;
-	const weights = bucket.map((item) => Math.max(1, item.score - minScore + 25));
+	const weights = bucket.map((item) => Math.max(1, item.score - minScore + 12));
 	const totalWeight = weights.reduce((sum, w) => sum + w, 0);
 	if (!Number.isFinite(totalWeight) || totalWeight <= 0) return bucket[0];
 	let r = Math.random() * totalWeight;
@@ -38914,20 +39041,23 @@ function pickWeightedFromTopCandidates(candidates, topK = 6) {
 	}
 	return bucket[0];
 }
-function getTimeOfDayMoodBias(candProf, candEnergy, seedProf, hour = (/* @__PURE__ */ new Date()).getHours()) {
-	if (candProf.languageRegion !== seedProf.languageRegion) return 0;
-	if (hour >= 22 || hour < 5) return candEnergy <= 2 ? 25 : 0;
-	if (hour >= 6 && hour < 18) return candEnergy >= 3 && candEnergy <= 4 ? 20 : 0;
-	return candEnergy >= 2 && candEnergy <= 3 ? 20 : 0;
+function getTimeOfDayMoodBias(candDna, seedDna, hour = (/* @__PURE__ */ new Date()).getHours()) {
+	if (candDna.languageBucket !== seedDna.languageBucket) return 0;
+	if (seedDna.languageBucket === "dj_edm_jj" || seedDna.mood === "party" || seedDna.mood === "intense") return 0;
+	if (hour >= 21 || hour < 4) {
+		if (candDna.mood === "chill" || candDna.mood === "galau" || candDna.energyLevel <= 2) return 3;
+	}
+	return 0;
 }
 function isHitQualityRadioTrack(candidate, seed) {
 	if (!candidate || !candidate.title || !candidate.artist) return false;
 	const titleTrimmed = candidate.title.trim();
 	const text = `${titleTrimmed} ${candidate.artist}`.trim();
 	if (SKIT_OR_FILLER_RE.test(titleTrimmed) || INTRO_OUTRO_TAG_RE.test(titleTrimmed)) return false;
+	if (NON_SONG_JUNK_RE.test(`${text} ${candidate.album || ""}`)) return false;
 	if (UNAUTHORIZED_COVER_OR_REMIX_RE.test(text)) return false;
 	const durSec = Math.round(candidate.officialDuration || candidate.duration || 0);
-	if (durSec > 0 && (durSec < 75 || durSec > 480)) return false;
+	if (durSec > 0 && (durSec < 90 || durSec > 420)) return false;
 	const seedDna = classifyTrackDNA(seed);
 	const candDna = classifyTrackDNA(candidate);
 	if (seedDna.languageBucket !== candDna.languageBucket) return false;
@@ -38940,133 +39070,170 @@ function isHitQualityRadioTrack(candidate, seed) {
 	else if (seedDna.formatMode === "acoustic" && (candDna.formatMode === "dj_remix" || candDna.formatMode === "sped_up")) return false;
 	return true;
 }
-function scoreSmartNextCandidate(seed, candidate, recentTrackIds, sameArtistCountInQueue = 0, recentCoreTitles, tasteProfile, popularityBoostMap, consensusCountMap) {
-	if (!candidate || !candidate.id) return -9999;
-	if (candidate.id === seed.id) return -9999;
+function clampCoreTitleSet(recentCoreTitles) {
+	if (!recentCoreTitles) return /* @__PURE__ */ new Set();
+	if (Array.isArray(recentCoreTitles)) return toCoreTitleSet(recentCoreTitles.slice(-60));
+	return toCoreTitleSet(recentCoreTitles);
+}
+function scoreSmartNextCandidateDetailed(seed, candidate, recentTrackIds, sameArtistCountInQueue = 0, recentCoreTitles, tasteProfile, popularityBoostMap, consensusCountMap, violatesArtistSpacing = false) {
+	const reject = (reason) => ({
+		total: -1,
+		rejected: true,
+		reason,
+		subGenreRegionFit: 0,
+		moodTempoEnergy: 0,
+		consensusPopularity: 0,
+		personalSessionTaste: 0,
+		formatSimilarity: 0,
+		penalties: 0
+	});
+	if (!candidate || !candidate.id) return reject("missing_id");
+	if (candidate.id === seed.id) return reject("same_id");
 	const seedCore = extractCoreTitle(seed.title);
 	const candCore = extractCoreTitle(candidate.title);
-	if (seedCore && candCore && seedCore === candCore) return -9999;
-	if (normalizeTrackIdentityKey(seed.title, seed.artist) === normalizeTrackIdentityKey(candidate.title, candidate.artist)) return -9999;
-	const recentCoreSet = toCoreTitleSet(recentCoreTitles);
-	if (candCore && recentCoreSet.has(candCore)) return -9999;
-	if (toIdSet(recentTrackIds).has(candidate.id)) return -9999;
+	if (seedCore && candCore && seedCore === candCore) return reject("duplicate_seed_core_title");
+	if (normalizeTrackIdentityKey(seed.title, seed.artist) === normalizeTrackIdentityKey(candidate.title, candidate.artist)) return reject("duplicate_seed_identity");
+	const recentCoreSet = clampCoreTitleSet(recentCoreTitles);
+	if (candCore && recentCoreSet.has(candCore)) return reject("duplicate_recent_core_title");
+	if (toIdSet(recentTrackIds).has(candidate.id)) return reject("duplicate_recent_id");
 	const seedDna = classifyTrackDNA(seed);
 	const candDna = classifyTrackDNA(candidate);
-	if (seedDna.languageBucket !== candDna.languageBucket) return -9999;
-	if (!isHitQualityRadioTrack(candidate, seed)) return -9999;
-	const seedProf = classifyTrackMusicalProfile(seed);
-	const candProf = classifyTrackMusicalProfile(candidate);
+	if (seedDna.languageBucket !== candDna.languageBucket) return reject("cross_bucket_leak");
+	if (!isHitQualityRadioTrack(candidate, seed)) return reject("quality_or_junk_gate");
 	const nowMs = Date.now();
-	if (candDna.artistKey && isArtistInSessionCooldown(candDna.artistKey, nowMs)) return -9999;
+	if (candDna.artistKey && isArtistInSessionCooldown(candDna.artistKey, nowMs)) return reject("artist_cooldown");
 	const engagedBucketTracks = sessionVibeState.recentEngaged.filter((t) => classifyTrackDNA(t).languageBucket === seedDna.languageBucket);
 	const avgEngagedEnergy = engagedBucketTracks.length > 0 ? engagedBucketTracks.reduce((sum, t) => sum + classifyTrackDNA(t).energyLevel, 0) / engagedBucketTracks.length : seedDna.energyLevel;
 	const targetEnergy = engagedBucketTracks.length > 0 ? Math.round(seedDna.energyLevel * .55 + avgEngagedEnergy * .45) : seedDna.energyLevel;
 	const energyDiff = Math.abs(targetEnergy - candDna.energyLevel);
-	if (energyDiff >= 3) return -9999;
-	let score = 0;
-	if (energyDiff === 0) score += 220;
-	else if (energyDiff === 1) score += 120;
-	else score -= 110;
-	if (seedDna.languageBucket === "daerah" && seedDna.subRegion && candDna.subRegion) {
-		if (seedDna.subRegion === candDna.subRegion) score += 260;
-		else score -= 420;
-	}
-	if (seedDna.formatMode === candDna.formatMode) score += 180;
-	else if (seedDna.formatMode === "acoustic" && candDna.formatMode === "studio") score += 35;
-	else if (seedDna.formatMode === "koplo" && candDna.formatMode === "studio" && candDna.languageBucket === "daerah") score += 45;
-	else if (seedDna.formatMode !== "studio") score -= 80;
-	if (seedDna.mood === candDna.mood) score += 110;
-	if (seedDna.subGenre === candDna.subGenre) score += 165;
-	else if (getAdjacentSubGenres(seedDna.subGenre).includes(candDna.subGenre)) score += 65;
-	else if (seedProf.genre === candProf.genre) score += 45;
-	if (engagedBucketTracks.length > 0) {
-		let engagedMatchScore = 0;
-		for (const engagedTrack of engagedBucketTracks) {
-			const eDna = classifyTrackDNA(engagedTrack);
-			if (eDna.subGenre === candDna.subGenre) engagedMatchScore += 45;
-			if (eDna.mood === candDna.mood) engagedMatchScore += 25;
-			if (eDna.formatMode === candDna.formatMode) engagedMatchScore += 20;
-		}
-		score += Math.round(engagedMatchScore / engagedBucketTracks.length);
-	}
-	if (seedDna.era && candDna.era) {
-		if (seedDna.era === candDna.era) score += 95;
-		else if (seedDna.era === "classic_90s_2000s" && candDna.era === "modern_2020s" || seedDna.era === "modern_2020s" && candDna.era === "classic_90s_2000s") score -= 45;
-	}
-	const relatedGraph = RELATED_HITMAKERS_BY_ARTIST[seedDna.artistKey] || [];
-	const isRelatedHitmaker = relatedGraph.length > 0 && relatedGraph.some((rel) => normalizeArtistKey(rel) === candDna.artistKey);
-	if (seedDna.artistKey && candDna.artistKey) {
-		if (seedDna.artistKey === candDna.artistKey) score -= 90;
-		else if (isRelatedHitmaker) score += 95;
-		else if (seedDna.subGenre === candDna.subGenre && energyDiff <= 1) score += 45;
-	}
-	if (sameArtistCountInQueue > 0) score -= sameArtistCountInQueue * 55;
-	if (candDna.artistKey) {
-		const artistSkips = sessionSkipArtistPenalties.get(candDna.artistKey) || 0;
-		if (artistSkips > 0) score -= Math.min(540, artistSkips * 180);
-	}
-	if (candDna.subGenre) {
-		const subGenreSkips = sessionSkipSubGenrePenalties.get(candDna.subGenre) || 0;
-		if (subGenreSkips > 0) score -= Math.min(270, subGenreSkips * 90);
-		if (isSubGenreInSessionCooldown(candDna.subGenre, nowMs)) score -= 360;
-	}
-	const popBoost = lookupPopularityBoost(candidate, popularityBoostMap);
-	if (popBoost > 0) score += popBoost;
+	if (energyDiff >= 3) return reject("energy_jump_too_large");
+	const seedProf = classifyTrackMusicalProfile(seed);
+	const candProf = classifyTrackMusicalProfile(candidate);
+	const pivotActiveForBucket = sessionVibeState.pivotActive && sessionVibeState.pivotLanguageBucket === seedDna.languageBucket && sessionVibeState.pivotSubGenres.length > 0;
+	const isPivotTargetSubGenre = pivotActiveForBucket && sessionVibeState.pivotSubGenres.includes(candDna.subGenre);
+	let subGenreRegionFit = 0;
+	if (pivotActiveForBucket) {
+		if (isPivotTargetSubGenre) subGenreRegionFit += 18;
+		else if (candDna.subGenre === seedDna.subGenre) subGenreRegionFit += 5;
+		else subGenreRegionFit += 9;
+	} else if (seedDna.subGenre === candDna.subGenre) subGenreRegionFit += 16;
+	else if (getAdjacentSubGenres(seedDna.subGenre).includes(candDna.subGenre)) subGenreRegionFit += 11;
+	else if (seedProf.genre === candProf.genre) subGenreRegionFit += 7;
+	if (seedDna.languageBucket === "daerah" && seedDna.subRegion) {
+		if (candDna.subRegion === seedDna.subRegion) subGenreRegionFit += 8;
+	} else subGenreRegionFit += 8;
+	subGenreRegionFit = Math.max(0, Math.min(24, subGenreRegionFit));
+	let moodTempoEnergy = 0;
+	if (energyDiff === 0) moodTempoEnergy += 11;
+	else if (energyDiff === 1) moodTempoEnergy += 7;
+	else moodTempoEnergy += 2;
+	if (seedDna.mood === candDna.mood) moodTempoEnergy += 6;
+	else if (seedDna.mood === "galau" && candDna.mood === "chill" || seedDna.mood === "chill" && candDna.mood === "galau" || seedDna.mood === "upbeat" && candDna.mood === "party" || seedDna.mood === "party" && candDna.mood === "upbeat") moodTempoEnergy += 3;
+	if (seedProf.moodTempo === candProf.moodTempo) moodTempoEnergy += 5;
+	else if (seedProf.moodTempo === "mid" || candProf.moodTempo === "mid") moodTempoEnergy += 2;
+	moodTempoEnergy = Math.max(0, Math.min(22, moodTempoEnergy));
+	let consensusPopularity = 6;
 	if (consensusCountMap) {
 		const candIdentity = normalizeTrackIdentityKey(candidate.title, candidate.artist);
 		const consensusSources = (candIdentity ? consensusCountMap.get(candIdentity) : void 0) ?? consensusCountMap.get(candidate.id) ?? 0;
-		if (consensusSources >= 3) score += 260;
-		else if (consensusSources === 2) score += 160;
+		if (consensusSources >= 3) consensusPopularity += 10;
+		else if (consensusSources === 2) consensusPopularity += 6;
+		else if (consensusSources === 1) consensusPopularity += 2;
 	}
-	score += getTimeOfDayMoodBias(candProf, candDna.energyLevel, seedProf);
+	const popBoost = lookupPopularityBoost(candidate, popularityBoostMap);
+	if (popBoost > 0) consensusPopularity += Math.min(6, Math.round(popBoost / 45));
+	if (pivotActiveForBucket && consensusPopularity >= 12) consensusPopularity += 2;
+	consensusPopularity = Math.max(0, Math.min(20, consensusPopularity));
 	const tasteBreakdown = scoreCandidateTaste(candidate, tasteProfile || readTasteProfile(), seedProf.languageRegion);
-	score += Math.round(tasteBreakdown.total * .35);
-	return score;
+	let personalSessionTaste = Math.max(0, Math.min(10, Math.round(5 + tasteBreakdown.total / 25)));
+	if (engagedBucketTracks.length > 0) {
+		let sessionFit = 0;
+		for (const et of engagedBucketTracks) {
+			const eDna = classifyTrackDNA(et);
+			if (eDna.subGenre === candDna.subGenre) sessionFit += 2.5;
+			if (eDna.mood === candDna.mood) sessionFit += 1.5;
+			if (eDna.formatMode === candDna.formatMode) sessionFit += 1;
+		}
+		personalSessionTaste += Math.min(5, Math.round(sessionFit / engagedBucketTracks.length));
+	}
+	personalSessionTaste += getTimeOfDayMoodBias(candDna, seedDna);
+	personalSessionTaste = Math.max(0, Math.min(18, personalSessionTaste));
+	let formatSimilarity = 0;
+	if (seedDna.formatMode === candDna.formatMode) formatSimilarity += 8;
+	else if (seedDna.formatMode === "acoustic" && candDna.formatMode === "studio" || seedDna.formatMode === "koplo" && candDna.formatMode === "studio" && candDna.languageBucket === "daerah") formatSimilarity += 4;
+	const relatedGraph = RELATED_HITMAKERS_BY_ARTIST[seedDna.artistKey] || [];
+	const isRelatedHitmaker = relatedGraph.length > 0 && relatedGraph.some((rel) => normalizeArtistKey(rel) === candDna.artistKey);
+	if (seedDna.artistKey && candDna.artistKey && seedDna.artistKey !== candDna.artistKey) formatSimilarity += isRelatedHitmaker ? 5 : 2;
+	if (seedDna.era && candDna.era) {
+		if (seedDna.era === candDna.era) formatSimilarity += 3;
+		else if (!(seedDna.era === "classic_90s_2000s" && candDna.era === "modern_2020s" || seedDna.era === "modern_2020s" && candDna.era === "classic_90s_2000s")) formatSimilarity += 1;
+	} else formatSimilarity += 1;
+	formatSimilarity = Math.max(0, Math.min(16, formatSimilarity));
+	let penalties = 0;
+	if (candDna.artistKey) {
+		const artistSkips = sessionSkipArtistPenalties.get(candDna.artistKey) || 0;
+		if (artistSkips === 1) penalties += 25;
+		else if (artistSkips >= 2) penalties += 35;
+	}
+	if (candDna.subGenre) {
+		const subSkips = sessionSkipSubGenrePenalties.get(candDna.subGenre) || 0;
+		if (subSkips === 1) penalties += 18;
+		else if (subSkips >= 2) penalties += 20;
+		if (isSubGenreInSessionCooldown(candDna.subGenre, nowMs)) penalties += 20;
+	}
+	if (violatesArtistSpacing || seedDna.artistKey && candDna.artistKey && seedDna.artistKey === candDna.artistKey) penalties += 45;
+	else if (sameArtistCountInQueue > 0) penalties += Math.min(30, sameArtistCountInQueue * 12);
+	if (seedDna.languageBucket === "daerah" && seedDna.subRegion && candDna.subRegion && seedDna.subRegion !== candDna.subRegion) penalties += 25;
+	if (seedDna.subGenre !== candDna.subGenre && !getAdjacentSubGenres(seedDna.subGenre).includes(candDna.subGenre) && seedProf.genre !== candProf.genre && !isPivotTargetSubGenre) penalties += 25;
+	const rawTotal = subGenreRegionFit + moodTempoEnergy + consensusPopularity + personalSessionTaste + formatSimilarity - penalties;
+	return {
+		total: Math.max(0, Math.min(100, Math.round(rawTotal))),
+		rejected: false,
+		subGenreRegionFit,
+		moodTempoEnergy,
+		consensusPopularity,
+		personalSessionTaste,
+		formatSimilarity,
+		penalties
+	};
 }
 function pickSmartNextTrack(seed, pool, recentTrackIds, recentCoreTitles, tasteProfile, popularityBoostMap, consensusCountMap) {
 	const recentSet = toIdSet(recentTrackIds);
-	const recentCoreSet = toCoreTitleSet(recentCoreTitles);
-	const seedKey = normalizeTrackIdentityKey(seed.title, seed.artist);
-	const seedCore = extractCoreTitle(seed.title);
+	const recentCoreSet = clampCoreTitleSet(recentCoreTitles);
 	const seedDna = classifyTrackDNA(seed);
 	const activeProfile = tasteProfile || readTasteProfile();
+	const discoveryRatio = sessionVibeState.consecutiveFastSkips >= 3 ? .5 : .3;
 	const nonCooldownDiffArtist = [];
 	const diffArtistCandidates = [];
 	const allCandidates = [];
 	for (const cand of pool) {
 		if (!cand || !cand.id || cand.id === seed.id) continue;
-		const candCore = extractCoreTitle(cand.title);
-		if (seedCore && candCore && candCore === seedCore) continue;
-		if (candCore && recentCoreSet.has(candCore)) continue;
-		if (normalizeTrackIdentityKey(cand.title, cand.artist) === seedKey) continue;
 		const candDna = classifyTrackDNA(cand);
-		if (candDna.languageBucket !== seedDna.languageBucket) continue;
-		if (!isHitQualityRadioTrack(cand, seed)) continue;
-		const score = scoreSmartNextCandidate(seed, cand, recentSet, 0, recentCoreSet, activeProfile, popularityBoostMap, consensusCountMap);
-		if (score <= -300) continue;
+		const detail = scoreSmartNextCandidateDetailed(seed, cand, recentSet, 0, recentCoreSet, activeProfile, popularityBoostMap, consensusCountMap, false);
+		if (detail.rejected || detail.total < 0) continue;
 		const isDifferentArtist = !seedDna.artistKey || !candDna.artistKey || candDna.artistKey !== seedDna.artistKey;
 		const inSubCooldown = isSubGenreInSessionCooldown(candDna.subGenre);
 		if (isDifferentArtist) {
 			if (!inSubCooldown) nonCooldownDiffArtist.push({
 				track: cand,
-				score
+				score: detail.total
 			});
 			diffArtistCandidates.push({
 				track: cand,
-				score
+				score: detail.total
 			});
 		}
 		allCandidates.push({
 			track: cand,
-			score
+			score: detail.total
 		});
 	}
-	const chosen = pickWeightedFromTopCandidates(nonCooldownDiffArtist, 6) || pickWeightedFromTopCandidates(diffArtistCandidates, 6) || pickWeightedFromTopCandidates(allCandidates, 6);
+	const chosen = pickWeightedFromTopCandidates(nonCooldownDiffArtist, 8, discoveryRatio) || pickWeightedFromTopCandidates(diffArtistCandidates, 8, discoveryRatio) || pickWeightedFromTopCandidates(allCandidates, 8, discoveryRatio);
 	return chosen ? chosen.track : null;
 }
 function buildCohesiveSmartQueue(seed, pool, recentTrackIds, maxUpcoming = 15, recentCoreTitles, tasteProfile, popularityBoostMap, consensusCountMap) {
 	const recentSet = toIdSet(recentTrackIds);
-	const recentCoreSet = toCoreTitleSet(recentCoreTitles);
+	const recentCoreSet = clampCoreTitleSet(recentCoreTitles);
 	const activeProfile = tasteProfile || readTasteProfile();
 	const seedDna = classifyTrackDNA(seed);
 	const seedKey = normalizeTrackIdentityKey(seed.title, seed.artist);
@@ -39075,6 +39242,7 @@ function buildCohesiveSmartQueue(seed, pool, recentTrackIds, maxUpcoming = 15, r
 	const seenCores = new Set(seedCore ? [seedCore] : []);
 	const seenIds = /* @__PURE__ */ new Set([seed.id]);
 	const uniquePool = [];
+	const discoveryRatio = sessionVibeState.consecutiveFastSkips >= 3 ? .5 : .3;
 	for (const cand of pool) {
 		if (!cand || !cand.id || seenIds.has(cand.id) || recentSet.has(cand.id)) continue;
 		const candCore = extractCoreTitle(cand.title);
@@ -39092,42 +39260,46 @@ function buildCohesiveSmartQueue(seed, pool, recentTrackIds, maxUpcoming = 15, r
 	const ordered = [];
 	const artistCounts = /* @__PURE__ */ new Map();
 	const recentArtistWindow = seedDna.artistKey ? [seedDna.artistKey] : [];
+	const tenTrackWindow = seedDna.artistKey ? [seedDna.artistKey] : [];
 	while (ordered.length < maxUpcoming && remaining.length > 0) {
 		const spacedNonCooldown = [];
 		const spacedCandidates = [];
-		const anyCandidates = [];
+		const fallbackCandidates = [];
 		for (let i = 0; i < remaining.length; i++) {
 			const cand = remaining[i];
 			const candDna = classifyTrackDNA(cand);
 			const artKey = candDna.artistKey || normalizeArtistKey(cand.artist);
-			const violatesSpacing = Boolean(artKey && recentArtistWindow.includes(artKey));
-			let s = scoreSmartNextCandidate(seed, cand, recentSet, artistCounts.get(artKey) || 0, recentCoreSet, activeProfile, popularityBoostMap, consensusCountMap);
-			if (s <= -300) continue;
-			if (violatesSpacing) s -= 320;
-			else {
+			const violates3TrackSpacing = Boolean(artKey && recentArtistWindow.includes(artKey));
+			const countIn10Window = artKey ? tenTrackWindow.filter((k) => k === artKey).length : 0;
+			const exceeds10WindowCap = Boolean(artKey && countIn10Window >= 2);
+			const detail = scoreSmartNextCandidateDetailed(seed, cand, recentSet, artistCounts.get(artKey) || 0, recentCoreSet, activeProfile, popularityBoostMap, consensusCountMap, violates3TrackSpacing);
+			if (detail.rejected || detail.total < 0) continue;
+			if (!violates3TrackSpacing && !exceeds10WindowCap) {
 				if (!isSubGenreInSessionCooldown(candDna.subGenre)) spacedNonCooldown.push({
 					idx: i,
-					score: s
+					score: detail.total
 				});
 				spacedCandidates.push({
 					idx: i,
-					score: s
+					score: detail.total
 				});
 			}
-			anyCandidates.push({
+			fallbackCandidates.push({
 				idx: i,
-				score: s
+				score: detail.total
 			});
 		}
-		const chosen = pickWeightedFromTopCandidates(spacedNonCooldown, 6) || pickWeightedFromTopCandidates(spacedCandidates, 6) || pickWeightedFromTopCandidates(anyCandidates, 6);
+		const chosen = pickWeightedFromTopCandidates(spacedNonCooldown, 8, discoveryRatio) || pickWeightedFromTopCandidates(spacedCandidates, 8, discoveryRatio) || pickWeightedFromTopCandidates(fallbackCandidates, 8, discoveryRatio);
 		if (!chosen) break;
 		const picked = remaining.splice(chosen.idx, 1)[0];
 		ordered.push(picked);
-		const pKey = normalizeArtistKey(picked.artist);
+		const pKey = classifyTrackDNA(picked).artistKey || normalizeArtistKey(picked.artist);
 		if (pKey) {
 			artistCounts.set(pKey, (artistCounts.get(pKey) || 0) + 1);
 			recentArtistWindow.push(pKey);
 			if (recentArtistWindow.length > 3) recentArtistWindow.shift();
+			tenTrackWindow.push(pKey);
+			if (tenTrackWindow.length > 10) tenTrackWindow.shift();
 		}
 	}
 	return [seed, ...ordered];
@@ -44137,6 +44309,8 @@ var bridgeSessionSeq = 0;
 var activeSessionId = 0;
 var sessionPlaySessionId = 0;
 var lastAppliedNativeSessionId = 0;
+var activeClientRequestId = 0;
+var lastNativeSeq = 0;
 var awaitingNewTrackSession = false;
 var activeEngine = "native";
 var lockedEngine = null;
@@ -44145,6 +44319,29 @@ var nativeLoadingClearedForSession = false;
 var nativeBaselinePosMs = 0;
 var lastLiveTimeUpdateEmitAt = 0;
 var freshReResolveAttempted = false;
+function shouldAcceptNativeEvent(event, state) {
+	const evtSource = sanitizeBridgeText(event.source, "js_bridge", 64);
+	const isNativeOriginated = evtSource === "notification" || evtSource === "dynamic_island" || evtSource === "media_session" || evtSource === "auto_next" || evtSource === "skip_recovery";
+	const evtNativeSeq = typeof event.nativeSeq === "number" && Number.isFinite(event.nativeSeq) && event.nativeSeq > 0 ? event.nativeSeq : 0;
+	if (evtNativeSeq > 0 && state.lastNativeSeq > 0 && evtNativeSeq < state.lastNativeSeq) return false;
+	const evtReqId = typeof event.requestId === "number" && event.requestId > 0 ? event.requestId : typeof event.clientRequestId === "number" && event.clientRequestId > 0 ? event.clientRequestId : 0;
+	if (isNativeOriginated || evtReqId === 0 && evtNativeSeq > state.lastNativeSeq) return true;
+	const evtTrackId = sanitizeBridgeText(event.trackId, "", 200);
+	const activeTrackId = sanitizeBridgeText(state.activeTrackId, "", 200);
+	if (activeTrackId && evtTrackId && evtTrackId !== activeTrackId) return false;
+	if (evtReqId > 0 && state.activeRequestId > 0 && evtReqId < state.activeRequestId) return false;
+	return true;
+}
+function cancelPendingNativeLoad(requestId) {
+	if (!isNativeAndroidPlatform()) return;
+	try {
+		const req = typeof requestId === "number" && Number.isFinite(requestId) && requestId > 0 ? Math.floor(requestId) : activeClientRequestId;
+		MusicPlayback.cancelPendingLoad?.({
+			requestId: req,
+			clientRequestId: req
+		})?.catch(() => {});
+	} catch {}
+}
 function normalizeBridgeDurationSec(durationSec, durationMs, fallbackSec = 0) {
 	if (typeof durationSec === "number" && Number.isFinite(durationSec) && durationSec > 0) return durationSec > 1e4 ? durationSec / 1e3 : durationSec;
 	if (typeof durationMs === "number" && Number.isFinite(durationMs) && durationMs > 0) return durationMs / 1e3;
@@ -44470,11 +44667,25 @@ function ensureNativeListenerAttached() {
 	const handleNativeEvent = (event, isTimeUpdateOnly) => {
 		if (!event) return;
 		if (activeEngine !== "native" || lockedEngine === "html5" || awaitingNewTrackSession) return;
-		const evtSessionId = typeof event.sessionId === "number" && event.sessionId > 0 ? event.sessionId : typeof event.playSessionId === "number" && event.playSessionId > 0 ? event.playSessionId : 0;
 		const evtTrackId = sanitizeBridgeText(event.trackId, "", 200);
 		const activeTrackId = sanitizeBridgeText(sessionTrack?.id, "", 200);
-		if (activeTrackId && evtTrackId && evtTrackId !== activeTrackId) return;
-		if (!(sessionPlaySessionId > 0 ? evtSessionId > 0 ? evtSessionId === sessionPlaySessionId : Boolean(activeTrackId && evtTrackId === activeTrackId) : evtSessionId > 0 || !activeTrackId || evtTrackId === activeTrackId)) return;
+		const evtReqId = typeof event.requestId === "number" && event.requestId > 0 ? event.requestId : typeof event.clientRequestId === "number" && event.clientRequestId > 0 ? event.clientRequestId : 0;
+		const evtNativeSeq = typeof event.nativeSeq === "number" && event.nativeSeq > 0 ? event.nativeSeq : 0;
+		if (!shouldAcceptNativeEvent({
+			trackId: evtTrackId,
+			requestId: evtReqId,
+			nativeSeq: evtNativeSeq
+		}, {
+			activeTrackId,
+			activeRequestId: activeClientRequestId,
+			lastNativeSeq
+		})) return;
+		if (evtNativeSeq > lastNativeSeq) lastNativeSeq = evtNativeSeq;
+		const evtSessionId = typeof event.sessionId === "number" && event.sessionId > 0 ? event.sessionId : typeof event.playSessionId === "number" && event.playSessionId > 0 ? event.playSessionId : 0;
+		if (evtSessionId > 0) {
+			lastAppliedNativeSessionId = Math.max(lastAppliedNativeSessionId, evtSessionId);
+			if (activeTrackId && evtTrackId === activeTrackId) sessionPlaySessionId = Math.max(sessionPlaySessionId, evtSessionId);
+		}
 		if (Date.now() - lastUserToggleAt < USER_TOGGLE_GUARD_MS) {
 			if (lastUserIntendedPlaying === true && event.state === "PAUSED" && !event.isPlaying) return;
 			if (lastUserIntendedPlaying === false && (event.state === "PLAYING" || event.isPlaying === true)) return;
@@ -44539,7 +44750,7 @@ function ensureNativeListenerAttached() {
 			});
 			return;
 		}
-		if (resolvedPrepared === false) {
+		if (resolvedPrepared === false && posMs <= 50) {
 			nativeConfirmedPlaying = false;
 			nativeLoadingClearedForSession = false;
 			const safePrepPosMs = event.state === "LOADING" ? 0 : posMs;
@@ -44650,12 +44861,24 @@ function ensureNativeListenerAttached() {
 		const isNativeInitiatedSource = evtSource === "notification" || evtSource === "dynamic_island" || evtSource === "media_session" || evtSource === "auto_next" || evtSource === "skip_recovery";
 		const evtTrackId = sanitizeBridgeText(event.trackId || event.track?.id || event.track?.trackId, "", 200);
 		const activeTrackId = sanitizeBridgeText(sessionTrack?.id, "", 200);
-		if (evtSessionId > 0 && evtSessionId < lastAppliedNativeSessionId) return;
+		const evtReqId = typeof event.requestId === "number" && event.requestId > 0 ? event.requestId : typeof event.clientRequestId === "number" && event.clientRequestId > 0 ? event.clientRequestId : 0;
+		const evtNativeSeq = typeof event.nativeSeq === "number" && event.nativeSeq > 0 ? event.nativeSeq : 0;
+		if (isNativeInitiatedSource) {
+			if (evtNativeSeq > 0 && lastNativeSeq > 0 && evtNativeSeq < lastNativeSeq) return;
+		} else if (evtSessionId > 0 && evtSessionId < lastAppliedNativeSessionId && evtReqId < activeClientRequestId) return;
 		const isForeignTrackSwitch = isNativeInitiatedSource || evtSessionId > sessionPlaySessionId && Boolean(evtTrackId) && evtTrackId !== activeTrackId;
 		if (!isForeignTrackSwitch) {
 			if (activeEngine !== "native" || lockedEngine === "html5" || awaitingNewTrackSession) return;
-			if (activeTrackId && evtTrackId && evtTrackId !== activeTrackId) return;
-			if (sessionPlaySessionId > 0 && evtSessionId > 0 && evtSessionId !== sessionPlaySessionId) return;
+			if (!shouldAcceptNativeEvent({
+				trackId: evtTrackId,
+				requestId: evtReqId,
+				nativeSeq: evtNativeSeq,
+				source: evtSource
+			}, {
+				activeTrackId,
+				activeRequestId: activeClientRequestId,
+				lastNativeSeq
+			})) return;
 		} else {
 			clearFailoverWatchdog();
 			stopFallbackHtmlAudio(0);
@@ -44669,6 +44892,7 @@ function ensureNativeListenerAttached() {
 				activeSessionId = sessionPlaySessionId;
 			}
 		}
+		if (evtNativeSeq > lastNativeSeq) lastNativeSeq = evtNativeSeq;
 		if (evtSessionId > 0) lastAppliedNativeSessionId = Math.max(lastAppliedNativeSessionId, evtSessionId);
 		bridgeSeekGuard = null;
 		pendingHtmlSeekSec = null;
@@ -44733,11 +44957,21 @@ function ensureNativeListenerAttached() {
 	};
 	const handleSeekCompletedEvent = (event) => {
 		if (!event || activeEngine !== "native" || lockedEngine === "html5" || awaitingNewTrackSession) return;
-		const evtSessionId = typeof event.sessionId === "number" && event.sessionId > 0 ? event.sessionId : typeof event.playSessionId === "number" && event.playSessionId > 0 ? event.playSessionId : 0;
+		typeof event.sessionId === "number" && event.sessionId > 0 ? event.sessionId : typeof event.playSessionId === "number" && event.playSessionId > 0 && event.playSessionId;
 		const evtTrackId = sanitizeBridgeText(event.trackId, "", 200);
 		const activeTrackId = sanitizeBridgeText(sessionTrack?.id, "", 200);
-		if (activeTrackId && evtTrackId && evtTrackId !== activeTrackId) return;
-		if (sessionPlaySessionId > 0 && evtSessionId > 0 && evtSessionId !== sessionPlaySessionId) return;
+		const evtReqId = typeof event.requestId === "number" && event.requestId > 0 ? event.requestId : typeof event.clientRequestId === "number" && event.clientRequestId > 0 ? event.clientRequestId : 0;
+		const evtNativeSeq = typeof event.nativeSeq === "number" && event.nativeSeq > 0 ? event.nativeSeq : 0;
+		if (!shouldAcceptNativeEvent({
+			trackId: evtTrackId,
+			requestId: evtReqId,
+			nativeSeq: evtNativeSeq
+		}, {
+			activeTrackId,
+			activeRequestId: activeClientRequestId,
+			lastNativeSeq
+		})) return;
+		if (evtNativeSeq > lastNativeSeq) lastNativeSeq = evtNativeSeq;
 		bridgeSeekGuard = null;
 		pendingHtmlSeekSec = null;
 		const posMs = typeof event.positionMs === "number" && Number.isFinite(event.positionMs) && event.positionMs > 0 ? event.positionMs : 0;
@@ -45291,6 +45525,8 @@ async function startNativeCandidateAt(seq, idx) {
 			volume: sanitizeBridgeVolume(sessionVolume),
 			playSessionId: sanitizeBridgeInt(expectedSessionId, 0),
 			sessionId: sanitizeBridgeInt(expectedSessionId, 0),
+			requestId: sanitizeBridgeInt(activeClientRequestId, 0),
+			clientRequestId: sanitizeBridgeInt(activeClientRequestId, 0),
 			nextTrackId: sanitizeBridgeText(sessionNextMeta.trackId, "", 200),
 			nextTitle: sanitizeBridgeText(sessionNextMeta.title, "", 200),
 			nextArtist: sanitizeBridgeText(sessionNextMeta.artist, "", 200),
@@ -45446,7 +45682,10 @@ async function setUpNextQueue(entries) {
 			languageBucket: dna.languageBucket,
 			subRegion: dna.subRegion,
 			subGenre: dna.subGenre,
-			formatMode: dna.formatMode
+			formatMode: dna.formatMode,
+			...entry.mood ? { mood: sanitizeBridgeText(entry.mood, "", 32) } : {},
+			...typeof entry.energyLevel === "number" && Number.isFinite(entry.energyLevel) ? { energyLevel: Math.max(0, Math.min(5, Math.round(entry.energyLevel))) } : {},
+			...typeof entry.smartScore === "number" && Number.isFinite(entry.smartScore) ? { smartScore: Math.max(0, Math.min(100, entry.smartScore)) } : {}
 		});
 		if (items.length >= 10) break;
 	}
@@ -45491,6 +45730,7 @@ async function playNativeStream(options) {
 	if (!isNativeAndroidPlatform()) return;
 	ensureNativeListenerAttached();
 	const mySeq = ++bridgeSessionSeq;
+	activeClientRequestId = typeof options.clientRequestId === "number" && options.clientRequestId > 0 ? Math.max(activeClientRequestId, Math.floor(options.clientRequestId)) : Math.max(activeClientRequestId + 1, mySeq);
 	sessionPlaySessionId = typeof options.playSessionId === "number" && options.playSessionId > 0 ? options.playSessionId : mySeq;
 	activeSessionId = sessionPlaySessionId;
 	lastAppliedNativeSessionId = Math.max(lastAppliedNativeSessionId, sessionPlaySessionId);
@@ -48403,6 +48643,7 @@ var SoundclubAudioEngine = class {
 		this.preEndFadeStarted = false;
 		this.hasObservedWebAudioSignal = false;
 		this.activePlaySessionId = 0;
+		this.activeClientRequestId = 0;
 		this.nativeAudioActive = false;
 		this.nativeActiveUrl = "";
 		this.nativeLastTickPerfMs = 0;
@@ -50434,7 +50675,9 @@ var SoundclubAudioEngine = class {
 	}
 	handleNativePlaybackEvent(event) {
 		if (this.activeBackend !== "native_android") return;
-		if (typeof event.playSessionId === "number" && event.playSessionId > 0 && this.activePlaySessionId > 0 && event.playSessionId !== this.activePlaySessionId) return;
+		if (event.trackId && this.currentTrackMeta?.id && event.trackId !== this.currentTrackMeta.id) return;
+		const evtReqId = typeof event.clientRequestId === "number" && event.clientRequestId > 0 ? event.clientRequestId : typeof event.requestId === "number" && event.requestId > 0 ? event.requestId : 0;
+		if (evtReqId > 0 && this.activeClientRequestId > 0 && evtReqId < this.activeClientRequestId) return;
 		const durSec = event.durationMs > 1e3 ? event.durationMs / 1e3 : this.officialDurationSec || this.currentTrackMeta?.duration || this.state.duration || 210;
 		const posSec = Math.max(0, (event.positionMs || 0) / 1e3);
 		if (event.streamUrl) this.nativeActiveUrl = event.streamUrl;
@@ -50550,8 +50793,9 @@ var SoundclubAudioEngine = class {
 			}
 		}
 	}
-	async playTrack(track, effectOverride, expectedToken) {
+	async playTrack(track, effectOverride, expectedToken, clientRequestId) {
 		if (typeof expectedToken === "number" && expectedToken !== this.activePlaybackToken) return;
+		if (typeof clientRequestId === "number" && clientRequestId > 0) this.activeClientRequestId = Math.max(this.activeClientRequestId, Math.floor(clientRequestId));
 		unlockNativeFailoverHtmlAudio();
 		if (typeof expectedToken !== "number" && this.loadedTrackId === track.id && this.hasActiveSourceForTrack(track.id)) {
 			if (effectOverride) {
@@ -50620,7 +50864,8 @@ var SoundclubAudioEngine = class {
 						playbackSpeed: getPlaybackRateForEffect(this.state.effect) * this.tempoBlendFactor,
 						audioMode: this.state.effect,
 						volume: this.getMasterVolumeScale(),
-						playSessionId: this.activePlaySessionId || token
+						playSessionId: this.activePlaySessionId || token,
+						clientRequestId: this.activeClientRequestId || void 0
 					});
 				} catch (err) {
 					if (token === this.activePlaybackToken) this.handleNoPlayableStream(token, err instanceof Error ? err.message : String(err || "playNativeStream gagal"));
@@ -57012,10 +57257,10 @@ async function downloadAndInstallReleaseApk(params) {
 	return { mode: "direct_link" };
 }
 // src/App.tsx
-var EffectsModal = import_react.lazy(() => __vitePreload(() => import("./EffectsModal-BQz8l0ft.js").then((m) => ({ default: m.EffectsModal })), __vite__mapDeps([0,1,2])));
-var AddToPlaylistModal = import_react.lazy(() => __vitePreload(() => import("./AddToPlaylistModal-BXF9yHj6.js").then((m) => ({ default: m.AddToPlaylistModal })), __vite__mapDeps([3,1,2])));
-var PlayerSettingsSheet = import_react.lazy(() => __vitePreload(() => import("./PlayerSettingsSheet-CFf7-CM4.js").then((m) => ({ default: m.PlayerSettingsSheet })), __vite__mapDeps([4,1,2])));
-var ReleaseUpdateSheet = import_react.lazy(() => __vitePreload(() => import("./ReleaseUpdateSheet-CfwXahjF.js").then((m) => ({ default: m.ReleaseUpdateSheet })), __vite__mapDeps([5,1,2])));
+var EffectsModal = import_react.lazy(() => __vitePreload(() => import("./EffectsModal-Cw6gWkMb.js").then((m) => ({ default: m.EffectsModal })), __vite__mapDeps([0,1,2])));
+var AddToPlaylistModal = import_react.lazy(() => __vitePreload(() => import("./AddToPlaylistModal-C_IrFCeq.js").then((m) => ({ default: m.AddToPlaylistModal })), __vite__mapDeps([3,1,2])));
+var PlayerSettingsSheet = import_react.lazy(() => __vitePreload(() => import("./PlayerSettingsSheet-BRh3t_sf.js").then((m) => ({ default: m.PlayerSettingsSheet })), __vite__mapDeps([4,1,2])));
+var ReleaseUpdateSheet = import_react.lazy(() => __vitePreload(() => import("./ReleaseUpdateSheet-krK3hYXs.js").then((m) => ({ default: m.ReleaseUpdateSheet })), __vite__mapDeps([5,1,2])));
 var STORAGE_PLAYLISTS_KEY = "soundway_playlists_v1";
 var STORAGE_HISTORY_KEY = "soundway_search_history_v1";
 var STORAGE_LIKED_KEY = "soundway_liked_v1";
@@ -57201,10 +57446,10 @@ function App() {
 	const recentTrackIdsRef = import_react.useRef([]);
 	const recentCoreTitlesRef = import_react.useRef([]);
 	const pushRecentTrackId = import_react.useCallback((trackId, title) => {
-		if (trackId) recentTrackIdsRef.current = [...recentTrackIdsRef.current.filter((id) => id !== trackId), trackId].slice(-50);
+		if (trackId) recentTrackIdsRef.current = [...recentTrackIdsRef.current.filter((id) => id !== trackId), trackId].slice(-60);
 		if (title) {
 			const core = extractCoreTitle(title);
-			if (core) recentCoreTitlesRef.current = [...recentCoreTitlesRef.current.filter((t) => t !== core), core].slice(-50);
+			if (core) recentCoreTitlesRef.current = [...recentCoreTitlesRef.current.filter((t) => t !== core), core].slice(-60);
 		}
 	}, []);
 	const playSessionRef = import_react.useRef({
@@ -57807,8 +58052,36 @@ function App() {
 	}, [sleepTimerState]);
 	const playSessionIdRef = import_react.useRef(Date.now());
 	const playGenerationRef = import_react.useRef(0);
+	const clientRequestIdRef = import_react.useRef(0);
 	const userIntentPlayRef = import_react.useRef(false);
 	const shouldAutoPlayRef = import_react.useRef(false);
+	const clockAnchorRef = import_react.useRef({
+		trackId: "",
+		posSec: 0,
+		atMs: typeof performance !== "undefined" ? performance.now() : Date.now(),
+		durationSec: 0,
+		isPlaying: false,
+		isAudioFlowing: false,
+		playbackRate: 1
+	});
+	const [displayTimeSec, setDisplayTimeSec] = import_react.useState(0);
+	const updateClockAnchor = import_react.useCallback((patch) => {
+		const nowPerf = typeof performance !== "undefined" ? performance.now() : Date.now();
+		const prev = clockAnchorRef.current;
+		const nextPos = typeof patch.posSec === "number" && Number.isFinite(patch.posSec) ? Math.max(0, patch.posSec) : prev.posSec;
+		const nextDur = typeof patch.durationSec === "number" && Number.isFinite(patch.durationSec) && patch.durationSec > 0 ? patch.durationSec : prev.durationSec;
+		const clampedPos = nextDur > 0 ? Math.min(nextPos, nextDur) : nextPos;
+		clockAnchorRef.current = {
+			trackId: patch.trackId ?? prev.trackId,
+			posSec: clampedPos,
+			atMs: nowPerf,
+			durationSec: nextDur,
+			isPlaying: patch.isPlaying ?? prev.isPlaying,
+			isAudioFlowing: patch.isAudioFlowing ?? prev.isAudioFlowing,
+			playbackRate: patch.playbackRate ?? prev.playbackRate
+		};
+		setDisplayTimeSec((cur) => Math.abs(cur - clampedPos) < .02 ? cur : clampedPos);
+	}, []);
 	const playAbortControllerRef = import_react.useRef(null);
 	const lyricsAbortControllerRef = import_react.useRef(null);
 	const searchAbortControllerRef = import_react.useRef(null);
@@ -57882,8 +58155,19 @@ function App() {
 			const guardedTime = applySeekGuard(snap.currentTime);
 			const audioAdvancing = guardedTime > .05 && (snap.isPlaying || userIntentPlayRef.current);
 			const effectiveLoading = audioAdvancing ? false : snap.isLoading;
-			if (now - lastUserActionAtRef.current < 800 && userActionIntentRef.current !== null) {
+			const withinUserActionLock = now - lastUserActionAtRef.current < 800 && userActionIntentRef.current !== null;
+			const effRate = snap.effect === "sped_up" ? 1.22 : snap.effect === "slowed_reverb" ? .85 : 1;
+			const nextDur = snap.duration > 0 ? snap.duration : engineDurationRef.current;
+			if (withinUserActionLock) {
 				const lockedPlaying = Boolean(userActionIntentRef.current);
+				updateClockAnchor({
+					trackId: currentTrackRef.current?.id || "",
+					posSec: guardedTime,
+					durationSec: nextDur,
+					isPlaying: lockedPlaying,
+					isAudioFlowing: audioAdvancing || !effectiveLoading && lockedPlaying,
+					playbackRate: effRate
+				});
 				setEngineState({
 					...snap,
 					currentTime: guardedTime,
@@ -57893,6 +58177,14 @@ function App() {
 				return;
 			}
 			if (effectiveLoading && userIntentPlayRef.current && !snap.isPlaying) {
+				updateClockAnchor({
+					trackId: currentTrackRef.current?.id || "",
+					posSec: guardedTime,
+					durationSec: nextDur,
+					isPlaying: true,
+					isAudioFlowing: audioAdvancing,
+					playbackRate: effRate
+				});
 				setEngineState({
 					...snap,
 					currentTime: guardedTime,
@@ -57902,6 +58194,14 @@ function App() {
 				return;
 			}
 			if (!snap.isPlaying && userIntentPlayRef.current && shouldAutoPlayRef.current && now - lastTrackDispatchAtRef.current < 4500 && guardedTime <= .15) {
+				updateClockAnchor({
+					trackId: currentTrackRef.current?.id || "",
+					posSec: guardedTime,
+					durationSec: nextDur,
+					isPlaying: true,
+					isAudioFlowing: false,
+					playbackRate: effRate
+				});
 				setEngineState({
 					...snap,
 					currentTime: guardedTime,
@@ -57910,6 +58210,14 @@ function App() {
 				});
 				return;
 			}
+			updateClockAnchor({
+				trackId: currentTrackRef.current?.id || "",
+				posSec: guardedTime,
+				durationSec: nextDur,
+				isPlaying: snap.isPlaying,
+				isAudioFlowing: audioAdvancing || !effectiveLoading && snap.isPlaying,
+				playbackRate: effRate
+			});
 			setEngineState({
 				...snap,
 				currentTime: guardedTime,
@@ -57919,13 +58227,15 @@ function App() {
 		const unsubNativeState = registerNativePlaybackStateListener((event) => {
 			const activeTrackId = currentTrackRef.current?.id;
 			if (event.trackId && activeTrackId && event.trackId !== activeTrackId) return;
-			const evtSessionId = typeof event.sessionId === "number" && event.sessionId > 0 ? event.sessionId : typeof event.playSessionId === "number" && event.playSessionId > 0 ? event.playSessionId : 0;
-			if (evtSessionId > 0 && playSessionIdRef.current > 0 && evtSessionId !== playSessionIdRef.current) return;
+			const evtReqId = typeof event.clientRequestId === "number" && event.clientRequestId > 0 ? event.clientRequestId : typeof event.requestId === "number" && event.requestId > 0 ? event.requestId : 0;
+			if (evtReqId > 0 && clientRequestIdRef.current > 0 && evtReqId < clientRequestIdRef.current) return;
 			const rawPosSec = Math.max(0, (event.positionMs || 0) / 1e3);
 			const rawDurSec = typeof event.durationSec === "number" && event.durationSec > 0 ? event.durationSec > 1e4 ? event.durationSec / 1e3 : event.durationSec : typeof event.durationMs === "number" && event.durationMs > 1e3 ? event.durationMs / 1e3 : 0;
 			const evtDurSec = rawDurSec > 1 ? rawDurSec : 0;
 			if (evtDurSec > 0) engineDurationRef.current = evtDurSec;
-			if (event.state === "LOADING" || event.isPrepared === false) {
+			const effRate = engineEffectRef.current === "sped_up" ? 1.22 : engineEffectRef.current === "slowed_reverb" ? .85 : 1;
+			const audioFlowingHeal = rawPosSec > .05 && event.isPlaying !== false && event.state !== "PAUSED" && event.state !== "IDLE" && event.state !== "ENDED" && event.state !== "ERROR";
+			if ((event.state === "LOADING" || event.isPrepared === false) && !audioFlowingHeal) {
 				if (rawPosSec <= .1) seekGuardRef.current = null;
 				engineIsLoadingRef.current = true;
 				engineIsPlayingRef.current = event.isPlaying !== false;
@@ -57935,6 +58245,14 @@ function App() {
 				});
 				lastEngineTimePushAtRef.current = Date.now();
 				lastEngineTimePushValRef.current = 0;
+				updateClockAnchor({
+					trackId: activeTrackId || "",
+					posSec: 0,
+					durationSec: evtDurSec > 0 ? evtDurSec : engineDurationRef.current,
+					isPlaying: event.isPlaying !== false,
+					isAudioFlowing: false,
+					playbackRate: effRate
+				});
 				setEngineState((prev) => ({
 					...prev,
 					isLoading: true,
@@ -57948,12 +58266,21 @@ function App() {
 			const guardLocked = Boolean(guard && Date.now() < guard.expiresAt && Math.abs(rawPosSec - guard.targetSec) > 2.5);
 			if (guard && !guardLocked) seekGuardRef.current = null;
 			const posSec = guardLocked && guard ? guard.targetSec : rawPosSec;
-			if (event.state === "PLAYING" && event.isPlaying !== false && event.isBuffering !== true || event.positionMs > 50 && event.state !== "PAUSED" && event.state !== "IDLE" && event.state !== "ENDED" && event.state !== "ERROR") {
+			if (event.state === "PLAYING" && event.isPlaying !== false && event.isBuffering !== true || audioFlowingHeal) {
 				engineIsLoadingRef.current = false;
 				engineIsPlayingRef.current = true;
+				const isFlowingNow = event.isPrepared !== false && event.isBuffering !== true || posSec > .05 && event.isPlaying !== false;
 				setNativePlaybackFlags({
 					isPrepared: true,
-					isBuffering: Boolean(event.isBuffering)
+					isBuffering: Boolean(event.isBuffering) && !audioFlowingHeal
+				});
+				updateClockAnchor({
+					trackId: activeTrackId || "",
+					posSec,
+					durationSec: evtDurSec > 0 ? evtDurSec : engineDurationRef.current,
+					isPlaying: true,
+					isAudioFlowing: isFlowingNow,
+					playbackRate: effRate
 				});
 				setEngineState((prev) => {
 					const nextDur = evtDurSec > 0 ? evtDurSec : prev.duration;
@@ -57975,6 +58302,14 @@ function App() {
 				setNativePlaybackFlags({
 					isPrepared: true,
 					isBuffering: false
+				});
+				updateClockAnchor({
+					trackId: activeTrackId || "",
+					posSec,
+					durationSec: evtDurSec > 0 ? evtDurSec : engineDurationRef.current,
+					isPlaying: false,
+					isAudioFlowing: false,
+					playbackRate: effRate
 				});
 				setEngineState((prev) => {
 					const nextDur = evtDurSec > 0 ? evtDurSec : prev.duration;
@@ -58007,7 +58342,33 @@ function App() {
 			unsubAutoDisable();
 			unsubPlaybackError();
 		};
-	}, [applySeekGuard, showAudioToast]);
+	}, [
+		applySeekGuard,
+		showAudioToast,
+		updateClockAnchor
+	]);
+	import_react.useEffect(() => {
+		const projectTick = () => {
+			if (typeof document !== "undefined" && document.hidden) return;
+			const anchor = clockAnchorRef.current;
+			if (!anchor.trackId || !anchor.isPlaying || !anchor.isAudioFlowing) return;
+			const nowPerf = typeof performance !== "undefined" ? performance.now() : Date.now();
+			const elapsedSec = Math.min(.85, Math.max(0, (nowPerf - anchor.atMs) / 1e3 * anchor.playbackRate));
+			const projected = anchor.durationSec > 0 ? Math.min(anchor.durationSec, Math.max(0, anchor.posSec + elapsedSec)) : Math.max(0, anchor.posSec + elapsedSec);
+			setDisplayTimeSec((cur) => Math.abs(cur - projected) < .03 ? cur : projected);
+		};
+		const isHidden = typeof document !== "undefined" && document.hidden;
+		if (!engineState.isPlaying || isHidden) return;
+		const timerId = window.setInterval(projectTick, 90);
+		const onVisibility = () => {
+			if (!document.hidden) projectTick();
+		};
+		document.addEventListener("visibilitychange", onVisibility);
+		return () => {
+			window.clearInterval(timerId);
+			document.removeEventListener("visibilitychange", onVisibility);
+		};
+	}, [engineState.isPlaying]);
 	const handleChangeMasterVolume = import_react.useCallback((vol) => {
 		const clamped = Math.max(0, Math.min(1, Number.isFinite(vol) ? vol : masterVolumeRef.current));
 		masterVolumeRef.current = clamped;
@@ -58060,6 +58421,13 @@ function App() {
 		};
 		lastEngineTimePushAtRef.current = Date.now();
 		lastEngineTimePushValRef.current = targetSec;
+		const effRate = engineEffectRef.current === "sped_up" ? 1.22 : engineEffectRef.current === "slowed_reverb" ? .85 : 1;
+		updateClockAnchor({
+			trackId: curTrack?.id || "",
+			posSec: targetSec,
+			durationSec: dur,
+			playbackRate: effRate
+		});
 		if (curTrack && playSessionRef.current.trackId === curTrack.id) playSessionRef.current.maxSec = Math.max(playSessionRef.current.maxSec, targetSec);
 		setEngineState((prev) => ({
 			...prev,
@@ -58116,6 +58484,15 @@ function App() {
 				engineIsPlayingRef.current = true;
 				lastEngineTimePushAtRef.current = nowMs;
 				lastEngineTimePushValRef.current = clampedCurrentTime;
+				const effRate = engineEffectRef.current === "sped_up" ? 1.22 : engineEffectRef.current === "slowed_reverb" ? .85 : 1;
+				updateClockAnchor({
+					trackId: currentTrackRef.current?.id || "",
+					posSec: clampedCurrentTime,
+					durationSec: resolvedProgressDuration,
+					isPlaying: true,
+					isAudioFlowing: true,
+					playbackRate: effRate
+				});
 				setEngineState((prev) => ({
 					...prev,
 					isLoading: false,
@@ -58126,6 +58503,15 @@ function App() {
 			} else if (shouldPushLiveTime) {
 				lastEngineTimePushAtRef.current = nowMs;
 				lastEngineTimePushValRef.current = clampedCurrentTime;
+				const effRate = engineEffectRef.current === "sped_up" ? 1.22 : engineEffectRef.current === "slowed_reverb" ? .85 : 1;
+				updateClockAnchor({
+					trackId: currentTrackRef.current?.id || "",
+					posSec: clampedCurrentTime,
+					durationSec: resolvedProgressDuration,
+					isPlaying: engineIsPlayingRef.current,
+					isAudioFlowing: engineIsPlayingRef.current && !engineIsLoadingRef.current || clampedCurrentTime > .05 && engineIsPlayingRef.current,
+					playbackRate: effRate
+				});
 				setEngineState((prev) => {
 					const nextDur = duration > 0 ? duration : prev.duration > 0 ? prev.duration : fallbackTrackDur;
 					const nextTime = nextDur > 0 ? Math.min(clampedCurrentTime, nextDur) : clampedCurrentTime;
@@ -58319,6 +58705,13 @@ function App() {
 		const prevTrack = currentTrackRef.current;
 		const prevSession = playSessionRef.current;
 		if (prevTrack && prevTrack.id !== track.id && prevSession.trackId === prevTrack.id && prevSession.ready && prevSession.maxSec >= .4) {
+			const prevEffectiveDur = prevSession.duration > 10 ? prevSession.duration : prevTrack.duration || 210;
+			const listenRatio = prevEffectiveDur > 0 ? prevSession.maxSec / prevEffectiveDur : 0;
+			if (!prevSession.completed65 && listenRatio >= .6) {
+				const partialProfile = recordTastePartialListen(prevTrack, listenRatio, tasteProfileRef.current);
+				tasteProfileRef.current = partialProfile;
+				setTasteProfile(partialProfile);
+			}
 			if (!prevSession.completed65 && !prevSession.earlySkipPenalized && prevSession.maxSec < 20) {
 				prevSession.earlySkipPenalized = true;
 				const nextProfile = recordTasteTrackEarlySkip(prevTrack, tasteProfileRef.current);
@@ -58330,14 +58723,14 @@ function App() {
 				const skipResult = recordSessionSkipPenalty(prevTrack, prevSession.maxSec);
 				setUserTaste(recordTrackQuickSkip(prevTrack, null));
 				if (!(Date.now() - lastTrackDispatchAtRef.current < 350) && !queueIsCustomPlaylistRef.current && queueRef.current.length > 1) {
-					const cooldownActive = skipResult.artistCooldownTriggered || skipResult.subGenreCooldownTriggered;
+					const cooldownActive = skipResult.artistCooldownTriggered || skipResult.subGenreCooldownTriggered || skipResult.shouldRerankQueue || skipResult.shouldPivotSiblingSubGenre;
 					const nextBucket = classifyTrackDNA(track).languageBucket;
-					const reranked = buildCohesiveSmartQueue(track, queueRef.current.filter((t) => t.id !== track.id && classifyTrackDNA(t).languageBucket === nextBucket && isHitQualityRadioTrack(t, track) && !(cooldownActive && isTrackInSessionCooldown(t))), recentTrackIdsRef.current, 15, recentCoreTitlesRef.current, tasteProfileRef.current);
+					const reranked = buildCohesiveSmartQueue(track, queueRef.current.filter((t) => t.id !== track.id && classifyTrackDNA(t).languageBucket === nextBucket && isHitQualityRadioTrack(t, track) && !((skipResult.artistCooldownTriggered || skipResult.subGenreCooldownTriggered) && isTrackInSessionCooldown(t))), recentTrackIdsRef.current, 15, recentCoreTitlesRef.current, tasteProfileRef.current);
 					currentQueueIndexRef.current = 0;
 					syncQueue(reranked);
 					setUpNextQueue([]);
 					refreshUpcomingQueueStreamsRef.current?.(track, reranked);
-					if (cooldownActive || reranked.length - 1 < 6) {
+					if (skipResult.shouldPivotSiblingSubGenre || cooldownActive || reranked.length - 1 < 6) {
 						const pivotCtxId = queueContextIdRef.current;
 						fetchCohesiveSmartNextCandidates(track, recentTrackIdsRef.current, recentCoreTitlesRef.current, tasteProfileRef.current, skipResult.adjacentSubGenres).then((freshCands) => {
 							if (pivotCtxId !== queueContextIdRef.current) return;
@@ -58376,6 +58769,9 @@ function App() {
 			window.clearTimeout(skipDebounceTimerRef.current);
 			skipDebounceTimerRef.current = null;
 		}
+		const prevClientReqId = clientRequestIdRef.current;
+		const clientReqId = ++clientRequestIdRef.current;
+		if (isNativeAndroidPlatform() && prevTrack && prevTrack.id !== track.id) cancelPendingNativeLoad(prevClientReqId);
 		const requestGen = ++playGenerationRef.current;
 		const sessionId = ++playSessionIdRef.current;
 		playAbortControllerRef.current?.abort();
@@ -58416,6 +58812,14 @@ function App() {
 		setNativePlaybackFlags({
 			isPrepared: false,
 			isBuffering: true
+		});
+		updateClockAnchor({
+			trackId: track.id,
+			posSec: 0,
+			durationSec: optimisticDur,
+			isPlaying: true,
+			isAudioFlowing: false,
+			playbackRate: resolvedEffect === "sped_up" ? 1.22 : resolvedEffect === "slowed_reverb" ? .85 : 1
 		});
 		setEngineState((prev) => ({
 			...prev,
@@ -58520,7 +58924,7 @@ function App() {
 					if (cappedReady.officialDuration && cappedReady.officialDuration > 45) soundclubEngine.setTrackOfficialDuration(cappedReady.id, cappedReady.officialDuration, sessionId);
 					soundclubEngine.lockMasterVolume(masterVolumeRef.current);
 					if (requestGen !== playGenerationRef.current || controller.signal.aborted || sessionId !== playSessionIdRef.current) return;
-					await soundclubEngine.playTrack(cappedReady, resolvedEffect, sessionId);
+					await soundclubEngine.playTrack(cappedReady, resolvedEffect, sessionId, clientReqId);
 					return;
 				}
 				const effectiveOfficialDur = track.officialDuration && track.officialDuration > 45 ? track.officialDuration : lockedLyricDuration > 45 ? lockedLyricDuration : void 0;
@@ -58546,7 +58950,7 @@ function App() {
 				if (finalOfficialDur && finalOfficialDur > 45) soundclubEngine.setTrackOfficialDuration(finalTrack.id, finalOfficialDur, sessionId);
 				soundclubEngine.lockMasterVolume(masterVolumeRef.current);
 				if (requestGen !== playGenerationRef.current || controller.signal.aborted || sessionId !== playSessionIdRef.current) return;
-				await soundclubEngine.playTrack(finalTrack, resolvedEffect, sessionId);
+				await soundclubEngine.playTrack(finalTrack, resolvedEffect, sessionId, clientReqId);
 			} catch (err) {
 				if (requestGen !== playGenerationRef.current || controller.signal.aborted || sessionId !== playSessionIdRef.current || err instanceof DOMException && err.name === "AbortError") return;
 				let finalError = err;
@@ -58554,7 +58958,7 @@ function App() {
 				if (/^https?:\/\//i.test(fallbackUrl) && !fallbackUrl.includes("itunes.apple.com") && !fallbackUrl.includes("dzcdn.net")) try {
 					soundclubEngine.lockMasterVolume(masterVolumeRef.current);
 					if (requestGen !== playGenerationRef.current || controller.signal.aborted || sessionId !== playSessionIdRef.current) return;
-					await soundclubEngine.playTrack(track, resolvedEffect, sessionId);
+					await soundclubEngine.playTrack(track, resolvedEffect, sessionId, clientReqId);
 					return;
 				} catch (playErr) {
 					if (requestGen !== playGenerationRef.current || controller.signal.aborted || sessionId !== playSessionIdRef.current || playErr instanceof DOMException && playErr.name === "AbortError") return;
@@ -58583,7 +58987,7 @@ function App() {
 			executeResolveAndPlay();
 		}, effectiveDebounceMs);
 		else executeResolveAndPlay();
-	}, [showAudioToast]);
+	}, [showAudioToast, updateClockAnchor]);
 	const handlePlayTrack = import_react.useCallback(async (track, nextQueue, effectOverride, isCustomPlaylist = false) => {
 		if (currentTrackRef.current?.id === track.id) {
 			if (skipDebounceTimerRef.current === null && soundclubEngine.isTrackLoading(track.id)) {
@@ -58625,10 +59029,13 @@ function App() {
 		userIntentPlayRef.current = true;
 		shouldAutoPlayRef.current = true;
 		soundclubEngine.setUserIntentPlay(true);
-		if (isNativeAndroidPlatform()) stopNativePlaybackImmediateForSwitch();
+		if (isNativeAndroidPlatform()) {
+			cancelPendingNativeLoad(clientRequestIdRef.current);
+			stopNativePlaybackImmediateForSwitch();
+		}
 		soundclubEngine.unlockAudioForUserGesture();
 		const now = Date.now();
-		const isRapidTap = now - lastTrackDispatchAtRef.current < 150;
+		const isRapidTap = now - lastTrackDispatchAtRef.current < 160;
 		lastTrackDispatchAtRef.current = now;
 		upNextReturnStackRef.current = [];
 		lastPrevTapAtRef.current = 0;
@@ -58659,7 +59066,7 @@ function App() {
 			const cohesiveLocalCount = countCohesiveUnplayedTracks(track, smartQueue.slice(1), recentTrackIdsRef.current, recentCoreTitlesRef.current);
 			if (smartQueue.length - 1 < 10 || cohesiveLocalCount < 10) scheduleQueueHydrationDebounced(track, queueContextIdRef.current);
 		}
-		startLockedTrackPlayback(track, effectOverride, isRapidTap ? 120 : 0, {
+		startLockedTrackPlayback(track, effectOverride, isRapidTap ? 160 : 0, {
 			transitionMode: "manual",
 			direction: 1
 		});
@@ -58674,7 +59081,7 @@ function App() {
 		const list = activeList ?? queueRef.current;
 		if (!baseTrack || isAppIdlePaused()) return;
 		const currentBucket = classifyTrackDNA(baseTrack).languageBucket;
-		const maxLookahead = isNativeAndroidPlatform() ? 6 : 3;
+		const maxLookahead = isNativeAndroidPlatform() ? 5 : 3;
 		const rawUpcoming = getUpcomingLookaheadTracks(baseTrack, list, 12);
 		const upcomingTracks = (queueIsCustomPlaylistRef.current ? rawUpcoming : rawUpcoming.filter((t) => classifyTrackDNA(t).languageBucket === currentBucket && isHitQualityRadioTrack(t, baseTrack))).slice(0, maxLookahead);
 		if (upcomingTracks.length === 0) {
@@ -58704,10 +59111,15 @@ function App() {
 					const resolved = !staleOrMissing && cached?.streamUrl ? cached : await prewarmNextTrackMetadataOnly(cand, signal);
 					if (signal?.aborted || !resolved?.streamUrl || !/^https?:\/\//i.test(resolved.streamUrl) || !queueIsCustomPlaylistRef.current && !isVerifiedFullLengthVocalTrack(resolved)) continue;
 					if (staleOrMissing) streamResolvedAtRef.current.set(resolved.id, Date.now());
+					const dna = classifyTrackDNA(resolved);
+					const scoreBreakdown = scoreSmartNextCandidateDetailed(baseTrack, resolved, recentTrackIdsRef.current, 0, recentCoreTitlesRef.current, tasteProfileRef.current);
 					results[idx] = {
 						track: resolved,
 						streamUrl: resolved.streamUrl,
-						headers: resolved.streamHeaders
+						headers: resolved.streamHeaders,
+						mood: dna.mood,
+						energyLevel: dna.energyLevel,
+						smartScore: scoreBreakdown.total >= 0 ? scoreBreakdown.total : void 0
 					};
 				} catch {}
 			}
@@ -58832,7 +59244,10 @@ function App() {
 			userIntentPlayRef.current = true;
 			shouldAutoPlayRef.current = true;
 			soundclubEngine.setUserIntentPlay(true);
-			if (isNativeAndroidPlatform()) stopNativePlaybackImmediateForSwitch();
+			if (isNativeAndroidPlatform()) {
+				cancelPendingNativeLoad(clientRequestIdRef.current);
+				stopNativePlaybackImmediateForSwitch();
+			}
 			soundclubEngine.unlockAudioForUserGesture();
 		}
 		if (fromAutoEnded && sleepTimerRef.current?.preset === "end_of_track") {
@@ -58950,10 +59365,10 @@ function App() {
 		}
 		if (!chosenTrack) return;
 		const now = Date.now();
-		const isRapidSkip = !fromAutoEnded && now - lastTrackDispatchAtRef.current < 150;
+		const isRapidSkip = !fromAutoEnded && now - lastTrackDispatchAtRef.current < 160;
 		currentQueueIndexRef.current = nextIndex;
 		lastTrackDispatchAtRef.current = now;
-		startLockedTrackPlayback(chosenTrack, chosenTrack.preferredEffect, isRapidSkip ? 120 : 0, {
+		startLockedTrackPlayback(chosenTrack, chosenTrack.preferredEffect, isRapidSkip ? 160 : 0, {
 			transitionMode: fromAutoEnded ? "auto_crossfade" : "manual",
 			direction: 1
 		});
@@ -58991,8 +59406,11 @@ function App() {
 		shouldAutoPlayRef.current = true;
 		soundclubEngine.setUserIntentPlay(true);
 		markUserToggleAction(true);
-		if (isNativeAndroidPlatform()) stopNativePlaybackImmediateForSwitch();
-		const debounceMs = nowMs - lastTrackDispatchAtRef.current < 150 ? 120 : 0;
+		if (isNativeAndroidPlatform()) {
+			cancelPendingNativeLoad(clientRequestIdRef.current);
+			stopNativePlaybackImmediateForSwitch();
+		}
+		const debounceMs = nowMs - lastTrackDispatchAtRef.current < 160 ? 160 : 0;
 		let poppedPrev = null;
 		let remainingHistory = historyStackRef.current;
 		while (remainingHistory.length > 0) {
@@ -60198,7 +60616,7 @@ function App() {
 						track: currentTrack,
 						isPlaying: engineState.isPlaying,
 						isLoading: engineState.isLoading,
-						currentTime: engineState.currentTime,
+						currentTime: displayTimeSec,
 						effect: engineState.effect,
 						eightDActive: engineState.deviceStatus.eightDActive && engineState.deviceStatus.twsConnected,
 						duration: engineState.duration > 0 ? engineState.duration : currentTrack.durationSec || currentTrack.officialDuration || currentTrack.duration || 0,
@@ -60279,7 +60697,7 @@ function App() {
 					isLoading: engineState.isLoading,
 					isPrepared: isNativeAndroid ? nativePlaybackFlags.isPrepared : !engineState.isLoading,
 					isBuffering: isNativeAndroid ? nativePlaybackFlags.isBuffering : engineState.isLoading,
-					currentTime: engineState.currentTime,
+					currentTime: displayTimeSec,
 					duration: engineState.duration > 0 ? engineState.duration : currentTrack.durationSec || currentTrack.officialDuration || currentTrack.duration || 0,
 					effect: engineState.effect,
 					deviceStatus: engineState.deviceStatus,

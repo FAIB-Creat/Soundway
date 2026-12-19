@@ -547,6 +547,7 @@ class SoundclubAudioEngine {
   private hasObservedWebAudioSignal = false;
 
   private activePlaySessionId = 0;
+  private activeClientRequestId = 0;
   private nativeAudioActive = false;
   private nativeActiveUrl = '';
   private nativeLastTickPerfMs = 0;
@@ -3454,11 +3455,19 @@ class SoundclubAudioEngine {
   private handleNativePlaybackEvent(event: NativePlaybackStateEvent): void {
     if (this.activeBackend !== 'native_android') return;
     if (
-      typeof event.playSessionId === 'number' &&
-      event.playSessionId > 0 &&
-      this.activePlaySessionId > 0 &&
-      event.playSessionId !== this.activePlaySessionId
+      event.trackId &&
+      this.currentTrackMeta?.id &&
+      event.trackId !== this.currentTrackMeta.id
     ) {
+      return;
+    }
+    const evtReqId =
+      typeof event.clientRequestId === 'number' && event.clientRequestId > 0
+        ? event.clientRequestId
+        : typeof event.requestId === 'number' && event.requestId > 0
+        ? event.requestId
+        : 0;
+    if (evtReqId > 0 && this.activeClientRequestId > 0 && evtReqId < this.activeClientRequestId) {
       return;
     }
     const durSec =
@@ -3597,10 +3606,14 @@ class SoundclubAudioEngine {
   public async playTrack(
     track: Track,
     effectOverride?: SoundEffectMode,
-    expectedToken?: number
+    expectedToken?: number,
+    clientRequestId?: number
   ): Promise<void> {
     if (typeof expectedToken === 'number' && expectedToken !== this.activePlaybackToken) {
       return;
+    }
+    if (typeof clientRequestId === 'number' && clientRequestId > 0) {
+      this.activeClientRequestId = Math.max(this.activeClientRequestId, Math.floor(clientRequestId));
     }
 
     // Synchronous WebView HTMLAudio unlock BEFORE any await so async stream URLs never play muted
@@ -3699,6 +3712,7 @@ class SoundclubAudioEngine {
             audioMode: this.state.effect,
             volume: this.getMasterVolumeScale(),
             playSessionId: this.activePlaySessionId || token,
+            clientRequestId: this.activeClientRequestId || undefined,
           });
         } catch (err) {
           if (token === this.activePlaybackToken) {

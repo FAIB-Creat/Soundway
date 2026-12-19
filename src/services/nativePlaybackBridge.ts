@@ -30,6 +30,9 @@ export interface NativePlaybackStateEvent {
   trackId?: string;
   playSessionId?: number;
   sessionId?: number;
+  requestId?: number;
+  clientRequestId?: number;
+  nativeSeq?: number;
   emittedAtMs?: number;
   emittedAtElapsedMs?: number;
   playbackRate?: number;
@@ -114,6 +117,9 @@ export interface NativeUpNextQueueItem {
   subRegion?: string;
   subGenre?: string;
   formatMode?: string;
+  mood?: string;
+  energyLevel?: number;
+  smartScore?: number;
 }
 
 export interface NativePlaybackSyncPayload {
@@ -158,6 +164,9 @@ export interface NativePlaybackSyncPayload {
 export interface NativeTakeoverSnapshot {
   sessionId?: number;
   playSessionId?: number;
+  requestId?: number;
+  clientRequestId?: number;
+  nativeSeq?: number;
   trackId?: string;
   state?: 'IDLE' | 'LOADING' | 'PLAYING' | 'PAUSED' | 'ENDED' | 'ERROR';
   takeoverActive: boolean;
@@ -262,6 +271,8 @@ interface MusicPlaybackPluginInterface {
     volume?: number;
     playSessionId?: number;
     sessionId?: number;
+    requestId?: number;
+    clientRequestId?: number;
     nextTrackId?: string;
     nextTitle?: string;
     nextArtist?: string;
@@ -277,6 +288,7 @@ interface MusicPlaybackPluginInterface {
     isPrevious?: boolean;
     source?: string;
   }): Promise<void>;
+  cancelPendingLoad?: (options?: { requestId?: number; clientRequestId?: number }) => Promise<void>;
   pause(): Promise<void>;
   resume(): Promise<void>;
   seekTo(options: { positionMs: number }): Promise<void>;
@@ -503,6 +515,8 @@ let bridgeSessionSeq = 0;
 let activeSessionId = 0;
 let sessionPlaySessionId = 0;
 let lastAppliedNativeSessionId = 0;
+let activeClientRequestId = 0;
+let lastNativeSeq = 0;
 let awaitingNewTrackSession = false;
 let activeEngine: BridgeEngineMode = 'native';
 let lockedEngine: BridgeEngineMode | null = null;
@@ -511,6 +525,69 @@ let nativeLoadingClearedForSession = false;
 let nativeBaselinePosMs = 0;
 let lastLiveTimeUpdateEmitAt = 0;
 let freshReResolveAttempted = false;
+
+export interface NativeEventFenceState {
+  activeTrackId: string;
+  activeRequestId: number;
+  lastNativeSeq: number;
+}
+
+export function shouldAcceptNativeEvent(
+  event: {
+    trackId?: string;
+    requestId?: number;
+    clientRequestId?: number;
+    nativeSeq?: number;
+    source?: string;
+  },
+  state: NativeEventFenceState
+): boolean {
+  const evtSource = sanitizeBridgeText(event.source, 'js_bridge', 64);
+  const isNativeOriginated =
+    evtSource === 'notification' ||
+    evtSource === 'dynamic_island' ||
+    evtSource === 'media_session' ||
+    evtSource === 'auto_next' ||
+    evtSource === 'skip_recovery';
+  const evtNativeSeq =
+    typeof event.nativeSeq === 'number' && Number.isFinite(event.nativeSeq) && event.nativeSeq > 0
+      ? event.nativeSeq
+      : 0;
+  if (evtNativeSeq > 0 && state.lastNativeSeq > 0 && evtNativeSeq < state.lastNativeSeq) {
+    return false;
+  }
+  const evtReqId =
+    typeof event.requestId === 'number' && event.requestId > 0
+      ? event.requestId
+      : typeof event.clientRequestId === 'number' && event.clientRequestId > 0
+      ? event.clientRequestId
+      : 0;
+  if (isNativeOriginated || (evtReqId === 0 && evtNativeSeq > state.lastNativeSeq)) {
+    return true;
+  }
+  const evtTrackId = sanitizeBridgeText(event.trackId, '', 200);
+  const activeTrackId = sanitizeBridgeText(state.activeTrackId, '', 200);
+  if (activeTrackId && evtTrackId && evtTrackId !== activeTrackId) {
+    return false;
+  }
+  if (evtReqId > 0 && state.activeRequestId > 0 && evtReqId < state.activeRequestId) {
+    return false;
+  }
+  return true;
+}
+
+export function cancelPendingNativeLoad(requestId?: number): void {
+  if (!isNativeAndroidPlatform()) return;
+  try {
+    const req =
+      typeof requestId === 'number' && Number.isFinite(requestId) && requestId > 0
+        ? Math.floor(requestId)
+        : activeClientRequestId;
+    void MusicPlayback.cancelPendingLoad?.({ requestId: req, clientRequestId: req })?.catch(() => {});
+  } catch {
+    // ignore cancel errors
+  }
+}
 
 function normalizeBridgeDurationSec(
   durationSec: unknown,
@@ -1076,25 +1153,45 @@ function ensureNativeListenerAttached(): void {
     if (activeEngine !== 'native' || lockedEngine === 'html5' || awaitingNewTrackSession) {
       return;
     }
+    const evtTrackId = sanitizeBridgeText(event.trackId, '', 200);
+    const activeTrackId = sanitizeBridgeText(sessionTrack?.id, '', 200);
+    const evtReqId =
+      typeof event.requestId === 'number' && event.requestId > 0
+        ? event.requestId
+        : typeof event.clientRequestId === 'number' && event.clientRequestId > 0
+        ? event.clientRequestId
+        : 0;
+    const evtNativeSeq =
+      typeof event.nativeSeq === 'number' && event.nativeSeq > 0 ? event.nativeSeq : 0;
+    const accepted = shouldAcceptNativeEvent(
+      {
+        trackId: evtTrackId,
+        requestId: evtReqId,
+        nativeSeq: evtNativeSeq,
+      },
+      {
+        activeTrackId,
+        activeRequestId: activeClientRequestId,
+        lastNativeSeq,
+      }
+    );
+    if (!accepted) {
+      return;
+    }
+    if (evtNativeSeq > lastNativeSeq) {
+      lastNativeSeq = evtNativeSeq;
+    }
     const evtSessionId =
       typeof event.sessionId === 'number' && event.sessionId > 0
         ? event.sessionId
         : typeof event.playSessionId === 'number' && event.playSessionId > 0
         ? event.playSessionId
         : 0;
-    const evtTrackId = sanitizeBridgeText(event.trackId, '', 200);
-    const activeTrackId = sanitizeBridgeText(sessionTrack?.id, '', 200);
-    if (activeTrackId && evtTrackId && evtTrackId !== activeTrackId) {
-      return;
-    }
-    const sessionMatches =
-      sessionPlaySessionId > 0
-        ? evtSessionId > 0
-          ? evtSessionId === sessionPlaySessionId
-          : Boolean(activeTrackId && evtTrackId === activeTrackId)
-        : evtSessionId > 0 || !activeTrackId || evtTrackId === activeTrackId;
-    if (!sessionMatches) {
-      return;
+    if (evtSessionId > 0) {
+      lastAppliedNativeSessionId = Math.max(lastAppliedNativeSessionId, evtSessionId);
+      if (activeTrackId && evtTrackId === activeTrackId) {
+        sessionPlaySessionId = Math.max(sessionPlaySessionId, evtSessionId);
+      }
     }
 
     const withinUserActionLock = Date.now() - lastUserToggleAt < USER_TOGGLE_GUARD_MS;
@@ -1197,7 +1294,7 @@ function ensureNativeListenerAttached(): void {
       return;
     }
 
-    if (resolvedPrepared === false) {
+    if (resolvedPrepared === false && posMs <= 50) {
       nativeConfirmedPlaying = false;
       nativeLoadingClearedForSession = false;
       const safePrepPosMs = event.state === 'LOADING' ? 0 : posMs;
@@ -1365,8 +1462,20 @@ function ensureNativeListenerAttached(): void {
       evtSource === 'skip_recovery';
     const evtTrackId = sanitizeBridgeText(event.trackId || event.track?.id || event.track?.trackId, '', 200);
     const activeTrackId = sanitizeBridgeText(sessionTrack?.id, '', 200);
+    const evtReqId =
+      typeof event.requestId === 'number' && event.requestId > 0
+        ? event.requestId
+        : typeof event.clientRequestId === 'number' && event.clientRequestId > 0
+        ? event.clientRequestId
+        : 0;
+    const evtNativeSeq =
+      typeof event.nativeSeq === 'number' && event.nativeSeq > 0 ? event.nativeSeq : 0;
 
-    if (evtSessionId > 0 && evtSessionId < lastAppliedNativeSessionId) {
+    if (isNativeInitiatedSource) {
+      if (evtNativeSeq > 0 && lastNativeSeq > 0 && evtNativeSeq < lastNativeSeq) {
+        return;
+      }
+    } else if (evtSessionId > 0 && evtSessionId < lastAppliedNativeSessionId && evtReqId < activeClientRequestId) {
       return;
     }
 
@@ -1378,10 +1487,12 @@ function ensureNativeListenerAttached(): void {
       if (activeEngine !== 'native' || lockedEngine === 'html5' || awaitingNewTrackSession) {
         return;
       }
-      if (activeTrackId && evtTrackId && evtTrackId !== activeTrackId) {
-        return;
-      }
-      if (sessionPlaySessionId > 0 && evtSessionId > 0 && evtSessionId !== sessionPlaySessionId) {
+      if (
+        !shouldAcceptNativeEvent(
+          { trackId: evtTrackId, requestId: evtReqId, nativeSeq: evtNativeSeq, source: evtSource },
+          { activeTrackId, activeRequestId: activeClientRequestId, lastNativeSeq }
+        )
+      ) {
         return;
       }
     } else {
@@ -1398,6 +1509,9 @@ function ensureNativeListenerAttached(): void {
       }
     }
 
+    if (evtNativeSeq > lastNativeSeq) {
+      lastNativeSeq = evtNativeSeq;
+    }
     if (evtSessionId > 0) {
       lastAppliedNativeSessionId = Math.max(lastAppliedNativeSessionId, evtSessionId);
     }
@@ -1522,11 +1636,24 @@ function ensureNativeListenerAttached(): void {
         : 0;
     const evtTrackId = sanitizeBridgeText(event.trackId, '', 200);
     const activeTrackId = sanitizeBridgeText(sessionTrack?.id, '', 200);
-    if (activeTrackId && evtTrackId && evtTrackId !== activeTrackId) {
+    const evtReqId =
+      typeof event.requestId === 'number' && event.requestId > 0
+        ? event.requestId
+        : typeof event.clientRequestId === 'number' && event.clientRequestId > 0
+        ? event.clientRequestId
+        : 0;
+    const evtNativeSeq =
+      typeof event.nativeSeq === 'number' && event.nativeSeq > 0 ? event.nativeSeq : 0;
+    if (
+      !shouldAcceptNativeEvent(
+        { trackId: evtTrackId, requestId: evtReqId, nativeSeq: evtNativeSeq },
+        { activeTrackId, activeRequestId: activeClientRequestId, lastNativeSeq }
+      )
+    ) {
       return;
     }
-    if (sessionPlaySessionId > 0 && evtSessionId > 0 && evtSessionId !== sessionPlaySessionId) {
-      return;
+    if (evtNativeSeq > lastNativeSeq) {
+      lastNativeSeq = evtNativeSeq;
     }
     bridgeSeekGuard = null;
     pendingHtmlSeekSec = null;
@@ -2293,6 +2420,8 @@ async function startNativeCandidateAt(seq: number, idx: number): Promise<void> {
       volume: sanitizeBridgeVolume(sessionVolume),
       playSessionId: sanitizeBridgeInt(expectedSessionId, 0),
       sessionId: sanitizeBridgeInt(expectedSessionId, 0),
+      requestId: sanitizeBridgeInt(activeClientRequestId, 0),
+      clientRequestId: sanitizeBridgeInt(activeClientRequestId, 0),
       nextTrackId: sanitizeBridgeText(sessionNextMeta.trackId, '', 200),
       nextTitle: sanitizeBridgeText(sessionNextMeta.title, '', 200),
       nextArtist: sanitizeBridgeText(sessionNextMeta.artist, '', 200),
@@ -2485,6 +2614,9 @@ export async function setUpNextQueue(
     track: Track;
     streamUrl: string;
     headers?: Record<string, string>;
+    mood?: string;
+    energyLevel?: number;
+    smartScore?: number;
   }>
 ): Promise<void> {
   if (!isNativeAndroidPlatform() || !hasSyncedTrackInSession || !Array.isArray(entries)) return;
@@ -2520,6 +2652,13 @@ export async function setUpNextQueue(
       subRegion: dna.subRegion,
       subGenre: dna.subGenre,
       formatMode: dna.formatMode,
+      ...(entry.mood ? { mood: sanitizeBridgeText(entry.mood, '', 32) } : {}),
+      ...(typeof entry.energyLevel === 'number' && Number.isFinite(entry.energyLevel)
+        ? { energyLevel: Math.max(0, Math.min(5, Math.round(entry.energyLevel))) }
+        : {}),
+      ...(typeof entry.smartScore === 'number' && Number.isFinite(entry.smartScore)
+        ? { smartScore: Math.max(0, Math.min(100, entry.smartScore)) }
+        : {}),
     });
     if (items.length >= 10) break;
   }
@@ -2594,6 +2733,7 @@ export async function playNativeStream(options: {
   audioMode?: string;
   volume?: number;
   playSessionId?: number;
+  clientRequestId?: number;
   nextTrack?: Track | null;
   nextStreamUrl?: string;
   nextHeaders?: Record<string, string>;
@@ -2602,6 +2742,10 @@ export async function playNativeStream(options: {
   ensureNativeListenerAttached();
 
   const mySeq = ++bridgeSessionSeq;
+  activeClientRequestId =
+    typeof options.clientRequestId === 'number' && options.clientRequestId > 0
+      ? Math.max(activeClientRequestId, Math.floor(options.clientRequestId))
+      : Math.max(activeClientRequestId + 1, mySeq);
   sessionPlaySessionId =
     typeof options.playSessionId === 'number' && options.playSessionId > 0
       ? options.playSessionId

@@ -53,11 +53,14 @@ public class MusicPlaybackPlugin extends Plugin {
     });
 
     private final MusicPlaybackService.StateListener serviceStateListener =
-        (sessionId, trackId, stateName, isPlaying, isPrepared, isBuffering, positionMs, durationMs, emittedAtMs, playbackRate, audioMode, streamUrl, errorMsg) -> {
+        (sessionId, requestId, nativeSeq, trackId, stateName, isPlaying, isPrepared, isBuffering, positionMs, durationMs, emittedAtMs, playbackRate, audioMode, streamUrl, errorMsg) -> {
             try {
                 JSObject payload = new JSObject();
                 payload.put("sessionId", sessionId);
                 payload.put("playSessionId", sessionId);
+                payload.put("requestId", requestId);
+                payload.put("clientRequestId", requestId);
+                payload.put("nativeSeq", nativeSeq);
                 payload.put("trackId", trackId != null ? trackId : "");
                 payload.put("state", stateName);
                 payload.put("isPlaying", isPlaying);
@@ -81,11 +84,14 @@ public class MusicPlaybackPlugin extends Plugin {
         };
 
     private final MusicPlaybackService.TrackChangedListener trackChangedListener =
-        (sessionId, trackId, title, artist, album, artworkUrl, positionMs, durationMs, isPlaying, isPrepared, isBuffering, emittedAtMs, playbackRate, audioMode, streamUrl, source, userExplicitlyPaused, trackJson, upNextQueueJson, playHistoryJson) -> {
+        (sessionId, requestId, nativeSeq, trackId, title, artist, album, artworkUrl, positionMs, durationMs, isPlaying, isPrepared, isBuffering, emittedAtMs, playbackRate, audioMode, streamUrl, source, userExplicitlyPaused, trackJson, upNextQueueJson, playHistoryJson) -> {
             try {
                 JSObject payload = new JSObject();
                 payload.put("sessionId", sessionId);
                 payload.put("playSessionId", sessionId);
+                payload.put("requestId", requestId);
+                payload.put("clientRequestId", requestId);
+                payload.put("nativeSeq", nativeSeq);
                 payload.put("trackId", trackId != null ? trackId : "");
                 payload.put("title", title != null ? title : "Soundway");
                 payload.put("artist", artist != null ? artist : "Pemutar Musik");
@@ -137,11 +143,14 @@ public class MusicPlaybackPlugin extends Plugin {
         };
 
     private final MusicPlaybackService.SeekCompletedListener seekCompletedListener =
-        (sessionId, trackId, positionMs, durationMs, isPlaying, isPrepared, isBuffering, emittedAtMs, playbackRate, audioMode, streamUrl) -> {
+        (sessionId, requestId, nativeSeq, trackId, positionMs, durationMs, isPlaying, isPrepared, isBuffering, emittedAtMs, playbackRate, audioMode, streamUrl) -> {
             try {
                 JSObject payload = new JSObject();
                 payload.put("sessionId", sessionId);
                 payload.put("playSessionId", sessionId);
+                payload.put("requestId", requestId);
+                payload.put("clientRequestId", requestId);
+                payload.put("nativeSeq", nativeSeq);
                 payload.put("trackId", trackId != null ? trackId : "");
                 payload.put("positionMs", positionMs);
                 payload.put("durationMs", durationMs);
@@ -575,6 +584,8 @@ public class MusicPlaybackPlugin extends Plugin {
             intent.putExtra(MusicPlaybackService.EXTRA_VOLUME, volObj != null ? volObj : 1.0f);
             long playSessionId = getLongArg(call, "sessionId", getLongArg(call, "playSessionId", 0L));
             intent.putExtra(MusicPlaybackService.EXTRA_SESSION_ID, playSessionId);
+            long requestId = getLongArg(call, "requestId", getLongArg(call, "clientRequestId", 0L));
+            intent.putExtra(MusicPlaybackService.EXTRA_REQUEST_ID, requestId);
             intent.putExtra(MusicPlaybackService.EXTRA_ENGINE_MODE, "native");
             intent.putExtra(MusicPlaybackService.EXTRA_SOURCE, sanitizeText(call.getString("source", "js_bridge"), "js_bridge", 64));
             intent.putExtra(MusicPlaybackService.EXTRA_IS_PREVIOUS, Boolean.TRUE.equals(call.getBoolean("isPrevious", false)));
@@ -614,6 +625,25 @@ public class MusicPlaybackPlugin extends Plugin {
             }
 
             startServiceSafely(context, intent);
+            call.resolve();
+        } catch (Throwable e) {
+            try {
+                call.reject(e.getMessage() != null ? e.getMessage() : "Plugin error");
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    @PluginMethod
+    public void cancelPendingLoad(PluginCall call) {
+        try {
+            Context context = getContext();
+            if (context != null) {
+                Intent intent = new Intent(context, MusicPlaybackService.class);
+                intent.setAction(MusicPlaybackService.ACTION_CANCEL_PENDING);
+                long requestId = getLongArg(call, "requestId", getLongArg(call, "clientRequestId", 0L));
+                intent.putExtra(MusicPlaybackService.EXTRA_REQUEST_ID, requestId);
+                sendIfServiceActive(context, intent);
+            }
             call.resolve();
         } catch (Throwable e) {
             try {
@@ -888,6 +918,9 @@ public class MusicPlaybackPlugin extends Plugin {
         JSObject res = new JSObject();
         res.put("sessionId", snap.sessionId);
         res.put("playSessionId", snap.sessionId);
+        res.put("requestId", snap.requestId);
+        res.put("clientRequestId", snap.requestId);
+        res.put("nativeSeq", snap.nativeSeq);
         res.put("trackId", snap.trackId);
         res.put("state", snap.stateName);
         res.put("takeoverActive", snap.takeoverActive);

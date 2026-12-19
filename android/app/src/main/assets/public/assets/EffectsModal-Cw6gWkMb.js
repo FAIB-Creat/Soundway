@@ -1,6 +1,6 @@
 import { a as __toESM } from "./rolldown-runtime-8HltpAfk.js";
 import { c as require_react, o as AnimatePresence, s as require_jsx_runtime, t as motion } from "./vendor_motion-DJLKWaCR.js";
-import { _ as Headphones, d as X, p as SlidersHorizontal } from "./index-CSVCyAph.js";
+import { _ as Headphones, d as X, p as SlidersHorizontal } from "./index-CqbhALkG.js";
 // src/components/EffectsModal.tsx
 var import_react = /* @__PURE__ */ __toESM(require_react(), 1);
 var import_jsx_runtime = require_jsx_runtime();

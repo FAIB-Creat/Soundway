@@ -65,9 +65,11 @@ import {
   recordSessionSkipPenalty,
   resetSessionVibe,
   savePlayHistoryStack,
+  scoreSmartNextCandidateDetailed,
 } from './services/smartQueueService';
 import {
   readTasteProfile,
+  recordTastePartialListen,
   recordTasteTrackCompletion,
   recordTasteTrackEarlySkip,
   recordTasteTrackLike,
@@ -102,6 +104,7 @@ import {
 } from './services/mediaSessionService';
 import {
   canDrawOverlayPermission,
+  cancelPendingNativeLoad,
   getActiveTrackState,
   getDynamicIslandStatus,
   getNativeIslandCapability,
@@ -484,7 +487,7 @@ export default function App() {
       recentTrackIdsRef.current = [
         ...recentTrackIdsRef.current.filter((id) => id !== trackId),
         trackId,
-      ].slice(-50);
+      ].slice(-60);
     }
     if (title) {
       const core = extractCoreTitle(title);
@@ -492,7 +495,7 @@ export default function App() {
         recentCoreTitlesRef.current = [
           ...recentCoreTitlesRef.current.filter((t) => t !== core),
           core,
-        ].slice(-50);
+        ].slice(-60);
       }
     }
   }, []);
@@ -1338,8 +1341,60 @@ export default function App() {
 
   const playSessionIdRef = useRef<number>(Date.now());
   const playGenerationRef = useRef<number>(0);
+  const clientRequestIdRef = useRef<number>(0);
   const userIntentPlayRef = useRef(false);
   const shouldAutoPlayRef = useRef(false);
+  const clockAnchorRef = useRef<{
+    trackId: string;
+    posSec: number;
+    atMs: number;
+    durationSec: number;
+    isPlaying: boolean;
+    isAudioFlowing: boolean;
+    playbackRate: number;
+  }>({
+    trackId: '',
+    posSec: 0,
+    atMs: typeof performance !== 'undefined' ? performance.now() : Date.now(),
+    durationSec: 0,
+    isPlaying: false,
+    isAudioFlowing: false,
+    playbackRate: 1,
+  });
+  const [displayTimeSec, setDisplayTimeSec] = useState(0);
+  const updateClockAnchor = useCallback(
+    (patch: Partial<{
+      trackId: string;
+      posSec: number;
+      durationSec: number;
+      isPlaying: boolean;
+      isAudioFlowing: boolean;
+      playbackRate: number;
+    }>) => {
+      const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const prev = clockAnchorRef.current;
+      const nextPos =
+        typeof patch.posSec === 'number' && Number.isFinite(patch.posSec)
+          ? Math.max(0, patch.posSec)
+          : prev.posSec;
+      const nextDur =
+        typeof patch.durationSec === 'number' && Number.isFinite(patch.durationSec) && patch.durationSec > 0
+          ? patch.durationSec
+          : prev.durationSec;
+      const clampedPos = nextDur > 0 ? Math.min(nextPos, nextDur) : nextPos;
+      clockAnchorRef.current = {
+        trackId: patch.trackId ?? prev.trackId,
+        posSec: clampedPos,
+        atMs: nowPerf,
+        durationSec: nextDur,
+        isPlaying: patch.isPlaying ?? prev.isPlaying,
+        isAudioFlowing: patch.isAudioFlowing ?? prev.isAudioFlowing,
+        playbackRate: patch.playbackRate ?? prev.playbackRate,
+      };
+      setDisplayTimeSec((cur) => (Math.abs(cur - clampedPos) < 0.02 ? cur : clampedPos));
+    },
+    []
+  );
   const playAbortControllerRef = useRef<AbortController | null>(null);
   const lyricsAbortControllerRef = useRef<AbortController | null>(null);
   const searchAbortControllerRef = useRef<AbortController | null>(null);
@@ -1433,8 +1488,19 @@ export default function App() {
       const effectiveLoading = audioAdvancing ? false : snap.isLoading;
       const withinUserActionLock =
         now - lastUserActionAtRef.current < 800 && userActionIntentRef.current !== null;
+      const effRate =
+        snap.effect === 'sped_up' ? 1.22 : snap.effect === 'slowed_reverb' ? 0.85 : 1;
+      const nextDur = snap.duration > 0 ? snap.duration : engineDurationRef.current;
       if (withinUserActionLock) {
         const lockedPlaying = Boolean(userActionIntentRef.current);
+        updateClockAnchor({
+          trackId: currentTrackRef.current?.id || '',
+          posSec: guardedTime,
+          durationSec: nextDur,
+          isPlaying: lockedPlaying,
+          isAudioFlowing: audioAdvancing || (!effectiveLoading && lockedPlaying),
+          playbackRate: effRate,
+        });
         setEngineState({
           ...snap,
           currentTime: guardedTime,
@@ -1444,6 +1510,14 @@ export default function App() {
         return;
       }
       if (effectiveLoading && userIntentPlayRef.current && !snap.isPlaying) {
+        updateClockAnchor({
+          trackId: currentTrackRef.current?.id || '',
+          posSec: guardedTime,
+          durationSec: nextDur,
+          isPlaying: true,
+          isAudioFlowing: audioAdvancing,
+          playbackRate: effRate,
+        });
         setEngineState({
           ...snap,
           currentTime: guardedTime,
@@ -1459,6 +1533,14 @@ export default function App() {
         now - lastTrackDispatchAtRef.current < 4500 &&
         guardedTime <= 0.15
       ) {
+        updateClockAnchor({
+          trackId: currentTrackRef.current?.id || '',
+          posSec: guardedTime,
+          durationSec: nextDur,
+          isPlaying: true,
+          isAudioFlowing: false,
+          playbackRate: effRate,
+        });
         setEngineState({
           ...snap,
           currentTime: guardedTime,
@@ -1467,6 +1549,14 @@ export default function App() {
         });
         return;
       }
+      updateClockAnchor({
+        trackId: currentTrackRef.current?.id || '',
+        posSec: guardedTime,
+        durationSec: nextDur,
+        isPlaying: snap.isPlaying,
+        isAudioFlowing: audioAdvancing || (!effectiveLoading && snap.isPlaying),
+        playbackRate: effRate,
+      });
       setEngineState({
         ...snap,
         currentTime: guardedTime,
@@ -1478,13 +1568,13 @@ export default function App() {
       if (event.trackId && activeTrackId && event.trackId !== activeTrackId) {
         return;
       }
-      const evtSessionId =
-        typeof event.sessionId === 'number' && event.sessionId > 0
-          ? event.sessionId
-          : typeof event.playSessionId === 'number' && event.playSessionId > 0
-          ? event.playSessionId
+      const evtReqId =
+        typeof event.clientRequestId === 'number' && event.clientRequestId > 0
+          ? event.clientRequestId
+          : typeof event.requestId === 'number' && event.requestId > 0
+          ? event.requestId
           : 0;
-      if (evtSessionId > 0 && playSessionIdRef.current > 0 && evtSessionId !== playSessionIdRef.current) {
+      if (evtReqId > 0 && clientRequestIdRef.current > 0 && evtReqId < clientRequestIdRef.current) {
         return;
       }
       const rawPosSec = Math.max(0, (event.positionMs || 0) / 1000);
@@ -1500,8 +1590,16 @@ export default function App() {
       if (evtDurSec > 0) {
         engineDurationRef.current = evtDurSec;
       }
+      const effRate =
+        engineEffectRef.current === 'sped_up'
+          ? 1.22
+          : engineEffectRef.current === 'slowed_reverb'
+          ? 0.85
+          : 1;
 
-      if (event.state === 'LOADING' || event.isPrepared === false) {
+      const audioFlowingHeal = rawPosSec > 0.05 && event.isPlaying !== false && event.state !== 'PAUSED' && event.state !== 'IDLE' && event.state !== 'ENDED' && event.state !== 'ERROR';
+
+      if ((event.state === 'LOADING' || event.isPrepared === false) && !audioFlowingHeal) {
         if (rawPosSec <= 0.1) {
           seekGuardRef.current = null;
         }
@@ -1513,6 +1611,14 @@ export default function App() {
         });
         lastEngineTimePushAtRef.current = Date.now();
         lastEngineTimePushValRef.current = 0;
+        updateClockAnchor({
+          trackId: activeTrackId || '',
+          posSec: 0,
+          durationSec: evtDurSec > 0 ? evtDurSec : engineDurationRef.current,
+          isPlaying: event.isPlaying !== false,
+          isAudioFlowing: false,
+          playbackRate: effRate,
+        });
         setEngineState((prev) => ({
           ...prev,
           isLoading: true,
@@ -1533,18 +1639,25 @@ export default function App() {
       const posSec = guardLocked && guard ? guard.targetSec : rawPosSec;
       const isPlayingReady =
         (event.state === 'PLAYING' && event.isPlaying !== false && event.isBuffering !== true) ||
-        (event.positionMs > 50 &&
-          event.state !== 'PAUSED' &&
-          event.state !== 'IDLE' &&
-          event.state !== 'ENDED' &&
-          event.state !== 'ERROR');
+        audioFlowingHeal;
 
       if (isPlayingReady) {
         engineIsLoadingRef.current = false;
         engineIsPlayingRef.current = true;
+        const isFlowingNow =
+          (event.isPrepared !== false && event.isBuffering !== true) ||
+          (posSec > 0.05 && event.isPlaying !== false);
         setNativePlaybackFlags({
           isPrepared: true,
-          isBuffering: Boolean(event.isBuffering),
+          isBuffering: Boolean(event.isBuffering) && !audioFlowingHeal,
+        });
+        updateClockAnchor({
+          trackId: activeTrackId || '',
+          posSec,
+          durationSec: evtDurSec > 0 ? evtDurSec : engineDurationRef.current,
+          isPlaying: true,
+          isAudioFlowing: isFlowingNow,
+          playbackRate: effRate,
         });
         setEngineState((prev) => {
           const nextDur = evtDurSec > 0 ? evtDurSec : prev.duration;
@@ -1571,6 +1684,14 @@ export default function App() {
         engineIsLoadingRef.current = false;
         engineIsPlayingRef.current = false;
         setNativePlaybackFlags({ isPrepared: true, isBuffering: false });
+        updateClockAnchor({
+          trackId: activeTrackId || '',
+          posSec,
+          durationSec: evtDurSec > 0 ? evtDurSec : engineDurationRef.current,
+          isPlaying: false,
+          isAudioFlowing: false,
+          playbackRate: effRate,
+        });
         setEngineState((prev) => {
           const nextDur = evtDurSec > 0 ? evtDurSec : prev.duration;
           const clampedPos = nextDur > 0 ? Math.min(posSec, nextDur) : posSec;
@@ -1602,7 +1723,38 @@ export default function App() {
       unsubAutoDisable();
       unsubPlaybackError();
     };
-  }, [applySeekGuard, showAudioToast]);
+  }, [applySeekGuard, showAudioToast, updateClockAnchor]);
+
+  useEffect(() => {
+    const projectTick = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      const anchor = clockAnchorRef.current;
+      if (!anchor.trackId || !anchor.isPlaying || !anchor.isAudioFlowing) return;
+      const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const elapsedSec = Math.min(
+        0.85,
+        Math.max(0, ((nowPerf - anchor.atMs) / 1000) * anchor.playbackRate)
+      );
+      const projected =
+        anchor.durationSec > 0
+          ? Math.min(anchor.durationSec, Math.max(0, anchor.posSec + elapsedSec))
+          : Math.max(0, anchor.posSec + elapsedSec);
+      setDisplayTimeSec((cur) => (Math.abs(cur - projected) < 0.03 ? cur : projected));
+    };
+    const isHidden = typeof document !== 'undefined' && document.hidden;
+    if (!engineState.isPlaying || isHidden) {
+      return;
+    }
+    const timerId = window.setInterval(projectTick, 90);
+    const onVisibility = () => {
+      if (!document.hidden) projectTick();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(timerId);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [engineState.isPlaying]);
 
   const handleChangeMasterVolume = useCallback((vol: number) => {
     const clamped = Math.max(
@@ -1689,6 +1841,18 @@ export default function App() {
       };
       lastEngineTimePushAtRef.current = Date.now();
       lastEngineTimePushValRef.current = targetSec;
+      const effRate =
+        engineEffectRef.current === 'sped_up'
+          ? 1.22
+          : engineEffectRef.current === 'slowed_reverb'
+          ? 0.85
+          : 1;
+      updateClockAnchor({
+        trackId: curTrack?.id || '',
+        posSec: targetSec,
+        durationSec: dur,
+        playbackRate: effRate,
+      });
       if (curTrack && playSessionRef.current.trackId === curTrack.id) {
         playSessionRef.current.maxSec = Math.max(playSessionRef.current.maxSec, targetSec);
       }
@@ -1782,6 +1946,20 @@ export default function App() {
         engineIsPlayingRef.current = true;
         lastEngineTimePushAtRef.current = nowMs;
         lastEngineTimePushValRef.current = clampedCurrentTime;
+        const effRate =
+          engineEffectRef.current === 'sped_up'
+            ? 1.22
+            : engineEffectRef.current === 'slowed_reverb'
+            ? 0.85
+            : 1;
+        updateClockAnchor({
+          trackId: currentTrackRef.current?.id || '',
+          posSec: clampedCurrentTime,
+          durationSec: resolvedProgressDuration,
+          isPlaying: true,
+          isAudioFlowing: true,
+          playbackRate: effRate,
+        });
         setEngineState((prev) => ({
           ...prev,
           isLoading: false,
@@ -1792,6 +1970,22 @@ export default function App() {
       } else if (shouldPushLiveTime) {
         lastEngineTimePushAtRef.current = nowMs;
         lastEngineTimePushValRef.current = clampedCurrentTime;
+        const effRate =
+          engineEffectRef.current === 'sped_up'
+            ? 1.22
+            : engineEffectRef.current === 'slowed_reverb'
+            ? 0.85
+            : 1;
+        updateClockAnchor({
+          trackId: currentTrackRef.current?.id || '',
+          posSec: clampedCurrentTime,
+          durationSec: resolvedProgressDuration,
+          isPlaying: engineIsPlayingRef.current,
+          isAudioFlowing:
+            (engineIsPlayingRef.current && !engineIsLoadingRef.current) ||
+            (clampedCurrentTime > 0.05 && engineIsPlayingRef.current),
+          playbackRate: effRate,
+        });
         setEngineState((prev) => {
           const nextDur =
             duration > 0
@@ -2135,6 +2329,17 @@ export default function App() {
         prevSession.ready &&
         prevSession.maxSec >= 0.4
       ) {
+        const prevEffectiveDur = prevSession.duration > 10 ? prevSession.duration : prevTrack.duration || 210;
+        const listenRatio = prevEffectiveDur > 0 ? prevSession.maxSec / prevEffectiveDur : 0;
+        if (!prevSession.completed65 && listenRatio >= 0.6) {
+          const partialProfile = recordTastePartialListen(
+            prevTrack,
+            listenRatio,
+            tasteProfileRef.current
+          );
+          tasteProfileRef.current = partialProfile;
+          setTasteProfile(partialProfile);
+        }
         if (!prevSession.completed65 && !prevSession.earlySkipPenalized && prevSession.maxSec < 20) {
           prevSession.earlySkipPenalized = true;
           const nextProfile = recordTasteTrackEarlySkip(prevTrack, tasteProfileRef.current);
@@ -2148,14 +2353,20 @@ export default function App() {
           const isBurstSkip = Date.now() - lastTrackDispatchAtRef.current < 350;
           if (!isBurstSkip && !queueIsCustomPlaylistRef.current && queueRef.current.length > 1) {
             const cooldownActive =
-              skipResult.artistCooldownTriggered || skipResult.subGenreCooldownTriggered;
+              skipResult.artistCooldownTriggered ||
+              skipResult.subGenreCooldownTriggered ||
+              skipResult.shouldRerankQueue ||
+              skipResult.shouldPivotSiblingSubGenre;
             const nextBucket = classifyTrackDNA(track).languageBucket;
             const remainingPool = queueRef.current.filter(
               (t) =>
                 t.id !== track.id &&
                 classifyTrackDNA(t).languageBucket === nextBucket &&
                 isHitQualityRadioTrack(t, track) &&
-                !(cooldownActive && isTrackInSessionCooldown(t))
+                !(
+                  (skipResult.artistCooldownTriggered || skipResult.subGenreCooldownTriggered) &&
+                  isTrackInSessionCooldown(t)
+                )
             );
             const reranked = buildCohesiveSmartQueue(
               track,
@@ -2169,7 +2380,7 @@ export default function App() {
             syncQueue(reranked);
             void setUpNextQueue([]);
             void refreshUpcomingQueueStreamsRef.current?.(track, reranked);
-            if (cooldownActive || reranked.length - 1 < 6) {
+            if (skipResult.shouldPivotSiblingSubGenre || cooldownActive || reranked.length - 1 < 6) {
               const pivotCtxId = queueContextIdRef.current;
               void fetchCohesiveSmartNextCandidates(
                 track,
@@ -2239,6 +2450,11 @@ export default function App() {
         window.clearTimeout(skipDebounceTimerRef.current);
         skipDebounceTimerRef.current = null;
       }
+      const prevClientReqId = clientRequestIdRef.current;
+      const clientReqId = ++clientRequestIdRef.current;
+      if (isNativeAndroidPlatform() && prevTrack && prevTrack.id !== track.id) {
+        cancelPendingNativeLoad(prevClientReqId);
+      }
       const requestGen = ++playGenerationRef.current;
       const sessionId = ++playSessionIdRef.current;
       playAbortControllerRef.current?.abort();
@@ -2282,6 +2498,15 @@ export default function App() {
       engineIsLoadingRef.current = true;
       engineIsPlayingRef.current = true;
       setNativePlaybackFlags({ isPrepared: false, isBuffering: true });
+      updateClockAnchor({
+        trackId: track.id,
+        posSec: 0,
+        durationSec: optimisticDur,
+        isPlaying: true,
+        isAudioFlowing: false,
+        playbackRate:
+          resolvedEffect === 'sped_up' ? 1.22 : resolvedEffect === 'slowed_reverb' ? 0.85 : 1,
+      });
       setEngineState((prev) => ({
         ...prev,
         currentTime: 0,
@@ -2496,7 +2721,7 @@ export default function App() {
             ) {
               return;
             }
-            await soundclubEngine.playTrack(cappedReady, resolvedEffect, sessionId);
+            await soundclubEngine.playTrack(cappedReady, resolvedEffect, sessionId, clientReqId);
             return;
           }
 
@@ -2550,7 +2775,7 @@ export default function App() {
           ) {
             return;
           }
-          await soundclubEngine.playTrack(finalTrack, resolvedEffect, sessionId);
+          await soundclubEngine.playTrack(finalTrack, resolvedEffect, sessionId, clientReqId);
         } catch (err) {
           if (
             requestGen !== playGenerationRef.current ||
@@ -2576,7 +2801,7 @@ export default function App() {
               ) {
                 return;
               }
-              await soundclubEngine.playTrack(track, resolvedEffect, sessionId);
+              await soundclubEngine.playTrack(track, resolvedEffect, sessionId, clientReqId);
               return;
             } catch (playErr) {
               if (
@@ -2628,7 +2853,7 @@ export default function App() {
         void executeResolveAndPlay();
       }
     },
-    [showAudioToast]
+    [showAudioToast, updateClockAnchor]
   );
 
   const handlePlayTrack = useCallback(
@@ -2682,12 +2907,13 @@ export default function App() {
       shouldAutoPlayRef.current = true;
       soundclubEngine.setUserIntentPlay(true);
       if (isNativeAndroidPlatform()) {
+        cancelPendingNativeLoad(clientRequestIdRef.current);
         stopNativePlaybackImmediateForSwitch();
       }
       soundclubEngine.unlockAudioForUserGesture();
 
       const now = Date.now();
-      const isRapidTap = now - lastTrackDispatchAtRef.current < 150;
+      const isRapidTap = now - lastTrackDispatchAtRef.current < 160;
       lastTrackDispatchAtRef.current = now;
 
       upNextReturnStackRef.current = [];
@@ -2746,7 +2972,7 @@ export default function App() {
         }
       }
 
-      startLockedTrackPlayback(track, effectOverride, isRapidTap ? 120 : 0, {
+      startLockedTrackPlayback(track, effectOverride, isRapidTap ? 160 : 0, {
         transitionMode: 'manual',
         direction: 1,
       });
@@ -2766,7 +2992,7 @@ export default function App() {
       if (!baseTrack || isAppIdlePaused()) return;
 
       const currentBucket = classifyTrackDNA(baseTrack).languageBucket;
-      const maxLookahead = isNativeAndroidPlatform() ? 6 : 3;
+      const maxLookahead = isNativeAndroidPlatform() ? 5 : 3;
       const rawUpcoming = getUpcomingLookaheadTracks(baseTrack, list, 12);
       const upcomingTracks = (
         queueIsCustomPlaylistRef.current
@@ -2806,11 +3032,17 @@ export default function App() {
         track: Track;
         streamUrl: string;
         headers?: Record<string, string>;
+        mood?: string;
+        energyLevel?: number;
+        smartScore?: number;
       }> = [];
       const results: Array<{
         track: Track;
         streamUrl: string;
         headers?: Record<string, string>;
+        mood?: string;
+        energyLevel?: number;
+        smartScore?: number;
       } | null> = new Array(upcomingTracks.length).fill(null);
       let cursor = 0;
       const workerCount = Math.min(2, upcomingTracks.length);
@@ -2844,10 +3076,22 @@ export default function App() {
             if (staleOrMissing) {
               streamResolvedAtRef.current.set(resolved.id, Date.now());
             }
+            const dna = classifyTrackDNA(resolved);
+            const scoreBreakdown = scoreSmartNextCandidateDetailed(
+              baseTrack,
+              resolved,
+              recentTrackIdsRef.current,
+              0,
+              recentCoreTitlesRef.current,
+              tasteProfileRef.current
+            );
             results[idx] = {
               track: resolved,
               streamUrl: resolved.streamUrl,
               headers: resolved.streamHeaders,
+              mood: dna.mood,
+              energyLevel: dna.energyLevel,
+              smartScore: scoreBreakdown.total >= 0 ? scoreBreakdown.total : undefined,
             };
           } catch {
             // silently discard unresolvable track
@@ -3037,6 +3281,7 @@ export default function App() {
         shouldAutoPlayRef.current = true;
         soundclubEngine.setUserIntentPlay(true);
         if (isNativeAndroidPlatform()) {
+          cancelPendingNativeLoad(clientRequestIdRef.current);
           stopNativePlaybackImmediateForSwitch();
         }
         soundclubEngine.unlockAudioForUserGesture();
@@ -3224,13 +3469,13 @@ export default function App() {
       if (!chosenTrack) return;
 
       const now = Date.now();
-      const isRapidSkip = !fromAutoEnded && now - lastTrackDispatchAtRef.current < 150;
+      const isRapidSkip = !fromAutoEnded && now - lastTrackDispatchAtRef.current < 160;
       currentQueueIndexRef.current = nextIndex;
       lastTrackDispatchAtRef.current = now;
       startLockedTrackPlayback(
         chosenTrack,
         chosenTrack.preferredEffect,
-        isRapidSkip ? 120 : 0,
+        isRapidSkip ? 160 : 0,
         {
           transitionMode: fromAutoEnded ? 'auto_crossfade' : 'manual',
           direction: 1,
@@ -3280,10 +3525,11 @@ export default function App() {
     soundclubEngine.setUserIntentPlay(true);
     markUserToggleAction(true);
     if (isNativeAndroidPlatform()) {
+      cancelPendingNativeLoad(clientRequestIdRef.current);
       stopNativePlaybackImmediateForSwitch();
     }
-    const isRapidSkip = nowMs - lastTrackDispatchAtRef.current < 150;
-    const debounceMs = isRapidSkip ? 120 : 0;
+    const isRapidSkip = nowMs - lastTrackDispatchAtRef.current < 160;
+    const debounceMs = isRapidSkip ? 160 : 0;
 
     let poppedPrev: Track | null = null;
     let remainingHistory = historyStackRef.current;
@@ -4883,7 +5129,7 @@ export default function App() {
                   track={currentTrack}
                   isPlaying={engineState.isPlaying}
                   isLoading={engineState.isLoading}
-                  currentTime={engineState.currentTime}
+                  currentTime={displayTimeSec}
                   effect={engineState.effect}
                   eightDActive={
                     engineState.deviceStatus.eightDActive &&
@@ -4971,7 +5217,7 @@ export default function App() {
                 isLoading={engineState.isLoading}
                 isPrepared={isNativeAndroid ? nativePlaybackFlags.isPrepared : !engineState.isLoading}
                 isBuffering={isNativeAndroid ? nativePlaybackFlags.isBuffering : engineState.isLoading}
-                currentTime={engineState.currentTime}
+                currentTime={displayTimeSec}
                 duration={
                   engineState.duration > 0
                     ? engineState.duration
