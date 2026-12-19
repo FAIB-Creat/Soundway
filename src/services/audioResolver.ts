@@ -1045,6 +1045,8 @@ function isPreviewAudioHostOrUrl(rawUrl: string): boolean {
     lower.includes('cdns-preview') ||
     lower.includes('preview-media.sndcdn.com') ||
     lower.includes('cf-preview-media.sndcdn.com') ||
+    lower.includes('p.scdn.co') ||
+    lower.includes('/mp3-preview/') ||
     lower.includes('/preview/') ||
     lower.includes('/snip') ||
     lower.includes('akamaized.net') ||
@@ -1636,6 +1638,37 @@ export function extractIntroSkipSec(skipSegments?: SkipSegment[]): number {
   return introEnd;
 }
 
+export function getAudioCodecPriority(url: string): number {
+  const lower = (url || '').toLowerCase();
+  if (
+    lower.includes('.m4a') ||
+    lower.includes('mime=audio/mp4') ||
+    lower.includes('mime=audio%2fmp4') ||
+    /[?&]itag=140(?:&|$)/.test(lower) ||
+    lower.includes('saavncdn.com') ||
+    lower.includes('.mp3') ||
+    lower.includes('audio/mpeg')
+  ) {
+    return 1;
+  }
+  if (
+    lower.includes('.webm') ||
+    lower.includes('mime=audio/webm') ||
+    lower.includes('mime=audio%2fwebm') ||
+    lower.includes('opus') ||
+    /[?&]itag=(?:249|250|251)(?:&|$)/.test(lower)
+  ) {
+    return 3;
+  }
+  if (lower.includes('.m3u8')) {
+    return 4;
+  }
+  if (/[?&]itag=18(?:&|$)/.test(lower) || lower.includes('.mp4')) {
+    return 2;
+  }
+  return 2;
+}
+
 function buildResolvedStream(
   urls: string[],
   source: ResolvedAudioSource,
@@ -1651,6 +1684,7 @@ function buildResolvedStream(
       uniqueUrls.push(u);
     }
   }
+  uniqueUrls.sort((a, b) => getAudioCodecPriority(a) - getAudioCodecPriority(b));
   const resolvedHeadersByUrl: Record<string, Record<string, string>> = headersByUrl
     ? { ...headersByUrl }
     : {};
@@ -3263,8 +3297,47 @@ const SOURCE_PRIORITY: Record<ResolvedAudioSource, number> = {
   netease: 6,
 };
 
-const PHASE_1_RACE_TIMEOUT_MS = 1500;
+const PHASE_1_RACE_TIMEOUT_MS = 2200;
 const PHASE_2_RACE_TIMEOUT_MS = 3000;
+export const PROVIDER_CIRCUIT_COOLDOWN_MS = 5 * 60 * 1000;
+const PROVIDER_CIRCUIT_FAILURE_THRESHOLD = 2;
+
+const providerCircuitState = new Map<string, { failures: number; openUntilMs: number }>();
+
+export function isProviderCircuitOpen(provider: string, nowMs = Date.now()): boolean {
+  const key = (provider || '').trim().toLowerCase();
+  if (!key) return false;
+  const entry = providerCircuitState.get(key);
+  if (!entry) return false;
+  if (entry.openUntilMs > 0 && nowMs < entry.openUntilMs) {
+    return true;
+  }
+  if (entry.openUntilMs > 0 && nowMs >= entry.openUntilMs) {
+    providerCircuitState.delete(key);
+  }
+  return false;
+}
+
+export function recordProviderFailure(provider: string, nowMs = Date.now()): boolean {
+  const key = (provider || '').trim().toLowerCase();
+  if (!key) return false;
+  const prev = providerCircuitState.get(key);
+  const failures = (prev && prev.openUntilMs <= nowMs ? prev.failures : 0) + 1;
+  const openUntilMs =
+    failures >= PROVIDER_CIRCUIT_FAILURE_THRESHOLD ? nowMs + PROVIDER_CIRCUIT_COOLDOWN_MS : 0;
+  providerCircuitState.set(key, { failures, openUntilMs });
+  return openUntilMs > nowMs;
+}
+
+export function recordProviderSuccess(provider: string): void {
+  const key = (provider || '').trim().toLowerCase();
+  if (!key) return;
+  providerCircuitState.delete(key);
+}
+
+export function resetProviderCircuitBreakers(): void {
+  providerCircuitState.clear();
+}
 
 export async function resolveAudioStreamMultiSource(
   query: string,
@@ -3344,8 +3417,18 @@ export async function resolveAudioStreamMultiSource(
         fn: () => Promise<ResolvedAudioStream | null>,
         label: string
       ): Promise<ResolvedAudioStream> => {
-        const res = await fn();
+        if (isProviderCircuitOpen(label)) {
+          throw new Error(`${label} circuit open`);
+        }
+        let res: ResolvedAudioStream | null = null;
+        try {
+          res = await fn();
+        } catch (err) {
+          recordProviderFailure(label);
+          throw err;
+        }
         if (!res) {
+          recordProviderFailure(label);
           throw new Error(`${label} returned null`);
         }
         const urls =
@@ -3354,6 +3437,7 @@ export async function resolveAudioStreamMultiSource(
             : [res.primaryUrl || res.url, ...(res.backupUrls || [])];
         const cleanUrls = urls.filter((u) => Boolean(u) && isAudibleStreamCandidate(undefined, u));
         if (cleanUrls.length === 0) {
+          recordProviderFailure(label);
           throw new Error(`${label} had no audible URLs`);
         }
         if (
@@ -3363,6 +3447,7 @@ export async function resolveAudioStreamMultiSource(
         ) {
           throw new Error(`${label} stream shorter than ${MIN_FULL_TRACK_DURATION_SEC}s`);
         }
+        recordProviderSuccess(label);
         return stampIdentity(
           buildResolvedStream(
             cleanUrls,

@@ -19,7 +19,7 @@ export interface NativeMediaActionEvent {
 }
 
 export interface NativePlaybackStateEvent {
-  state: 'IDLE' | 'LOADING' | 'PLAYING' | 'PAUSED' | 'ENDED' | 'ERROR';
+  state: 'IDLE' | 'LOADING' | 'BUFFERING' | 'PLAYING' | 'PAUSED' | 'ENDED' | 'ERROR';
   isPlaying?: boolean;
   isPrepared?: boolean;
   isBuffering?: boolean;
@@ -1037,7 +1037,7 @@ function stopFallbackHtmlAudio(_fadeOutMs = 0): void {
     audio.onended = null;
     audio.onerror = null;
     const currentSrc = audio.getAttribute('src') || '';
-    if (currentSrc.startsWith('data:') && lockedEngine !== 'native') {
+    if (currentSrc.startsWith('data:') && lockedEngine !== 'native' && !isNativeAndroidPlatform()) {
       return;
     }
     audio.pause();
@@ -1045,7 +1045,7 @@ function stopFallbackHtmlAudio(_fadeOutMs = 0): void {
     audio.volume = 0;
     audio.removeAttribute('src');
     audio.load();
-    if (lockedEngine !== 'native') {
+    if (lockedEngine !== 'native' && !isNativeAndroidPlatform()) {
       audio.volume = sessionVolume > 0.01 ? Math.min(1, sessionVolume) : 1.0;
     }
   } catch {
@@ -1320,15 +1320,35 @@ function ensureNativeListenerAttached(): void {
       return;
     }
 
-    const isAdvancingPosition =
-      event.state !== 'PAUSED' &&
-      event.state !== 'LOADING' &&
-      ((isTimeUpdateOnly && posMs > 0) || posMs > 50);
+    if (event.state === 'BUFFERING') {
+      nativeLoadingClearedForSession = false;
+      const keepPlaying = lastUserIntendedPlaying !== false;
+      sessionPositionSec = posMs / 1000;
+      if (durSec > 1) {
+        sessionDurationSec = durSec;
+      }
+      stampLocalMonotonicClock(posMs, keepPlaying, sessionPlaybackSpeed, true);
+      publishPlaybackProgress(posMs / 1000, durSec, evtTrackId || activeTrackId);
+      if (!isTimeUpdateOnly) {
+        emitPlaybackStateEvent({
+          ...event,
+          state: 'BUFFERING',
+          positionMs: posMs,
+          durationMs: durMs,
+          durationSec: durSec,
+          isPlaying: keepPlaying,
+          isPrepared: resolvedPrepared !== false,
+          isBuffering: true,
+        });
+      }
+      return;
+    }
+
     const isActivelyPlayingOrAdvancing =
-      event.state !== 'LOADING' &&
-      ((event.isPlaying === true && event.isBuffering !== true) ||
-        event.state === 'PLAYING' ||
-        isAdvancingPosition);
+      event.state === 'PLAYING' &&
+      event.isBuffering !== true &&
+      event.isPlaying === true &&
+      resolvedPrepared !== false;
 
     if (isActivelyPlayingOrAdvancing) {
       const idx = candidateIndex;

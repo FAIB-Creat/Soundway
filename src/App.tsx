@@ -1597,9 +1597,8 @@ export default function App() {
           ? 0.85
           : 1;
 
-      const audioFlowingHeal = rawPosSec > 0.05 && event.isPlaying !== false && event.state !== 'PAUSED' && event.state !== 'IDLE' && event.state !== 'ENDED' && event.state !== 'ERROR';
-
-      if ((event.state === 'LOADING' || event.isPrepared === false) && !audioFlowingHeal) {
+      const isBufferingEvt = event.state === 'BUFFERING' || event.isBuffering === true;
+      if (event.state === 'LOADING' || event.isPrepared === false) {
         if (rawPosSec <= 0.1) {
           seekGuardRef.current = null;
         }
@@ -1607,7 +1606,7 @@ export default function App() {
         engineIsPlayingRef.current = event.isPlaying !== false;
         setNativePlaybackFlags({
           isPrepared: false,
-          isBuffering: event.isBuffering !== false,
+          isBuffering: true,
         });
         lastEngineTimePushAtRef.current = Date.now();
         lastEngineTimePushValRef.current = 0;
@@ -1629,6 +1628,31 @@ export default function App() {
         return;
       }
 
+      if (isBufferingEvt) {
+        engineIsLoadingRef.current = true;
+        engineIsPlayingRef.current = event.isPlaying !== false;
+        setNativePlaybackFlags({
+          isPrepared: event.isPrepared !== false,
+          isBuffering: true,
+        });
+        const holdPos = rawPosSec > 0 ? rawPosSec : lastEngineTimePushValRef.current;
+        updateClockAnchor({
+          trackId: activeTrackId || '',
+          posSec: holdPos,
+          durationSec: evtDurSec > 0 ? evtDurSec : engineDurationRef.current,
+          isPlaying: event.isPlaying !== false,
+          isAudioFlowing: false,
+          playbackRate: effRate,
+        });
+        setEngineState((prev) => ({
+          ...prev,
+          isLoading: true,
+          isPlaying: event.isPlaying !== false,
+          ...(evtDurSec > 0 ? { duration: evtDurSec } : {}),
+        }));
+        return;
+      }
+
       const guard = seekGuardRef.current;
       const guardLocked = Boolean(
         guard && Date.now() < guard.expiresAt && Math.abs(rawPosSec - guard.targetSec) > 2.5
@@ -1638,25 +1662,25 @@ export default function App() {
       }
       const posSec = guardLocked && guard ? guard.targetSec : rawPosSec;
       const isPlayingReady =
-        (event.state === 'PLAYING' && event.isPlaying !== false && event.isBuffering !== true) ||
-        audioFlowingHeal;
+        event.state === 'PLAYING' &&
+        event.isPlaying === true &&
+        event.isBuffering !== true &&
+        event.isPrepared !== false;
 
       if (isPlayingReady) {
         engineIsLoadingRef.current = false;
         engineIsPlayingRef.current = true;
-        const isFlowingNow =
-          (event.isPrepared !== false && event.isBuffering !== true) ||
-          (posSec > 0.05 && event.isPlaying !== false);
+        const posDidAdvance = posSec > lastEngineTimePushValRef.current + 0.02 || Boolean(guardLocked);
         setNativePlaybackFlags({
           isPrepared: true,
-          isBuffering: Boolean(event.isBuffering) && !audioFlowingHeal,
+          isBuffering: false,
         });
         updateClockAnchor({
           trackId: activeTrackId || '',
           posSec,
           durationSec: evtDurSec > 0 ? evtDurSec : engineDurationRef.current,
           isPlaying: true,
-          isAudioFlowing: isFlowingNow,
+          isAudioFlowing: posDidAdvance,
           playbackRate: effRate,
         });
         setEngineState((prev) => {
@@ -1731,10 +1755,11 @@ export default function App() {
       const anchor = clockAnchorRef.current;
       if (!anchor.trackId || !anchor.isPlaying || !anchor.isAudioFlowing) return;
       const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
-      const elapsedSec = Math.min(
-        0.85,
-        Math.max(0, ((nowPerf - anchor.atMs) / 1000) * anchor.playbackRate)
-      );
+      const rawElapsedMs = nowPerf - anchor.atMs;
+      if (rawElapsedMs <= 0 || rawElapsedMs > 250) {
+        return;
+      }
+      const elapsedSec = Math.min(0.25, (rawElapsedMs / 1000) * anchor.playbackRate);
       const projected =
         anchor.durationSec > 0
           ? Math.min(anchor.durationSec, Math.max(0, anchor.posSec + elapsedSec))
@@ -2972,7 +2997,7 @@ export default function App() {
         }
       }
 
-      startLockedTrackPlayback(track, effectOverride, isRapidTap ? 160 : 0, {
+      startLockedTrackPlayback(track, effectOverride, 0, {
         transitionMode: 'manual',
         direction: 1,
       });
@@ -3469,13 +3494,13 @@ export default function App() {
       if (!chosenTrack) return;
 
       const now = Date.now();
-      const isRapidSkip = !fromAutoEnded && now - lastTrackDispatchAtRef.current < 160;
+      const isRapidSkip = !fromAutoEnded && now - lastTrackDispatchAtRef.current < 200;
       currentQueueIndexRef.current = nextIndex;
       lastTrackDispatchAtRef.current = now;
       startLockedTrackPlayback(
         chosenTrack,
         chosenTrack.preferredEffect,
-        isRapidSkip ? 160 : 0,
+        isRapidSkip ? 150 : 0,
         {
           transitionMode: fromAutoEnded ? 'auto_crossfade' : 'manual',
           direction: 1,
@@ -3528,8 +3553,8 @@ export default function App() {
       cancelPendingNativeLoad(clientRequestIdRef.current);
       stopNativePlaybackImmediateForSwitch();
     }
-    const isRapidSkip = nowMs - lastTrackDispatchAtRef.current < 160;
-    const debounceMs = isRapidSkip ? 160 : 0;
+    const isRapidSkip = nowMs - lastTrackDispatchAtRef.current < 200;
+    const debounceMs = isRapidSkip ? 150 : 0;
 
     let poppedPrev: Track | null = null;
     let remainingHistory = historyStackRef.current;

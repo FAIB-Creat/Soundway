@@ -551,6 +551,7 @@ class SoundclubAudioEngine {
   private nativeAudioActive = false;
   private nativeActiveUrl = '';
   private nativeLastTickPerfMs = 0;
+  private nativeAnchorPosSec = 0;
   private nativeProgressTimer: number | null = null;
   private nativeUnsubscribe: (() => void) | null = null;
 
@@ -1143,6 +1144,9 @@ class SoundclubAudioEngine {
 
   public ensureAudioContext(): void {
     if (typeof window === 'undefined') return;
+    if (isNativeAndroidPlatform() && this.activeBackend === 'native_android') {
+      return;
+    }
     const slotA = this.ensureChannelSlot('A');
     const slotB = this.ensureChannelSlot('B');
     if (!slotA || !slotB) return;
@@ -3315,15 +3319,19 @@ class SoundclubAudioEngine {
       }
       if (this.nativeLastTickPerfMs <= 0) return;
       const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
-      const dtSec = Math.max(0, (nowPerf - this.nativeLastTickPerfMs) / 1000);
-      this.nativeLastTickPerfMs = nowPerf;
+      const sinceLastNativeMs = nowPerf - this.nativeLastTickPerfMs;
+      if (sinceLastNativeMs > 250 || sinceLastNativeMs <= 0) {
+        this.stopNativeProgressTicker();
+        return;
+      }
       const rate = getPlaybackRateForEffect(this.state.effect) * this.tempoBlendFactor;
-      const nextTime = this.state.currentTime + dtSec * rate;
+      const dtSec = Math.min(0.25, sinceLastNativeMs / 1000);
+      const nextTime = this.nativeAnchorPosSec + dtSec * rate;
       this.state.currentTime =
         this.state.duration > 0 ? Math.min(this.state.duration, nextTime) : nextTime;
       this.checkSponsorBlockSkip(this.state.currentTime);
       this.emitProgress();
-    }, 250);
+    }, 100);
   }
 
   private stopAndClearAllHtml5Audio(): void {
@@ -3350,6 +3358,11 @@ class SoundclubAudioEngine {
     this.state.isPlaying = playing;
     if (playing) {
       this.startBackgroundKeepAlive();
+      this.nativeAnchorPosSec = this.state.currentTime;
+      this.nativeAnchorPosSec = nextPos;
+      this.nativeAnchorPosSec = nextPos;
+      this.nativeAnchorPosSec = this.state.currentTime;
+      this.nativeAnchorPosSec = clamped;
       this.nativeLastTickPerfMs =
         typeof performance !== 'undefined' ? performance.now() : Date.now();
       this.startNativeProgressTicker();
@@ -3481,14 +3494,21 @@ class SoundclubAudioEngine {
 
     switch (event.state) {
       case 'LOADING':
+      case 'BUFFERING': {
         this.stopNativeProgressTicker();
         this.nativeLastTickPerfMs = 0;
+        const keepIntent = typeof event.isPlaying === 'boolean' ? event.isPlaying : this.userIntentPlay;
         this.state.isLoading = true;
-        this.state.isPlaying = false;
-        this.state.currentTime = posSec;
+        this.state.isPlaying = keepIntent;
+        if (event.state === 'LOADING' && posSec <= 0.1) {
+          this.state.currentTime = 0;
+        } else if (posSec >= 0) {
+          this.state.currentTime = posSec;
+        }
         this.state.duration = durSec;
         this.emit();
         break;
+      }
       case 'PLAYING': {
         if (event.durationMs > 1000 && event.durationMs <= 60_000) {
           this.stopNativeProgressTicker();
@@ -3511,6 +3531,7 @@ class SoundclubAudioEngine {
         this.state.currentTime = posSec;
         this.state.duration = durSec;
         if (nextPlaying) {
+          this.nativeAnchorPosSec = posSec;
           this.nativeLastTickPerfMs =
             typeof performance !== 'undefined' ? performance.now() : Date.now();
           this.startNativeProgressTicker();
@@ -4171,6 +4192,7 @@ class SoundclubAudioEngine {
         this.wantsPlay = true;
         this.startBackgroundKeepAlive();
         this.state.isPlaying = true;
+        this.nativeAnchorPosSec = this.state.currentTime;
         this.nativeLastTickPerfMs =
           typeof performance !== 'undefined' ? performance.now() : Date.now();
         this.startNativeProgressTicker();

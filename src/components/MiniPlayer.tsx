@@ -244,7 +244,7 @@ export const MiniPlayer = memo(function MiniPlayer({
     prevTrackIdRef.current = track.id;
   }, [track.id]);
 
-  const showLoadingSpinner = isLoading && !isPlaying && currentTime < 0.05;
+  const showLoadingSpinner = isLoading;
   const modeLabel = getSonicModeLabel(effect, eightDActive);
   const rawSafeCurrentTime =
     typeof currentTime === 'number' && Number.isFinite(currentTime) && currentTime > 0

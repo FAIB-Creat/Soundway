@@ -178,7 +178,7 @@ const EFFECT_CARDS: Array<{
   label: string;
   caption: string;
 }> = [
-  { id: 'original', label: 'Original', caption: 'Studio Master · Multi-band Clarity EQ & Limiter' },
+  { id: 'original', label: 'Original', caption: 'Audio Asli · Tanpa efek tambahan' },
   { id: 'sped_up', label: 'Sped Up', caption: '1.22x Viral Pitch · Punchy Drum Boost' },
   { id: 'slowed_reverb', label: 'Slowed', caption: '0.85x Slowed · Cathedral Reverb 2.2s' },
   { id: 'bass_boost', label: 'Bass Boost', caption: 'Sub-Bass 65Hz +7dB · Mode Jedag-Jedug' },
@@ -671,7 +671,7 @@ export function FullPlayer({
   onRemoveQueueTrack,
   onMoveQueueTrack,
 }: FullPlayerProps) {
-  const showLoadingSpinner = isLoading && !isPlaying && currentTime < 0.05;
+  const showLoadingSpinner = isLoading || (isPlaying && (!isPrepared || isBuffering));
   const normPropDuration = normalizeFullPlayerDurationSec(duration);
   const normTrackDuration =
     normalizeFullPlayerDurationSec((track as Track & { durationSec?: number }).durationSec) ||
@@ -1696,9 +1696,9 @@ export function FullPlayer({
             </div>
 
             <OledEqualizerBars
-              isPlaying={isPlaying}
+              isPlaying={isPlaying && isPrepared && !isBuffering}
               isLoading={showLoadingSpinner}
-              paused={lyricsOpen || (!isPlaying && !showLoadingSpinner)}
+              paused={lyricsOpen || !isPlaying || showLoadingSpinner || isBuffering}
               effect={effect}
             />
           </div>
