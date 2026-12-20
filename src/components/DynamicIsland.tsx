@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { ChevronUp, Headphones, Pause, Play, SkipForward } from 'lucide-react';
+import { ChevronUp, Headphones, Pause, Play, RotateCw, SkipForward } from 'lucide-react';
 import { soundclubEngine } from '../audio/soundclubEngine';
 import {
   buildLineWordTimings,
@@ -18,6 +18,7 @@ import {
 } from '../utils/capsuleDisplay';
 import { syncNativeIslandBounds } from '../services/nativePlaybackBridge';
 import { TrackArtwork } from './TrackArtwork';
+import type { PlaybackErrorState } from '../utils/playbackStatus';
 
 interface DynamicIslandProps {
   currentTrack: Track | null;
@@ -31,6 +32,8 @@ interface DynamicIslandProps {
   matchedLyricDuration?: number;
   trackDuration?: number;
   showActiveLyrics?: boolean;
+  playbackError?: PlaybackErrorState | null;
+  onRetry?: () => void;
   onDismissTemporary?: () => void;
   onTogglePlay: () => void;
   onNext: () => void;
@@ -84,8 +87,8 @@ function FluidSpectrumWaveform({
 
 export const DynamicIsland = memo(function DynamicIsland({
   currentTrack,
-  isPlaying,
-  isLoading = false,
+  isPlaying: rawIsPlaying,
+  isLoading: rawIsLoading = false,
   effect,
   deviceStatus,
   activeLyricText = '',
@@ -93,11 +96,18 @@ export const DynamicIsland = memo(function DynamicIsland({
   matchedLyricDuration: _matchedLyricDuration,
   trackDuration = 0,
   showActiveLyrics = false,
+  playbackError = null,
+  onRetry,
   onDismissTemporary,
   onTogglePlay,
   onNext,
   onToggleEightD,
 }: DynamicIslandProps) {
+  const hasPlaybackError = Boolean(
+    playbackError && currentTrack && playbackError.trackId === currentTrack.id
+  );
+  const isLoading = Boolean(rawIsLoading) && !hasPlaybackError;
+  const isPlaying = Boolean(rawIsPlaying) && !hasPlaybackError;
   const [expanded, setExpanded] = useState(false);
   const [isCompact, setIsCompact] = useState(false);
   const [twsBannerActive, setTwsBannerActive] = useState(false);
@@ -937,12 +947,24 @@ export const DynamicIsland = memo(function DynamicIsland({
                         type="button"
                         onClick={() => {
                           resetExpandedAutoCollapseTimer();
-                          onTogglePlay();
+                          if (hasPlaybackError && onRetry) {
+                            onRetry();
+                          } else {
+                            onTogglePlay();
+                          }
                         }}
-                        aria-label={isPlaying ? 'Jeda lagu' : 'Putar lagu'}
+                        aria-label={
+                          hasPlaybackError
+                            ? 'Coba lagi putar lagu'
+                            : isPlaying
+                            ? 'Jeda lagu'
+                            : 'Putar lagu'
+                        }
                         className="w-8 h-8 rounded-full bg-[#F4F4F5] text-[#000000] flex items-center justify-center active:scale-95 transition-transform"
                       >
-                        {isLoading ? (
+                        {hasPlaybackError ? (
+                          <RotateCw size={14} strokeWidth={2.2} />
+                        ) : isLoading ? (
                           <span className="flex items-center justify-center gap-0.5" aria-hidden="true">
                             <span
                               className="w-1 h-1 rounded-full bg-[#000000] micro-wave-dot"
@@ -982,7 +1004,16 @@ export const DynamicIsland = memo(function DynamicIsland({
                   aria-live="polite"
                   className="rounded-2xl bg-[#121216] border border-white/[0.08] px-3.5 py-2.5 min-h-[60px] flex flex-col justify-center gap-1"
                 >
-                  {currentTrack && isLoading ? (
+                  {hasPlaybackError && playbackError ? (
+                    <div className="flex flex-col justify-center gap-0.5">
+                      <p className="text-xs font-medium text-[#E4E4E7] leading-snug">
+                        Gagal memuat · Coba Lagi
+                      </p>
+                      <p className="text-[11px] text-white/45 leading-snug truncate">
+                        {playbackError.code}
+                      </p>
+                    </div>
+                  ) : currentTrack && isLoading ? (
                     <div className="flex flex-col justify-center gap-0.5">
                       <p className="text-xs font-medium text-white/85 leading-snug">
                         Menyiapkan audio...

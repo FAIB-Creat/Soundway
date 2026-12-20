@@ -6,7 +6,7 @@ import {
   useTransform,
   type PanInfo,
 } from 'motion/react';
-import { Disc3, Pause, Play, SkipBack, SkipForward } from 'lucide-react';
+import { Disc3, Pause, Play, RotateCw, SkipBack, SkipForward } from 'lucide-react';
 import { soundclubEngine } from '../audio/soundclubEngine';
 import { isAppIdlePaused, optimizeArtworkUrl } from '../services/audioResolver';
 import {
@@ -483,7 +483,7 @@ export const MiniPlayer = memo(function MiniPlayer({
 
               <div className="flex items-center gap-1.5 min-w-0 mt-0.5 h-4 overflow-hidden">
                 <LiveMicroEqualizer
-                  isPlaying={isPlaying}
+                  isPlaying={!hasPlaybackError && isPlaying}
                   isLoading={showLoadingSpinner}
                   effect={effect}
                 />
@@ -500,13 +500,20 @@ export const MiniPlayer = memo(function MiniPlayer({
                         displayingLyric ? 'text-[#F4F4F5] font-medium' : 'text-[#A1A1AA]'
                       }`}
                     >
-                      {hasPlaybackError && playbackError
-                        ? `Gagal (${playbackError.code}) · Coba Lagi`
-                        : showLoadingSpinner
-                        ? 'Menyiapkan audio...'
-                        : displayingLyric
-                        ? activeLyricLine
-                        : `${track.artist} · ${modeLabel}`}
+                      {hasPlaybackError && playbackError ? (
+                        <span className="inline-flex items-center gap-1.5 min-w-0">
+                          <span className="truncate text-[#E4E4E7]">Gagal memuat · Coba Lagi</span>
+                          <span className="text-[9px] font-medium tracking-[0.02em] text-[#71717A] shrink-0">
+                            {playbackError.code}
+                          </span>
+                        </span>
+                      ) : showLoadingSpinner ? (
+                        'Menyiapkan audio...'
+                      ) : displayingLyric ? (
+                        activeLyricLine
+                      ) : (
+                        `${track.artist} · ${modeLabel}`
+                      )}
                     </motion.p>
                   </AnimatePresence>
                 </div>
@@ -532,7 +539,9 @@ export const MiniPlayer = memo(function MiniPlayer({
             <MiniPlayerProgressRing progress={progress} />
 
             <span className="relative z-10 flex items-center justify-center">
-              {showLoadingSpinner ? (
+              {hasPlaybackError ? (
+                <RotateCw size={15} strokeWidth={2.2} />
+              ) : showLoadingSpinner ? (
                 <span className="flex items-center justify-center gap-0.5" aria-hidden="true">
                   <span
                     className="w-1 h-1 rounded-full bg-[#F4F4F5] micro-wave-dot"

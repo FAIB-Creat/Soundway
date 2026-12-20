@@ -19,6 +19,7 @@ import type {
 } from '../types/music';
 import { formatTrackCardDuration, getEffectLabel } from '../utils/musicHelpers';
 import { pointerPrewarmHandlers } from '../utils/pointerPrewarm';
+import type { PlaybackErrorState } from '../utils/playbackStatus';
 
 const UI_EASE = [0.22, 1, 0.36, 1] as const;
 
@@ -124,6 +125,7 @@ interface HomeViewProps {
   currentTrack: Track | null;
   isPlaying: boolean;
   isLoading: boolean;
+  playbackError?: PlaybackErrorState | null;
   isHomeLoading?: boolean;
   isRefreshingHome?: boolean;
   onRefreshHome?: () => void;
@@ -148,8 +150,9 @@ export const HomeView = memo(function HomeView({
   eraTracks,
   isEraLoading = false,
   currentTrack,
-  isPlaying,
-  isLoading,
+  isPlaying: rawIsPlaying,
+  isLoading: rawIsLoading,
+  playbackError = null,
   isHomeLoading = false,
   isRefreshingHome = false,
   onRefreshHome,
@@ -161,6 +164,11 @@ export const HomeView = memo(function HomeView({
   onOpenSettings,
   onOpenFullPlayer,
 }: HomeViewProps) {
+  const hasCurrentTrackError = Boolean(
+    playbackError && currentTrack && playbackError.trackId === currentTrack.id
+  );
+  const isLoading = Boolean(rawIsLoading) && !hasCurrentTrackError;
+  const isPlaying = Boolean(rawIsPlaying) && !hasCurrentTrackError;
   const activeMoodTracks =
     tracks.length > 0
       ? tracks

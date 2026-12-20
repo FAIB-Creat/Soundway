@@ -48,6 +48,7 @@ export interface ResolveAudioOptions {
   signal?: AbortSignal;
   metadataOnly?: boolean;
   bypassCache?: boolean;
+  bypassCircuitBreaker?: boolean;
   skipPrewarm?: boolean;
   excludeUrls?: string[];
   maxAgeMs?: number;
@@ -105,6 +106,28 @@ export function isSlowOrMeteredConnection(): boolean {
     // ignore
   }
   return false;
+}
+
+export function isConfirmedFastWifi(): boolean {
+  if (meteredNetworkMode) return false;
+  try {
+    if (typeof navigator === 'undefined') return false;
+    const conn = (
+      navigator as Navigator & {
+        connection?: { saveData?: boolean; effectiveType?: string; type?: string };
+      }
+    ).connection;
+    if (!conn || conn.saveData === true) return false;
+    const t = (conn.type || '').toLowerCase();
+    const eff = (conn.effectiveType || '').toLowerCase();
+    return (t === 'wifi' || t === 'ethernet') && (eff === '' || eff === '4g');
+  } catch {
+    return false;
+  }
+}
+
+export function getAdaptiveHttpTimeoutMs(): number {
+  return isConfirmedFastWifi() ? 3500 : 4500;
 }
 
 let preconnectWarmedAt = 0;
@@ -259,10 +282,10 @@ export function isResolvedStreamStale(
 }
 
 const STEP_B_TIMEOUT_MS = 4500;
-const YOUTUBE_SEARCH_TIMEOUT_MS = 2800;
-const YOUTUBE_PLAYER_TIMEOUT_MS = 3000;
-const PATH_STEP_TIMEOUT_MS = 3200;
-const RANGE_VERIFY_TIMEOUT_MS = 1800;
+const YOUTUBE_SEARCH_TIMEOUT_MS = 4500;
+const YOUTUBE_PLAYER_TIMEOUT_MS = 4500;
+const PATH_STEP_TIMEOUT_MS = 4500;
+const RANGE_VERIFY_TIMEOUT_MS = 2800;
 const SPONSORBLOCK_TIMEOUT_MS = 350;
 const STREAM_CACHE_STORAGE_KEY = 'sw_stream_cache_v3';
 const LEGACY_SHARED_STREAM_CACHE_KEY = 'soundway_stream_cache_v3';
@@ -277,7 +300,7 @@ const MAX_FULL_TRACK_DURATION_SEC = 540;
 const MAX_FULL_TRACK_DURATION_MS = 540_000;
 const MAX_DURATION_DELTA_SEC = 18;
 const MAX_MV_PASS2_DURATION_DELTA_SEC = 28;
-const TRANSIENT_FAILURE_MEMO_TTL_MS = 25_000;
+const TRANSIENT_FAILURE_MEMO_TTL_MS = 5_000;
 
 export type CanonicalFormatMode =
   | 'dj_remix'
@@ -423,13 +446,13 @@ let memInvidiousPool: { instances: string[]; expiresAt: number } | null = null;
 let invidiousPoolInFlight: Promise<string[]> | null = null;
 
 const PIPED_INSTANCES = [
-  'https://pipedapi.kavin.rocks',
   'https://api.piped.private.coffee',
+  'https://pipedapi.kavin.rocks',
 ];
 
 const ANDROID_VR_CLIENT = {
   clientName: 'ANDROID_VR',
-  clientVersion: '1.56.21',
+  clientVersion: '1.60.19',
   deviceMake: 'Oculus',
   deviceModel: 'Quest 3',
   osName: 'Android',
@@ -439,21 +462,21 @@ const ANDROID_VR_CLIENT = {
 };
 
 const ANDROID_VR_USER_AGENT =
-  'com.google.android.apps.youtube.vr.oculus/1.56.21 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) Cronet/122.0.6261.105';
+  'com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) Cronet/122.0.6261.105';
 
 const IOS_CLIENT = {
   clientName: 'IOS',
-  clientVersion: '19.29.1',
+  clientVersion: '19.45.4',
   deviceMake: 'Apple',
   deviceModel: 'iPhone16,2',
   osName: 'iPhone',
-  osVersion: '17.5.1.21F90',
+  osVersion: '18.1.0.22B83',
   hl: 'id',
   gl: 'ID',
 };
 
 const IOS_USER_AGENT =
-  'com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iPhone OS 17_5_1 like Mac OS X)';
+  'com.google.ios.youtube/19.45.4 (iPhone16,2; U; CPU iPhone OS 18_1_0 like Mac OS X)';
 
 const TV_EMBEDDED_CLIENT = {
   clientName: 'TVHTML5_SIMPLY_EMBEDDED_PLAYER',
@@ -467,14 +490,14 @@ const TV_EMBEDDED_USER_AGENT =
 
 const WEB_CLIENT = {
   clientName: 'WEB',
-  clientVersion: '2.20240726.00.00',
+  clientVersion: '2.20250212.01.00',
   hl: 'id',
   gl: 'ID',
 };
 
 const WEB_REMIX_CLIENT = {
   clientName: 'WEB_REMIX',
-  clientVersion: '1.20241127.01.00',
+  clientVersion: '1.20250212.01.00',
   hl: 'id',
   gl: 'ID',
 };
@@ -494,22 +517,11 @@ interface CachedStreamRecord {
   resolvedAt?: number;
 }
 
-interface InFlightStreamEntry {
-  promise: Promise<ResolvedAudioStream | null>;
-  controller: AbortController;
-  refCount: number;
-  startedAt: number;
-  isPrewarm: boolean;
-}
-
-const INFLIGHT_STALE_MS = 3500;
-const PREWARM_BYPASS_AGE_MS = 1000;
-const PREWARM_CLICK_WAIT_MS = 1200;
-const RESOLVER_TOTAL_CEILING_MS = 3500;
-const FAST_TIER_HTTP_TIMEOUT_MS = 2000;
+const RESOLVER_TOTAL_CEILING_MS = 9000;
+const FAST_TIER_HTTP_TIMEOUT_MS = 4500;
 
 const memStreamCache = new Map<string, CachedStreamRecord>();
-const inFlightStreamRequests = new Map<string, InFlightStreamEntry>();
+const inFlightStreamRequests = new Map<string, Promise<ResolvedAudioStream | null>>();
 
 export function purgeLegacyAudioResolverCaches(): void {
   try {
@@ -605,7 +617,11 @@ export interface VerifyIdentityCandidate {
 export function verifyResolvedTrackIdentity(
   expected: VerifyIdentityExpected | null | undefined,
   candidate: VerifyIdentityCandidate | null | undefined,
-  options?: { allowOfficialMvFallback?: boolean; requireCandidateMeta?: boolean }
+  options?: {
+    allowOfficialMvFallback?: boolean;
+    requireCandidateMeta?: boolean;
+    allowArtistInTitleFallback?: boolean;
+  }
 ): boolean {
   if (!expected || !candidate) return Boolean(!expected);
   const expId = (expected.trackId || '').trim().toLowerCase();
@@ -624,7 +640,7 @@ export function verifyResolvedTrackIdentity(
 
   if (options?.requireCandidateMeta) {
     if (expTitleRaw && !candTitleRaw) return false;
-    if (expArtistRaw && !candArtistRaw) return false;
+    if (expArtistRaw && !candArtistRaw && !options?.allowArtistInTitleFallback) return false;
   }
 
   if (expected.formatMode && candidate.formatMode) {
@@ -670,7 +686,7 @@ export function verifyResolvedTrackIdentity(
       expTitleRaw,
       expArtistRaw,
       expected.category,
-      false,
+      Boolean(options?.allowArtistInTitleFallback),
       Boolean(options?.allowOfficialMvFallback)
     );
     if (score < 0) return false;
@@ -721,6 +737,7 @@ export function doesResolvedStreamMatchIdentity(
     {
       allowOfficialMvFallback: true,
       requireCandidateMeta: hasRealMeta,
+      allowArtistInTitleFallback: stream.source === 'soundcloud',
     }
   );
 }
@@ -1118,7 +1135,7 @@ async function httpGetJson<T>(
   signal?: AbortSignal
 ): Promise<T | null> {
   if (signal?.aborted || isAppIdlePaused()) return null;
-  const effectiveTimeoutMs = Math.max(200, Math.min(timeoutMs, FAST_TIER_HTTP_TIMEOUT_MS));
+  const effectiveTimeoutMs = Math.max(200, Math.min(timeoutMs, getAdaptiveHttpTimeoutMs()));
   if (isNativeCapacitor() && typeof CapacitorHttp?.get === 'function') {
     let nativeTimedOut = false;
     try {
@@ -1203,7 +1220,7 @@ async function httpGetText(
   signal?: AbortSignal
 ): Promise<string | null> {
   if (signal?.aborted || isAppIdlePaused()) return null;
-  const effectiveTimeoutMs = Math.max(200, Math.min(timeoutMs, FAST_TIER_HTTP_TIMEOUT_MS));
+  const effectiveTimeoutMs = Math.max(200, Math.min(timeoutMs, getAdaptiveHttpTimeoutMs()));
   if (isNativeCapacitor() && typeof CapacitorHttp?.get === 'function') {
     let nativeTimedOut = false;
     try {
@@ -1282,7 +1299,7 @@ async function httpPostJson<T>(
   signal?: AbortSignal
 ): Promise<T | null> {
   if (signal?.aborted || isAppIdlePaused()) return null;
-  const effectiveTimeoutMs = Math.max(200, Math.min(timeoutMs, FAST_TIER_HTTP_TIMEOUT_MS));
+  const effectiveTimeoutMs = Math.max(200, Math.min(timeoutMs, getAdaptiveHttpTimeoutMs()));
   if (isNativeCapacitor() && typeof CapacitorHttp?.post === 'function') {
     let nativeTimedOut = false;
     try {
@@ -2006,13 +2023,13 @@ export function getAudioCodecPriority(url: string): number {
     lower.includes('opus') ||
     /[?&]itag=(?:249|250|251)(?:&|$)/.test(lower)
   ) {
+    return 2;
+  }
+  if (lower.includes('.m3u8') || lower.includes('media-streaming.soundcloud.cloud')) {
     return 3;
   }
-  if (lower.includes('.m3u8')) {
-    return 4;
-  }
   if (/[?&]itag=18(?:&|$)/.test(lower) || lower.includes('.mp4')) {
-    return 2;
+    return 4;
   }
   return 2;
 }
@@ -2386,6 +2403,10 @@ async function resolveFromInvidiousProxiedPool(
         setTimeout(() => resolve(INVIDIOUS_PROXIED_INSTANCES), 900)
       ),
     ]);
+    const poolIds = instances.map((url) => `inv:${url}`);
+    if (opts?.bypassCircuitBreaker || poolIds.every((id) => isProviderCircuitOpen(id))) {
+      poolIds.forEach((id) => providerCircuitState.delete(id.toLowerCase()));
+    }
     const ordered = rankProvidersByEwma(
       instances.map((url) => ({ id: `inv:${url}`, url }))
     ).slice(0, 4);
@@ -3127,13 +3148,15 @@ async function resolveSoundCloudClientId(signal?: AbortSignal): Promise<string |
     const cached = readCachedSoundCloudClientId();
     if (cached) return cached;
 
-    const html = await httpGetText('https://soundcloud.com', 2500, {}, signal);
+    const reqTimeout = getAdaptiveHttpTimeoutMs();
+    const html = await httpGetText('https://soundcloud.com', reqTimeout, {}, signal);
     if (!html) return null;
     const scriptMatches = Array.from(
       html.matchAll(/https:\/\/a-v2\.sndcdn\.com\/assets\/[^"'\s>]+\.js/g)
     )
       .map((m) => m[0])
-      .reverse();
+      .reverse()
+      .slice(0, 6);
 
     for (let i = 0; i < scriptMatches.length; i += 3) {
       if (signal?.aborted) return null;
@@ -3141,7 +3164,7 @@ async function resolveSoundCloudClientId(signal?: AbortSignal): Promise<string |
       try {
         const foundId = await Promise.any(
           batch.map(async (scriptUrl) => {
-            const js = await httpGetText(scriptUrl, 2400, {}, signal);
+            const js = await httpGetText(scriptUrl, reqTimeout, {}, signal);
             if (!js) throw new Error('Empty SoundCloud bundle');
             const match = js.match(/client_id\s*[:=]\s*["']([a-zA-Z0-9]{24,40})["']/);
             if (!match?.[1]) throw new Error('No client_id in bundle');
@@ -3219,7 +3242,7 @@ async function resolveFromSoundCloud(
           requestedTitle,
           opts?.expectedArtist,
           opts?.category,
-          false,
+          true,
           false
         );
         const hasProgressive = Boolean(
@@ -3269,7 +3292,11 @@ async function resolveFromSoundCloud(
                 opts?.category
               ),
             },
-            { allowOfficialMvFallback: false, requireCandidateMeta: true }
+            {
+              allowOfficialMvFallback: false,
+              requireCandidateMeta: true,
+              allowArtistInTitleFallback: true,
+            }
           )
       )
       .sort((a, b) => b.score - a.score);
@@ -3308,7 +3335,7 @@ async function resolveFromSoundCloud(
         const sep = transcoding.url.includes('?') ? '&' : '?';
         const resolved = await httpGetJson<{ url?: string }>(
           `${transcoding.url}${sep}client_id=${encodeURIComponent(clientId)}`,
-          1900,
+          getAdaptiveHttpTimeoutMs(),
           scHeaders,
           opts?.signal
         );
@@ -3511,6 +3538,10 @@ async function resolveFromPipedPool(
   opts?: ResolveAudioOptions
 ): Promise<ResolvedAudioStream | null> {
   try {
+    const pipedIds = PIPED_INSTANCES.map((url) => `piped:${url}`);
+    if (opts?.bypassCircuitBreaker || pipedIds.every((id) => isProviderCircuitOpen(id))) {
+      pipedIds.forEach((id) => providerCircuitState.delete(id.toLowerCase()));
+    }
     const ordered = rankProvidersByEwma(
       PIPED_INSTANCES.map((url) => ({ id: `piped:${url}`, url }))
     );
@@ -3662,11 +3693,12 @@ async function resolveFromJioSaavn(
     };
 
     const saavnRacers: Array<Promise<ResolvedAudioStream>> = [];
+    const saavnTimeoutMs = getAdaptiveHttpTimeoutMs();
     if (cleanJioId) {
       saavnRacers.push(
         httpGetJson<SaavnResponse>(
           `https://saavn.sumit.co/api/songs/${encodeURIComponent(cleanJioId)}`,
-          1400,
+          saavnTimeoutMs,
           {},
           opts?.signal
         ).then((payload) => {
@@ -3678,7 +3710,7 @@ async function resolveFromJioSaavn(
     }
     for (const ep of searchEndpoints) {
       saavnRacers.push(
-        httpGetJson<SaavnResponse>(ep, 1650, {}, opts?.signal).then((payload) => {
+        httpGetJson<SaavnResponse>(ep, saavnTimeoutMs, {}, opts?.signal).then((payload) => {
           const w = parseSaavnBest(payload);
           if (!w) throw new Error('JioSaavn search returned no match');
           return w;
@@ -3883,10 +3915,10 @@ const SOURCE_PRIORITY: Record<ResolvedAudioSource, number> = {
   netease: 6,
 };
 
-const PHASE_1_RACE_TIMEOUT_MS = 2000;
-const PHASE_2_RACE_TIMEOUT_MS = 1500;
-export const PROVIDER_CIRCUIT_COOLDOWN_MS = 5 * 60 * 1000;
-const PROVIDER_CIRCUIT_FAILURE_THRESHOLD = 2;
+const PHASE_1_RACE_TIMEOUT_MS = 4500;
+const PHASE_2_RACE_TIMEOUT_MS = 4500;
+export const PROVIDER_CIRCUIT_COOLDOWN_MS = 45 * 1000;
+const PROVIDER_CIRCUIT_FAILURE_THRESHOLD = 3;
 const PROVIDER_EWMA_STORAGE_KEY = 'sw_provider_ewma_v1';
 
 const providerCircuitState = new Map<string, { failures: number; openUntilMs: number }>();
@@ -3980,7 +4012,7 @@ export function getOrderedPhase1Providers(
   if (isAsiaOrLocal) {
     return ['youtube_innertube', 'soundcloud', 'jiosaavn'];
   }
-  return ['jiosaavn', 'youtube_innertube'];
+  return ['jiosaavn', 'youtube_innertube', 'soundcloud'];
 }
 
 export function isProviderCircuitOpen(provider: string, nowMs = Date.now()): boolean {
@@ -4053,12 +4085,10 @@ export function recordProviderFailure(
   if (!key) return false;
   const prev = providerCircuitState.get(key);
   const failures = (prev && prev.openUntilMs <= nowMs ? prev.failures : 0) + 1;
-  const threshold =
-    options?.hardTimeout && options?.hasHealthyAlternative
-      ? 1
-      : PROVIDER_CIRCUIT_FAILURE_THRESHOLD;
   const openUntilMs =
-    failures >= threshold ? nowMs + PROVIDER_CIRCUIT_COOLDOWN_MS : 0;
+    failures >= PROVIDER_CIRCUIT_FAILURE_THRESHOLD
+      ? nowMs + PROVIDER_CIRCUIT_COOLDOWN_MS
+      : 0;
   providerCircuitState.set(key, { failures, openUntilMs });
   return openUntilMs > nowMs;
 }
@@ -4144,104 +4174,35 @@ export async function resolveAudioStreamMultiSource(
       transientFailureMemo.delete(cacheKey);
     }
 
+    if (options?.bypassCircuitBreaker) {
+      resetProviderCircuitBreakers();
+    }
+
     const dedupKey = cacheKey;
-    const isPrewarmCall = Boolean(options?.metadataOnly);
-    const bypassInFlight = Boolean(options?.bypassCache || options?.skipPrewarm);
-    const nowBeforeDedup = Date.now();
-    const raceWithRefCountedCaller = (
-      entry: InFlightStreamEntry,
-      signal?: AbortSignal,
-      maxWaitMs?: number
-    ): Promise<ResolvedAudioStream | null> => {
-      entry.refCount += 1;
-      let released = false;
-      const releaseWaiter = (wasAborted: boolean) => {
-        if (released) return;
-        released = true;
-        entry.refCount = Math.max(0, entry.refCount - 1);
-        if (wasAborted && entry.refCount === 0) {
-          if (inFlightStreamRequests.get(dedupKey) === entry) {
-            inFlightStreamRequests.delete(dedupKey);
-          }
-          entry.controller.abort();
-        }
-      };
+    const bypassInFlight = Boolean(
+      options?.bypassCache || options?.bypassCircuitBreaker || options?.skipPrewarm
+    );
 
-      if (signal?.aborted) {
-        releaseWaiter(true);
-        return Promise.resolve(null);
-      }
-      if (!signal && !maxWaitMs) {
-        return entry.promise.finally(() => releaseWaiter(false));
-      }
-      return new Promise<ResolvedAudioStream | null>((resolve) => {
-        let settled = false;
-        let waitTimer: ReturnType<typeof setTimeout> | null = null;
-        const finish = (val: ResolvedAudioStream | null, aborted: boolean) => {
-          if (settled) return;
-          settled = true;
-          if (waitTimer) clearTimeout(waitTimer);
-          signal?.removeEventListener('abort', onAbort);
-          releaseWaiter(aborted);
-          resolve(val);
-        };
-        const onAbort = () => finish(null, true);
-        if (maxWaitMs && maxWaitMs > 0) {
-          waitTimer = setTimeout(() => finish(null, false), maxWaitMs);
-        }
-        signal?.addEventListener('abort', onAbort, { once: true });
-        entry.promise.then(
-          (res) => finish(res, false),
-          () => finish(null, false)
-        );
-      });
-    };
-
-    const existingInFlight = inFlightStreamRequests.get(dedupKey);
-    if (existingInFlight) {
-      const ageMs = nowBeforeDedup - existingInFlight.startedAt;
-      if (ageMs >= INFLIGHT_STALE_MS || existingInFlight.controller.signal.aborted) {
-        inFlightStreamRequests.delete(dedupKey);
-        try {
-          existingInFlight.controller.abort();
-        } catch {
-          // ignore abort errors
-        }
-      } else if (!bypassInFlight) {
-        const shouldBypassStalePrewarm =
-          !isPrewarmCall && existingInFlight.isPrewarm && ageMs > PREWARM_BYPASS_AGE_MS;
-        if (!shouldBypassStalePrewarm) {
-          const waiterCapMs =
-            !isPrewarmCall && existingInFlight.isPrewarm
-              ? PREWARM_CLICK_WAIT_MS
-              : Math.max(400, INFLIGHT_STALE_MS - ageMs);
-          const shared = await raceWithRefCountedCaller(
-            existingInFlight,
-            options?.signal,
-            waiterCapMs
-          );
-          if (options?.signal?.aborted) return null;
-          if (shared && doesResolvedStreamMatchIdentity(shared, options)) {
-            const rawSharedUrls = shared.candidateUrls?.length
-              ? shared.candidateUrls
-              : [shared.primaryUrl || shared.url, ...(shared.backupUrls || [])];
-            const keptShared = filterExcluded(rawSharedUrls);
-            if (keptShared.length > 0) {
-              return keptShared.length === rawSharedUrls.length
-                ? shared
-                : {
-                    ...shared,
-                    primaryUrl: keptShared[0],
-                    url: keptShared[0],
-                    backupUrls: keptShared.slice(1),
-                    candidateUrls: keptShared,
-                    headers: shared.headersByUrl?.[keptShared[0]] || shared.headers,
-                  };
-            }
-          }
-          if (isPrewarmCall) {
-            return null;
-          }
+    const existingPromise = !bypassInFlight ? inFlightStreamRequests.get(dedupKey) : undefined;
+    if (existingPromise) {
+      const shared = await existingPromise.catch(() => null);
+      if (options?.signal?.aborted) return null;
+      if (shared && doesResolvedStreamMatchIdentity(shared, options)) {
+        const rawSharedUrls = shared.candidateUrls?.length
+          ? shared.candidateUrls
+          : [shared.primaryUrl || shared.url, ...(shared.backupUrls || [])];
+        const keptShared = filterExcluded(rawSharedUrls);
+        if (keptShared.length > 0) {
+          return keptShared.length === rawSharedUrls.length
+            ? shared
+            : {
+                ...shared,
+                primaryUrl: keptShared[0],
+                url: keptShared[0],
+                backupUrls: keptShared.slice(1),
+                candidateUrls: keptShared,
+                headers: shared.headersByUrl?.[keptShared[0]] || shared.headers,
+              };
         }
       }
     }
@@ -4383,8 +4344,13 @@ export async function resolveAudioStreamMultiSource(
       sharedCtrl.signal.addEventListener('abort', onSharedAbortPhase1, { once: true });
       const unregisterPhase1 = registerBackgroundAbortController(phase1Ctrl);
       let winner: ResolvedAudioStream | null = null;
+      const adaptiveProviderTimeoutMs = getAdaptiveHttpTimeoutMs();
+      const phase1BudgetMs = Math.min(adaptiveProviderTimeoutMs, Math.max(500, deadlineAt - Date.now()));
       try {
         const phase1Ids = getOrderedPhase1Providers(options?.languageBucket, intent.isDjOrRemix);
+        if (options?.bypassCircuitBreaker || phase1Ids.every((id) => isProviderCircuitOpen(id))) {
+          phase1Ids.forEach((id) => providerCircuitState.delete(id.toLowerCase()));
+        }
         const phase1Racers = phase1Ids.map((id) => {
           if (id === 'youtube_innertube') {
             return requireWinner(
@@ -4392,7 +4358,7 @@ export async function resolveAudioStreamMultiSource(
               'youtube_innertube',
               phase1Ctrl.signal,
               phase1Ids,
-              PHASE_1_RACE_TIMEOUT_MS
+              phase1BudgetMs
             );
           }
           if (id === 'soundcloud') {
@@ -4401,7 +4367,7 @@ export async function resolveAudioStreamMultiSource(
               'soundcloud',
               phase1Ctrl.signal,
               phase1Ids,
-              PHASE_1_RACE_TIMEOUT_MS
+              phase1BudgetMs
             );
           }
           return requireWinner(
@@ -4409,12 +4375,12 @@ export async function resolveAudioStreamMultiSource(
             'jiosaavn',
             phase1Ctrl.signal,
             phase1Ids,
-            PHASE_1_RACE_TIMEOUT_MS
+            phase1BudgetMs
           );
         });
         winner = await withHardTimeout(
           Promise.any(phase1Racers),
-          PHASE_1_RACE_TIMEOUT_MS,
+          phase1BudgetMs,
           undefined,
           phase1Ctrl.signal
         );
@@ -4448,7 +4414,7 @@ export async function resolveAudioStreamMultiSource(
         return null;
       }
 
-      const phase2BudgetMs = Math.min(PHASE_2_RACE_TIMEOUT_MS, remainingMs);
+      const phase2BudgetMs = Math.min(Math.max(PHASE_2_RACE_TIMEOUT_MS, adaptiveProviderTimeoutMs), remainingMs);
       const phase2Ctrl = new AbortController();
       const onSharedAbortPhase2 = () => phase2Ctrl.abort();
       if (sharedCtrl.signal.aborted) {
@@ -4457,6 +4423,9 @@ export async function resolveAudioStreamMultiSource(
       sharedCtrl.signal.addEventListener('abort', onSharedAbortPhase2, { once: true });
       const unregisterPhase2 = registerBackgroundAbortController(phase2Ctrl);
       const phase2Ids = ['soundcloud', 'netease', 'piped', 'invidious'];
+      if (options?.bypassCircuitBreaker || phase2Ids.every((id) => isProviderCircuitOpen(id))) {
+        phase2Ids.forEach((id) => providerCircuitState.delete(id.toLowerCase()));
+      }
       try {
         winner = await withHardTimeout(
           Promise.any([
@@ -4518,14 +4487,7 @@ export async function resolveAudioStreamMultiSource(
       return stampedWinner;
     };
 
-    const entry: InFlightStreamEntry = {
-      promise: Promise.resolve(null),
-      controller: sharedCtrl,
-      refCount: 0,
-      startedAt: nowBeforeDedup,
-      isPrewarm: isPrewarmCall,
-    };
-    entry.promise = withHardTimeout(
+    const resolutionPromise: Promise<ResolvedAudioStream | null> = withHardTimeout(
       runSharedResolution(),
       RESOLVER_TOTAL_CEILING_MS,
       () => sharedCtrl.abort(),
@@ -4534,12 +4496,12 @@ export async function resolveAudioStreamMultiSource(
       .catch(() => null)
       .finally(() => {
         callerSignal?.removeEventListener('abort', onCallerAbortShared);
-        if (inFlightStreamRequests.get(dedupKey) === entry) {
+        if (inFlightStreamRequests.get(dedupKey) === resolutionPromise) {
           inFlightStreamRequests.delete(dedupKey);
         }
       });
-    inFlightStreamRequests.set(dedupKey, entry);
-    return await raceWithRefCountedCaller(entry, callerSignal, RESOLVER_TOTAL_CEILING_MS);
+    inFlightStreamRequests.set(dedupKey, resolutionPromise);
+    return await resolutionPromise;
   } catch {
     return null;
   }
@@ -4563,6 +4525,7 @@ export async function resolveAudioStream(
   track: ResolveTrackInput,
   options?: {
     bypassCache?: boolean;
+    bypassCircuitBreaker?: boolean;
     skipPrewarm?: boolean;
     excludeUrls?: string[];
     signal?: AbortSignal;
@@ -4577,6 +4540,7 @@ export async function resolveAudioStream(
   expectedDurationSec?: number | null,
   options?: {
     bypassCache?: boolean;
+    bypassCircuitBreaker?: boolean;
     skipPrewarm?: boolean;
     excludeUrls?: string[];
     signal?: AbortSignal;
@@ -4590,6 +4554,7 @@ export async function resolveAudioStream(
     | string
     | {
         bypassCache?: boolean;
+        bypassCircuitBreaker?: boolean;
         skipPrewarm?: boolean;
         excludeUrls?: string[];
         signal?: AbortSignal;
@@ -4600,6 +4565,7 @@ export async function resolveAudioStream(
   expectedDurationSec?: number | null,
   extraOptions?: {
     bypassCache?: boolean;
+    bypassCircuitBreaker?: boolean;
     skipPrewarm?: boolean;
     excludeUrls?: string[];
     signal?: AbortSignal;
@@ -4625,6 +4591,7 @@ export async function resolveAudioStream(
         formatMode:
           titleOrTrack.formatMode || getCanonicalFormatMode(title, artist, titleOrTrack.category),
         bypassCache: optsObj?.bypassCache,
+        bypassCircuitBreaker: optsObj?.bypassCircuitBreaker,
         skipPrewarm: optsObj?.skipPrewarm,
         excludeUrls: optsObj?.excludeUrls,
         metadataOnly: optsObj?.metadataOnly,
@@ -4641,6 +4608,7 @@ export async function resolveAudioStream(
       expectedArtist: artist,
       expectedDurationSec,
       bypassCache: extraOptions?.bypassCache,
+      bypassCircuitBreaker: extraOptions?.bypassCircuitBreaker,
       skipPrewarm: extraOptions?.skipPrewarm,
       excludeUrls: extraOptions?.excludeUrls,
       signal: extraOptions?.signal,
@@ -4709,37 +4677,10 @@ export function cancelWarmTrackStream(): void {
 }
 
 export async function warmTrackStream(
-  track: ResolveTrackInput,
-  externalSignal?: AbortSignal
+  _track: ResolveTrackInput,
+  _externalSignal?: AbortSignal
 ): Promise<ResolvedAudioStream | null> {
-  if (!track || !track.title || track.source === 'local') return null;
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) return null;
-  if (isDataSaverActive()) return null;
-  if (externalSignal?.aborted) return null;
-  const trackKey = track.id || `${track.title}::${track.artist || ''}`;
-  if (activePointerWarmTrackId === trackKey && activePointerWarmController && !activePointerWarmController.signal.aborted) {
-    return null;
-  }
-  cancelWarmTrackStream();
-  const ctrl = new AbortController();
-  activePointerWarmController = ctrl;
-  activePointerWarmTrackId = trackKey;
-  const onExternalAbort = () => ctrl.abort();
-  externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
-  try {
-    return await resolveAudioStream(track, {
-      signal: ctrl.signal,
-      metadataOnly: true,
-    });
-  } catch {
-    return null;
-  } finally {
-    externalSignal?.removeEventListener('abort', onExternalAbort);
-    if (activePointerWarmController === ctrl) {
-      activePointerWarmController = null;
-      activePointerWarmTrackId = '';
-    }
-  }
+  return null;
 }
 
 export async function resolveBackupCandidateUrlsAsync(

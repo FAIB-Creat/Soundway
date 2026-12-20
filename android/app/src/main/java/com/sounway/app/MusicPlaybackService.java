@@ -10146,10 +10146,36 @@ public class MusicPlaybackService extends Service {
             }
         } catch (Throwable ignored) {}
         try {
-            if (wifiLock != null && !wifiLock.isHeld() && lastBufferedPercent < 80) {
-                wifiLock.acquire();
+            if (wifiLock != null) {
+                if (lastBufferedPercent < 80 && isWifiNetworkActive()) {
+                    if (!wifiLock.isHeld()) {
+                        wifiLock.acquire();
+                    }
+                } else if (wifiLock.isHeld()) {
+                    wifiLock.release();
+                }
             }
         } catch (Throwable ignored) {}
+    }
+
+    private boolean isWifiNetworkActive() {
+        try {
+            ConnectivityManager cm = connectivityManager != null
+                ? connectivityManager
+                : (ConnectivityManager) getApplicationContext().getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return false;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                Network active = cm.getActiveNetwork();
+                if (active == null) return false;
+                NetworkCapabilities caps = cm.getNetworkCapabilities(active);
+                return caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI);
+            }
+            @SuppressWarnings("deprecation")
+            android.net.NetworkInfo info = cm.getActiveNetworkInfo();
+            return info != null && info.isConnected() && info.getType() == ConnectivityManager.TYPE_WIFI;
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     private void releaseWifiLockOnly() {

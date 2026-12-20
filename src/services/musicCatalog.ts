@@ -493,17 +493,7 @@ export function deduplicateBestStudioByTitle(rankedTracks: Track[]): Track[] {
 }
 
 const RACE_TIMEOUT_MS = 2000;
-const CATALOG_INFLIGHT_STALE_MS = 3500;
-const CATALOG_PREWARM_BYPASS_AGE_MS = 1000;
-const CATALOG_PREWARM_CLICK_WAIT_MS = 1200;
-interface InFlightTrackResolution {
-  promise: Promise<Track>;
-  controller: AbortController;
-  waiters: number;
-  startedAt: number;
-  isPrewarm: boolean;
-}
-const inFlightResolutions = new Map<string, InFlightTrackResolution>();
+const inFlightResolutions = new Map<string, Promise<Track>>();
 
 function rankAudioStreamFormat(mimeOrType?: string, url?: string): number {
   const sig = `${mimeOrType || ''} ${url || ''}`.toLowerCase();
@@ -6467,6 +6457,7 @@ async function resolveTrackInternal(
   options?: {
     metadataOnly?: boolean;
     bypassCache?: boolean;
+    bypassCircuitBreaker?: boolean;
     skipPrewarm?: boolean;
     excludeUrls?: string[];
   }
@@ -6844,6 +6835,7 @@ async function resolveTrackInternal(
           signal: raceCtrl.signal,
           metadataOnly: Boolean(options?.metadataOnly),
           ...(options?.bypassCache ? { bypassCache: true } : {}),
+          ...(options?.bypassCircuitBreaker ? { bypassCircuitBreaker: true } : {}),
           ...(options?.skipPrewarm ? { skipPrewarm: true } : {}),
           ...(options?.excludeUrls?.length ? { excludeUrls: options.excludeUrls } : {}),
         }
@@ -6989,6 +6981,7 @@ async function resolveTrackInternal(
           signal,
           metadataOnly: Boolean(options?.metadataOnly),
           ...(options?.bypassCache ? { bypassCache: true } : {}),
+          ...(options?.bypassCircuitBreaker ? { bypassCircuitBreaker: true } : {}),
           ...(options?.skipPrewarm ? { skipPrewarm: true } : {}),
           ...(options?.excludeUrls?.length ? { excludeUrls: options.excludeUrls } : {}),
         }
@@ -7267,6 +7260,7 @@ export async function resolveTrackPlayable(
   options?: {
     metadataOnly?: boolean;
     bypassCache?: boolean;
+    bypassCircuitBreaker?: boolean;
     skipPrewarm?: boolean;
     excludeUrls?: string[];
   }
@@ -7317,155 +7311,26 @@ export async function resolveTrackPlayable(
   }
 
   const canonicalKey = getTrackCacheKey(track);
-  const nowBeforeDedup = Date.now();
-  const existing = inFlightResolutions.get(canonicalKey);
-  let reuseEntry: InFlightTrackResolution | undefined;
+  const bypassInFlight = Boolean(options?.bypassCache || options?.skipPrewarm);
+  const existingPromise = !bypassInFlight ? inFlightResolutions.get(canonicalKey) : undefined;
+  if (existingPromise) {
+    return await racePromiseWithSignal(existingPromise, signal);
+  }
 
-  if (existing) {
-    const ageMs = nowBeforeDedup - existing.startedAt;
-    if (ageMs >= CATALOG_INFLIGHT_STALE_MS) {
-      try {
-        existing.controller.abort();
-      } catch {
-        // ignore
-      }
-      if (inFlightResolutions.get(canonicalKey) === existing) {
+  const controller = new AbortController();
+  const resolutionPromise = resolveTrackInternal(track, controller.signal, options)
+    .then((res) => ({
+      ...res,
+      resolveMs: Math.max(0, Date.now() - resolveStartedAt),
+      cacheHit: false,
+    }))
+    .finally(() => {
+      if (inFlightResolutions.get(canonicalKey) === resolutionPromise) {
         inFlightResolutions.delete(canonicalKey);
       }
-    } else if (options?.bypassCache || (options?.skipPrewarm && existing.isPrewarm)) {
-      if (existing.isPrewarm) {
-        try {
-          existing.controller.abort();
-        } catch {
-          // ignore
-        }
-        if (inFlightResolutions.get(canonicalKey) === existing) {
-          inFlightResolutions.delete(canonicalKey);
-        }
-      }
-    } else if (!isPrewarmCall && existing.isPrewarm) {
-      if (ageMs > CATALOG_PREWARM_BYPASS_AGE_MS) {
-        try {
-          existing.controller.abort();
-        } catch {
-          // ignore
-        }
-        if (inFlightResolutions.get(canonicalKey) === existing) {
-          inFlightResolutions.delete(canonicalKey);
-        }
-      } else {
-        const waited = await new Promise<Track | null>((resolve) => {
-          let settled = false;
-          const timer = setTimeout(() => {
-            if (settled) return;
-            settled = true;
-            signal?.removeEventListener('abort', onAbort);
-            resolve(null);
-          }, CATALOG_PREWARM_CLICK_WAIT_MS);
-          const onAbort = () => {
-            if (settled) return;
-            settled = true;
-            clearTimeout(timer);
-            resolve(null);
-          };
-          signal?.addEventListener('abort', onAbort, { once: true });
-          existing.promise.then(
-            (res) => {
-              if (settled) return;
-              settled = true;
-              clearTimeout(timer);
-              signal?.removeEventListener('abort', onAbort);
-              resolve(res && res.streamUrl ? res : null);
-            },
-            () => {
-              if (settled) return;
-              settled = true;
-              clearTimeout(timer);
-              signal?.removeEventListener('abort', onAbort);
-              resolve(null);
-            }
-          );
-        });
-        if (signal?.aborted) {
-          throw new DOMException('Aborted', 'AbortError');
-        }
-        if (waited && (!excludeSet || !excludeSet.has(waited.streamUrl))) {
-          return waited;
-        }
-      }
-    } else {
-      reuseEntry = existing;
-    }
-  }
-
-  let entry = reuseEntry;
-  if (!entry) {
-    const controller = new AbortController();
-    const created: InFlightTrackResolution = {
-      promise: Promise.resolve(track),
-      controller,
-      waiters: 0,
-      startedAt: Date.now(),
-      isPrewarm: isPrewarmCall,
-    };
-    created.promise = resolveTrackInternal(track, controller.signal, options)
-      .then((res) => ({
-        ...res,
-        resolveMs: Math.max(0, Date.now() - resolveStartedAt),
-        cacheHit: false,
-      }))
-      .finally(() => {
-        if (inFlightResolutions.get(canonicalKey) === created) {
-          inFlightResolutions.delete(canonicalKey);
-        }
-      });
-    entry = created;
-    inFlightResolutions.set(canonicalKey, entry);
-  }
-
-  entry.waiters += 1;
-
-  if (!signal) {
-    return entry.promise.finally(() => {
-      entry.waiters = Math.max(0, entry.waiters - 1);
     });
-  }
-
-  return await new Promise<Track>((resolve, reject) => {
-    let settled = false;
-    const cleanupWaiter = () => {
-      entry.waiters = Math.max(0, entry.waiters - 1);
-      if (entry.waiters === 0) {
-        entry.controller.abort();
-        if (inFlightResolutions.get(canonicalKey) === entry) {
-          inFlightResolutions.delete(canonicalKey);
-        }
-      }
-    };
-    const onAbort = () => {
-      if (settled) return;
-      settled = true;
-      cleanupWaiter();
-      reject(new DOMException('Aborted', 'AbortError'));
-    };
-    signal.addEventListener('abort', onAbort, { once: true });
-    entry.promise.then(
-      (res) => {
-        if (settled) return;
-        settled = true;
-        signal.removeEventListener('abort', onAbort);
-        entry.waiters = Math.max(0, entry.waiters - 1);
-        resolve(res);
-      },
-      (err) => {
-        if (settled) return;
-        settled = true;
-        signal.removeEventListener('abort', onAbort);
-        entry.waiters = Math.max(0, entry.waiters - 1);
-        reject(err);
-      }
-    );
-  });
+  inFlightResolutions.set(canonicalKey, resolutionPromise);
+  return await racePromiseWithSignal(resolutionPromise, signal);
 }
 
 export async function prewarmNextTrackMetadataOnly(

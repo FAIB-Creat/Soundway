@@ -1471,6 +1471,7 @@ export default function App() {
           transitionMode?: 'manual' | 'auto_crossfade';
           direction?: 1 | -1;
           bypassCache?: boolean;
+          bypassCircuitBreaker?: boolean;
           skipPrewarm?: boolean;
           excludeUrls?: string[];
           isWatchdogRetry?: boolean;
@@ -1750,6 +1751,24 @@ export default function App() {
         }));
         const rawErr = (event as { error?: string }).error || 'TIMEOUT_PREPARE';
         const code = classifyPlaybackErrorCode(rawErr);
+        const errTrack = currentTrackRef.current;
+        if (isNativeAndroidPlatform() && errTrack) {
+          cancelPendingNativeLoad(clientRequestIdRef.current);
+          syncNativePlaybackState(errTrack, {
+            isPlaying: false,
+            streamUrl: '',
+            positionSec: 0,
+            durationSec: evtDurSec > 0 ? evtDurSec : engineDurationRef.current,
+            lyricLine: '',
+            nextLyricLine: '',
+            lyricWord: '',
+            deviceLabel: engineDeviceLabelRef.current,
+            playSessionId: playSessionIdRef.current,
+            nextTrack: null,
+            nextStreamUrl: '',
+            force: true,
+          });
+        }
         if (activeTrackId) {
           updatePlaybackError({
             trackId: activeTrackId,
@@ -2566,6 +2585,7 @@ export default function App() {
         transitionMode?: 'manual' | 'auto_crossfade';
         direction?: 1 | -1;
         bypassCache?: boolean;
+        bypassCircuitBreaker?: boolean;
         skipPrewarm?: boolean;
         excludeUrls?: string[];
         isWatchdogRetry?: boolean;
@@ -2783,6 +2803,7 @@ export default function App() {
               transitionMode: options?.transitionMode ?? 'manual',
               direction: options?.direction ?? 1,
               bypassCache: true,
+              bypassCircuitBreaker: true,
               skipPrewarm: true,
               excludeUrls,
               isWatchdogRetry: true,
@@ -2799,6 +2820,20 @@ export default function App() {
             playAbortControllerRef.current?.abort();
             if (isNativeAndroidPlatform()) {
               cancelPendingNativeLoad(clientRequestIdRef.current);
+              syncNativePlaybackState(track, {
+                isPlaying: false,
+                streamUrl: '',
+                positionSec: 0,
+                durationSec: engineDurationRef.current,
+                lyricLine: '',
+                nextLyricLine: '',
+                lyricWord: '',
+                deviceLabel: engineDeviceLabelRef.current,
+                playSessionId: playSessionIdRef.current,
+                nextTrack: null,
+                nextStreamUrl: '',
+                force: true,
+              });
             }
             endPriorityAudioLoading();
             userIntentPlayRef.current = false;
@@ -3122,6 +3157,7 @@ export default function App() {
             : track;
           const resolved = await resolveTrackPlayable(durationLockedTrack, controller.signal, {
             bypassCache: options?.bypassCache,
+            bypassCircuitBreaker: options?.bypassCircuitBreaker,
             skipPrewarm: options?.skipPrewarm,
             excludeUrls: options?.excludeUrls,
           });
@@ -3229,6 +3265,23 @@ export default function App() {
             isPlaying: false,
             currentTime: 0,
           }));
+          if (isNativeAndroidPlatform()) {
+            cancelPendingNativeLoad(clientRequestIdRef.current);
+            syncNativePlaybackState(track, {
+              isPlaying: false,
+              streamUrl: '',
+              positionSec: 0,
+              durationSec: engineDurationRef.current,
+              lyricLine: '',
+              nextLyricLine: '',
+              lyricWord: '',
+              deviceLabel: engineDeviceLabelRef.current,
+              playSessionId: playSessionIdRef.current,
+              nextTrack: null,
+              nextStreamUrl: '',
+              force: true,
+            });
+          }
           const reason =
             finalError instanceof Error
               ? finalError.message
@@ -3270,6 +3323,7 @@ export default function App() {
       transitionMode: 'manual',
       direction: 1,
       bypassCache: true,
+      bypassCircuitBreaker: true,
       skipPrewarm: true,
       excludeUrls: failedUrls,
     });
@@ -3407,6 +3461,9 @@ export default function App() {
       startLockedTrackPlayback(track, effectOverride, 0, {
         transitionMode: 'manual',
         direction: 1,
+        bypassCache: true,
+        bypassCircuitBreaker: true,
+        skipPrewarm: true,
       });
     },
     [
@@ -5608,14 +5665,20 @@ export default function App() {
     return () => document.removeEventListener('visibilitychange', syncVisibility);
   }, []);
 
+  const hasActivePlaybackError = Boolean(
+    playbackError && currentTrack && playbackError.trackId === currentTrack.id
+  );
+  const uiIsLoading = hasActivePlaybackError ? false : engineState.isLoading;
+  const uiIsPlaying = hasActivePlaybackError ? false : engineState.isPlaying;
+
   return (
     <ErrorBoundary>
       <div className="relative h-[100dvh] w-full bg-[#000000] text-[#F4F4F5] flex flex-col overflow-hidden">
         {/* Dynamic Album Mesh Gradient breathing softly with 40-140Hz low bass */}
         <AmbientMeshGlow
           glowColor={currentTrack ? activeGlowColor : '#64748B'}
-          isPlaying={engineState.isPlaying}
-          isLoading={engineState.isLoading}
+          isPlaying={uiIsPlaying}
+          isLoading={uiIsLoading}
           variant="hero"
         />
         {/* Center-Locked Top Dynamic Island with Live Lyrics (shown only when a track is active) */}
@@ -5623,8 +5686,8 @@ export default function App() {
           {effectiveCapsule.showFloatingCapsule && !capsuleDismissedTemp && currentTrack && (
             <DynamicIsland
               currentTrack={currentTrack}
-              isPlaying={engineState.isPlaying}
-              isLoading={engineState.isLoading}
+              isPlaying={uiIsPlaying}
+              isLoading={uiIsLoading}
               effect={engineState.effect}
               deviceStatus={engineState.deviceStatus}
               glowColor={activeGlowColor}
@@ -5632,6 +5695,8 @@ export default function App() {
               matchedLyricDuration={activeMatchedLyricDuration}
               trackDuration={engineState.duration}
               showActiveLyrics={effectiveCapsule.showActiveLyricsInCapsule}
+              playbackError={playbackError}
+              onRetry={handleRetryCurrentTrack}
               onDismissTemporary={handleDismissCapsuleTemporary}
               onTogglePlay={handleTogglePlay}
               onNext={() => handleNextTrack(false)}
@@ -5686,8 +5751,9 @@ export default function App() {
                     eraTracks={eraTracks}
                     isEraLoading={isEraLoading}
                     currentTrack={currentTrack}
-                    isPlaying={engineState.isPlaying}
-                    isLoading={engineState.isLoading}
+                    isPlaying={uiIsPlaying}
+                    isLoading={uiIsLoading}
+                    playbackError={playbackError}
                     isHomeLoading={isHomeLoading}
                     isRefreshingHome={isRefreshingHome}
                     onRefreshHome={() => void refreshLiveHomeCharts('manual')}
@@ -5728,8 +5794,8 @@ export default function App() {
                     }
                     onClearHistory={() => setSearchHistory([])}
                     currentTrack={currentTrack}
-                    isPlaying={engineState.isPlaying}
-                    isLoading={engineState.isLoading}
+                    isPlaying={uiIsPlaying}
+                    isLoading={uiIsLoading}
                     likedTrackIds={likedTrackIds}
                     onToggleLike={handleToggleLike}
                     onPlayTrack={(track, list) => void handlePlayTrack(track, list)}
@@ -5755,8 +5821,8 @@ export default function App() {
                     playlists={playlists}
                     likedTracks={likedTracks}
                     currentTrack={currentTrack}
-                    isPlaying={engineState.isPlaying}
-                    isLoading={engineState.isLoading}
+                    isPlaying={uiIsPlaying}
+                    isLoading={uiIsLoading}
                     onCreatePlaylist={handleCreatePlaylist}
                     onRenamePlaylist={handleRenamePlaylist}
                     onDeletePlaylist={handleDeletePlaylist}
@@ -5788,13 +5854,21 @@ export default function App() {
               >
                 <MiniPlayer
                   track={currentTrack}
-                  isPlaying={engineState.isPlaying}
-                  isLoading={engineState.isLoading}
+                  isPlaying={uiIsPlaying}
+                  isLoading={uiIsLoading}
                   isPrepared={
-                    isNativeAndroid ? nativePlaybackFlags.isPrepared : !engineState.isLoading
+                    hasActivePlaybackError
+                      ? false
+                      : isNativeAndroid
+                      ? nativePlaybackFlags.isPrepared
+                      : !uiIsLoading
                   }
                   isBuffering={
-                    isNativeAndroid ? nativePlaybackFlags.isBuffering : engineState.isLoading
+                    hasActivePlaybackError
+                      ? false
+                      : isNativeAndroid
+                      ? nativePlaybackFlags.isBuffering
+                      : uiIsLoading
                   }
                   currentTime={displayTimeSec}
                   effect={engineState.effect}

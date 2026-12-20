@@ -59,6 +59,8 @@ const ALLOWED_AUDIO_HOST_SUFFIXES = [
   '.ggpht.com',
   '.googleusercontent.com',
   '.saavncdn.com',
+  '.soundcloud.cloud',
+  '.sndcdn.com',
 ];
 
 function isShortPreviewAudioUrl(rawUrl: string): boolean {
@@ -163,11 +165,13 @@ async function probeAudioStreamUrl(
     }
 
     const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    const isHlsPlaylist =
+      contentType.includes('mpegurl') || currentTarget.pathname.toLowerCase().includes('.m3u8');
     if (
       contentType.includes('text/html') ||
       contentType.includes('application/json') ||
       contentType.includes('application/xml') ||
-      contentType.includes('text/plain')
+      (!isHlsPlaylist && contentType.includes('text/plain'))
     ) {
       res.body?.cancel().catch(() => {});
       return { ok: false, status: 502, contentLength: 0 };
@@ -182,7 +186,7 @@ async function probeAudioStreamUrl(
       res.body?.cancel().catch(() => {});
       return { ok: false, status: 502, contentLength: 0 };
     }
-    if (Number.isFinite(totalBytes) && totalBytes > 0 && totalBytes < 4096) {
+    if (!isHlsPlaylist && Number.isFinite(totalBytes) && totalBytes > 0 && totalBytes < 4096) {
       res.body?.cancel().catch(() => {});
       return { ok: false, status: 502, contentLength: totalBytes };
     }
@@ -792,6 +796,72 @@ async function resolveOfficialStudioDurationServer(
   return Number.isFinite(durationHint) && durationHint > 45 ? Math.round(durationHint) : 0;
 }
 
+let cachedServerScClientId: { id: string; expiresAt: number } | null = null;
+let inFlightServerScClientId: Promise<string | null> | null = null;
+
+async function resolveServerSoundCloudClientId(): Promise<string | null> {
+  if (cachedServerScClientId && cachedServerScClientId.expiresAt > Date.now()) {
+    return cachedServerScClientId.id;
+  }
+  if (inFlightServerScClientId) return inFlightServerScClientId;
+  inFlightServerScClientId = (async () => {
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 2800);
+      let html = '';
+      try {
+        const res = await fetch('https://soundcloud.com', {
+          headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
+          signal: ctrl.signal,
+        });
+        if (res.ok) html = await res.text();
+      } finally {
+        clearTimeout(timer);
+      }
+      if (!html) return null;
+      const scriptUrls = Array.from(
+        html.matchAll(/https:\/\/a-v2\.sndcdn\.com\/assets\/[^"'\s>]+\.js/g)
+      )
+        .map((m) => m[0])
+        .reverse()
+        .slice(0, 6);
+      for (let i = 0; i < scriptUrls.length; i += 3) {
+        const batch = scriptUrls.slice(i, i + 3);
+        try {
+          const found = await Promise.any(
+            batch.map(async (u) => {
+              const c = new AbortController();
+              const t = setTimeout(() => c.abort(), 2500);
+              try {
+                const r = await fetch(u, { signal: c.signal });
+                if (!r.ok) throw new Error('SC JS fetch failed');
+                const js = await r.text();
+                const m = js.match(/client_id\s*[:=]\s*["']([a-zA-Z0-9]{24,40})["']/);
+                if (!m?.[1]) throw new Error('No client_id');
+                return m[1];
+              } finally {
+                clearTimeout(t);
+              }
+            })
+          );
+          if (found) {
+            cachedServerScClientId = { id: found, expiresAt: Date.now() + 24 * 60 * 60 * 1000 };
+            return found;
+          }
+        } catch {
+          // try next batch
+        }
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      inFlightServerScClientId = null;
+    }
+  })();
+  return inFlightServerScClientId;
+}
+
 async function resolveFullAudioStreams(
   query: string,
   titleHint: string,
@@ -1147,12 +1217,12 @@ async function resolveFullAudioStreams(
     ]);
 
   const resolveJioSaavnStreamCandidate = async (
-    officialDur: number
+    durPromise: Promise<number>
   ): Promise<{ urls: string[]; duration: number; vid: string } | null> => {
     const cleanQuery = [expectedArtist, expectedTitle].filter(Boolean).join(' ').trim() || query;
     if (!cleanQuery) return null;
     const saavnEndpoints = [
-      `https://saavn.dev/api/search/songs?query=${encodeURIComponent(cleanQuery)}&limit=5`,
+      `https://saavn.sumit.co/api/search/songs?query=${encodeURIComponent(cleanQuery)}&limit=5`,
       `https://jiosaavn-api-privatecvc2.vercel.app/search/songs?query=${encodeURIComponent(cleanQuery)}&limit=5`,
     ];
     try {
@@ -1169,7 +1239,8 @@ async function resolveFullAudioStreams(
                 downloadUrl?: Array<{ quality?: string; url?: string; link?: string }>;
               }>;
             };
-          }>(endpoint, RACE_TIMEOUT_MS);
+          }>(endpoint, 3500);
+          const officialDur = await durPromise;
           const list = Array.isArray(data?.data?.results) ? data.data.results : [];
           for (const item of list) {
             const songName = (item.name || '').trim();
@@ -1211,6 +1282,131 @@ async function resolveFullAudioStreams(
     }
   };
 
+  const resolveSoundCloudStreamCandidate = async (
+    durPromise: Promise<number>
+  ): Promise<{ urls: string[]; duration: number; vid: string } | null> => {
+    const cleanQuery = [expectedArtist, expectedTitle].filter(Boolean).join(' ').trim() || query;
+    if (!cleanQuery) return null;
+    try {
+      const clientId = await resolveServerSoundCloudClientId();
+      if (!clientId) return null;
+
+      const data = await fetchJsonWithTimeout<{
+        collection?: Array<{
+          id?: number;
+          title?: string;
+          duration?: number;
+          policy?: string;
+          user?: { username?: string };
+          media?: {
+            transcodings?: Array<{
+              url?: string;
+              format?: { protocol?: string; mime_type?: string };
+            }>;
+          };
+        }>;
+      }>(
+        `https://api-v2.soundcloud.com/search/tracks?q=${encodeURIComponent(
+          cleanQuery
+        )}&client_id=${encodeURIComponent(clientId)}&limit=10`,
+        3500
+      );
+      const officialDur = await durPromise;
+      const items = Array.isArray(data?.collection) ? data.collection : [];
+      const norm = (s: string) =>
+        s
+          .toLowerCase()
+          .replace(/[^a-z0-9\s]/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+      const targetTitleNorm = norm(expectedTitle);
+      const targetArtistNorm = norm(expectedArtist);
+      const rejectRe =
+        /\b(karaoke|instrumental|minus\s*one|no\s*vocals|cover|remix|sped\s*up|slowed|reverb|nightcore|8d|parody|tribute|live\s+at|acoustic\s+cover)\b/i;
+      const queryRequestsVariant = rejectRe.test(`${expectedTitle} ${expectedArtist}`);
+
+      const scored = items
+        .map((item) => {
+          const title = (item.title || '').trim();
+          const uploader = (item.user?.username || '').trim();
+          const durSec = Math.round(Number(item.duration || 0) / 1000);
+          if (!title || item.policy === 'SNIP' || durSec < 60) return null;
+          if (!queryRequestsVariant && rejectRe.test(title)) return null;
+          if (officialDur >= 60 && Math.abs(durSec - officialDur) > 18) return null;
+          const titleNorm = norm(title);
+          const combinedNorm = norm(`${title} ${uploader}`);
+          const strictScore = scoreStrictTrackMatch(expectedTitle, expectedArtist, title, uploader);
+          const titleMatch = Boolean(targetTitleNorm) && titleNorm.includes(targetTitleNorm);
+          const artistMatch = !targetArtistNorm || combinedNorm.includes(targetArtistNorm);
+          if (strictScore < 12 && !(titleMatch && artistMatch)) return null;
+          const hasProgressive = Boolean(
+            item.media?.transcodings?.some(
+              (t) =>
+                t?.format?.protocol === 'progressive' &&
+                (t.format?.mime_type || '').toLowerCase().includes('audio/mpeg')
+            )
+          );
+          const durPenalty = officialDur >= 60 ? Math.abs(durSec - officialDur) : 0;
+          return {
+            item,
+            durSec,
+            score: Math.max(strictScore, 15) + (hasProgressive ? 25 : 0) - durPenalty,
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => x !== null)
+        .sort((a, b) => b.score - a.score);
+
+      for (const cand of scored.slice(0, 3)) {
+        const transcodings = Array.isArray(cand.item.media?.transcodings)
+          ? cand.item.media.transcodings
+          : [];
+        const ordered = [
+          ...transcodings.filter(
+            (t) =>
+              t?.url &&
+              t.format?.protocol === 'progressive' &&
+              (t.format?.mime_type || '').toLowerCase().includes('audio/mpeg')
+          ),
+          ...transcodings.filter((t) => t?.url && t.format?.protocol === 'progressive'),
+          ...transcodings.filter(
+            (t) =>
+              t?.url &&
+              t.format?.protocol === 'hls' &&
+              (t.format?.mime_type || '').toLowerCase().includes('mp4a')
+          ),
+          ...transcodings.filter((t) => t?.url && t.format?.protocol === 'hls'),
+        ].filter(
+          (t) =>
+            t?.url &&
+            !t.url.toLowerCase().includes('/preview') &&
+            !t.url.toLowerCase().includes('snip')
+        );
+        for (const tr of ordered.slice(0, 2)) {
+          if (!tr?.url) continue;
+          const sep = tr.url.includes('?') ? '&' : '?';
+          const resolved = await fetchJsonWithTimeout<{ url?: string }>(
+            `${tr.url}${sep}client_id=${encodeURIComponent(clientId)}`,
+            2500
+          ).catch(() => null);
+          const finalUrl = (resolved?.url || '').replace(/^http:\/\//i, 'https://');
+          if (!finalUrl.startsWith('https://')) continue;
+          if (!isAllowedExternalAudioUrl(finalUrl)) continue;
+          const probe = await probeAudioStreamUrl(finalUrl, 2000);
+          if (probe.ok) {
+            return {
+              vid: `sc_${cand.item.id || 'stream'}`,
+              urls: [finalUrl],
+              duration: cand.durSec,
+            };
+          }
+        }
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  };
+
   const studioQueries = buildStudioStreamSearchQueries(expectedTitle, expectedArtist);
   const topicQuery = studioQueries[0] || query;
   const officialAudioQuery = studioQueries[2] || studioQueries[1] || topicQuery;
@@ -1219,16 +1415,54 @@ async function resolveFullAudioStreams(
   const verifiedVideoIds: string[] = [];
   let bestVerifiedStream: { urls: string[]; duration: number; vid: string } | null = null;
 
+  // Launch JioSaavn + SoundCloud immediately at t=0ms in parallel with officialDuration & tier1RawPool
+  const jioSaavnPromise = expectedTitle
+    ? resolveJioSaavnStreamCandidate(officialDurationPromise)
+    : Promise.resolve(null);
+  const soundCloudPromise = expectedTitle
+    ? resolveSoundCloudStreamCandidate(officialDurationPromise)
+    : Promise.resolve(null);
+
+  const fastWinnerPromise = Promise.any([
+    jioSaavnPromise.then((res) => {
+      if (!res) throw new Error('No JioSaavn match');
+      return res;
+    }),
+    soundCloudPromise.then((res) => {
+      if (!res) throw new Error('No SoundCloud match');
+      return res;
+    }),
+  ]).catch(() => null);
+
+  // If JioSaavn or SoundCloud wins fast, return immediately without waiting for slow Piped/Invidious pools
+  const fastDirectWinner = await fastWinnerPromise;
+  if (fastDirectWinner && fastDirectWinner.urls.length > 0) {
+    const resolvedOfficialDur = await Promise.race([
+      officialDurationPromise,
+      new Promise<number>((r) => setTimeout(() => r(hintDurationRounded), 150)),
+    ]);
+    const finalRes = {
+      urls: fastDirectWinner.urls,
+      videoIds: [fastDirectWinner.vid],
+      duration: fastDirectWinner.duration,
+      ...(resolvedOfficialDur > 20 ? { officialDuration: resolvedOfficialDur } : {}),
+    };
+    const cacheEntry = {
+      ...finalRes,
+      expiresAt: Date.now() + 15 * 60 * 1000,
+    };
+    for (const key of preCacheKeys) {
+      resolvedStreamCache.set(key, cacheEntry);
+    }
+    return finalRes;
+  }
+
   const [officialDuration, tier1RawPool] = await Promise.all([
     officialDurationPromise,
     query || studioQueries.length > 0
       ? collectRawPoolForQueries([topicQuery, officialAudioQuery], rejectedVideoIds)
       : Promise.resolve([] as RawCandidate[]),
   ]);
-
-  const jioSaavnPromise = expectedTitle
-    ? resolveJioSaavnStreamCandidate(officialDuration)
-    : Promise.resolve(null);
 
   const verifyBatchCandidatesFastRace = async (
     cands: Array<{ videoId: string; duration: number }>,
@@ -1238,13 +1472,11 @@ async function resolveFullAudioStreams(
       .filter((c) => !testedVideoIds.has(c.videoId) && !rejectedVideoIds.has(c.videoId))
       .slice(0, 5);
     if (queue.length === 0) {
-      return await jioSaavnPromise.catch(() => null);
+      return (await jioSaavnPromise.catch(() => null)) || (await soundCloudPromise.catch(() => null));
     }
 
     queue.forEach((c) => testedVideoIds.add(c.videoId));
 
-    // Race all candidate stream resolutions via Promise.any so the VERY FIRST probed full-track stream
-    // passing the strict ±4s studio duration filter returns immediately without waiting for slower nodes
     const tasks: Array<Promise<{ urls: string[]; duration: number; vid: string }>> = queue.map(async (c) => {
       const streamRes = await resolveCandidateStream(c.videoId, c.duration);
       if (streamRes.duration > 0 && streamRes.duration < 50) {
@@ -1283,6 +1515,12 @@ async function resolveFullAudioStreams(
         return res;
       })
     );
+    tasks.push(
+      soundCloudPromise.then((res) => {
+        if (!res) throw new Error('No SoundCloud match');
+        return res;
+      })
+    );
 
     try {
       return await Promise.any(tasks);
@@ -1298,7 +1536,8 @@ async function resolveFullAudioStreams(
 
   let matchedStream =
     (await verifyBatchCandidatesFastRace(tier1Candidates, HARD_MAX_DURATION_DIFF_SEC)) ||
-    (await jioSaavnPromise);
+    (await jioSaavnPromise) ||
+    (await soundCloudPromise);
   let tier2Candidates: Array<{ videoId: string; duration: number; score: number }> = [];
 
   // Tier 2 fallback ONLY when Tier 1 search yielded zero valid ±4s studio candidates (or all stream checks rejected on duration)

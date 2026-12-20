@@ -761,7 +761,7 @@ class SoundclubAudioEngine {
     const initialScale = this.getMasterVolumeScale();
     const el = new Audio();
     el.preload = 'auto';
-    if (id !== 'PLAIN') {
+    if (id !== 'PLAIN' && isNativeAndroidPlatform()) {
       el.crossOrigin = 'anonymous';
     }
     el.muted = false;
@@ -820,7 +820,7 @@ class SoundclubAudioEngine {
         !el.paused &&
         (this.wantsPlay || this.userIntentPlay) &&
         !this.hasStartedPlaybackForToken &&
-        cur >= slot.resumeAtSec + 0.2
+        cur > 0
       ) {
         this.hasStartedPlaybackForToken = true;
         this.introSeekResolvedForToken = true;
@@ -836,7 +836,7 @@ class SoundclubAudioEngine {
         this.clearStallWatchdog();
       }
       const prevDur = this.state.duration;
-      if (isActuallyPlaying) {
+      if (isActuallyPlaying || (!el.paused && cur > 0)) {
         this.state.currentTime = cur;
       }
       this.state.duration = dur;
@@ -926,13 +926,14 @@ class SoundclubAudioEngine {
         el.play()
           .then(() => {
             if (!isSlotCurrent()) return;
-            if (this.hasStartedPlaybackForToken || (el.currentTime || 0) >= slot.resumeAtSec + 0.2) {
+            if (!el.paused) {
               this.hasStartedPlaybackForToken = true;
               this.state.isPlaying = true;
               this.state.isLoading = false;
+              this.clearStallWatchdog();
               this.emit();
             } else {
-              this.scheduleStallReconnectWatchdog(slot.activeToken, el.currentTime || slot.resumeAtSec, 2500);
+              this.scheduleStallReconnectWatchdog(slot.activeToken, el.currentTime || slot.resumeAtSec, 3000);
             }
           })
           .catch((err) => {
@@ -956,8 +957,8 @@ class SoundclubAudioEngine {
       this.emit();
       this.scheduleStallReconnectWatchdog(slot.activeToken, el.currentTime || slot.resumeAtSec, timeoutMs);
     };
-    el.addEventListener('waiting', () => handleBufferingEvent(2500));
-    el.addEventListener('stalled', () => handleBufferingEvent(2500));
+    el.addEventListener('waiting', () => handleBufferingEvent(3000));
+    el.addEventListener('stalled', () => handleBufferingEvent(3000));
 
     el.addEventListener('play', () => {
       if (!isSlotCurrent()) {
@@ -968,11 +969,11 @@ class SoundclubAudioEngine {
       }
       el.muted = false;
       this.enforceSlotVolumeLock(slot);
-      if (this.hasStartedPlaybackForToken || (el.currentTime || 0) >= slot.resumeAtSec + 0.2) {
-        this.hasStartedPlaybackForToken = true;
-        this.state.isPlaying = true;
-        this.emit();
-      }
+      this.hasStartedPlaybackForToken = true;
+      this.state.isPlaying = true;
+      this.state.isLoading = false;
+      this.clearStallWatchdog();
+      this.emit();
     });
 
     el.addEventListener('playing', () => {
@@ -991,20 +992,13 @@ class SoundclubAudioEngine {
       } else {
         this.enforceSlotVolumeLock(slot);
       }
-      if (this.hasStartedPlaybackForToken || (el.currentTime || 0) >= slot.resumeAtSec + 0.2) {
-        this.clearStallWatchdog();
-        this.hasStartedPlaybackForToken = true;
-        this.introSeekResolvedForToken = true;
-        this.state.isPlaying = true;
-        this.state.isLoading = false;
-        this.startTrimAndOutroMonitor();
-        this.emit();
-      } else {
-        this.state.isLoading = true;
-        this.state.isPlaying = false;
-        this.scheduleStallReconnectWatchdog(slot.activeToken, el.currentTime || slot.resumeAtSec, 2500);
-        this.emit();
-      }
+      this.clearStallWatchdog();
+      this.hasStartedPlaybackForToken = true;
+      this.introSeekResolvedForToken = true;
+      this.state.isPlaying = true;
+      this.state.isLoading = false;
+      this.startTrimAndOutroMonitor();
+      this.emit();
     });
 
     el.addEventListener('pause', () => {
@@ -3853,27 +3847,22 @@ class SoundclubAudioEngine {
     this.reconnectInFlight = true;
     try {
       const currentRawUrl = this.currentUrls[this.urlIndex] || '';
-      // If active direct HTTPS stream stalled, automatically switch audio.src to /api/audio-proxy?url=...
-      // preserving exact currentTime via Range requests
+      // Prefer trying the next real candidate URL first before falling back to /api/audio-proxy?url=...
+      if (this.urlIndex + 1 < this.currentUrls.length) {
+        await this.tryLoadUrlAtIndex(this.urlIndex + 1, token, resumeSec);
+        return;
+      }
       if (
         this.isWebProxyOrigin() &&
         currentRawUrl.startsWith('https://') &&
         !currentRawUrl.startsWith('/api/audio-proxy')
       ) {
         const proxiedUrl = `/api/audio-proxy?url=${encodeURIComponent(currentRawUrl)}`;
-        const existingProxyIdx = this.currentUrls.indexOf(proxiedUrl, this.urlIndex + 1);
-        if (existingProxyIdx >= 0) {
-          await this.tryLoadUrlAtIndex(existingProxyIdx, token, resumeSec);
+        if (!this.currentUrls.includes(proxiedUrl)) {
+          this.currentUrls.push(proxiedUrl);
+          await this.tryLoadUrlAtIndex(this.currentUrls.length - 1, token, resumeSec);
           return;
         }
-        this.currentUrls.splice(this.urlIndex + 1, 0, proxiedUrl);
-        await this.tryLoadUrlAtIndex(this.urlIndex + 1, token, resumeSec);
-        return;
-      }
-
-      if (this.urlIndex + 1 < this.currentUrls.length) {
-        await this.tryLoadUrlAtIndex(this.urlIndex + 1, token, resumeSec);
-        return;
       }
 
       if (this.backupStreamResolver && this.currentTrackMeta && this.reconnectAttempts < 2) {
@@ -3937,7 +3926,8 @@ class SoundclubAudioEngine {
     this.urlIndex = index;
     const url = this.currentUrls[index];
 
-    const usePlainSlot = this.forcePlainUrl === url || isHlsStreamUrl(url);
+    const usePlainSlot =
+      !isNativeAndroidPlatform() || this.forcePlainUrl === url || isHlsStreamUrl(url);
 
     if (usePlainSlot) {
       if (this.activeChannelId !== 'PLAIN') {
@@ -3979,12 +3969,12 @@ class SoundclubAudioEngine {
           this.destroySlotHls(slot);
           el.pause();
           el.preload = 'auto';
-          if (slot.id === 'PLAIN') {
+          if (slot.id === 'PLAIN' || !isNativeAndroidPlatform()) {
             el.removeAttribute('crossorigin');
           } else {
             el.crossOrigin = 'anonymous';
           }
-          slot.awaitingMetadataIntroCheck = true;
+          slot.awaitingMetadataIntroCheck = false;
           if (url.startsWith('blob:')) {
             this.ownedBlobUrls.add(url);
           }
@@ -4060,23 +4050,6 @@ class SoundclubAudioEngine {
         return;
       }
 
-      // Wait briefly for loadedmetadata so firstLyricTime > 6 or resumeAtSec seeks BEFORE playback begins
-      if (el.readyState < 1 && slot.awaitingMetadataIntroCheck) {
-        await new Promise<void>((resolve) => {
-          let settled = false;
-          const done = () => {
-            if (settled) return;
-            settled = true;
-            el.removeEventListener('loadedmetadata', done);
-            el.removeEventListener('error', done);
-            window.clearTimeout(timer);
-            resolve();
-          };
-          const timer = window.setTimeout(done, 550);
-          el.addEventListener('loadedmetadata', done, { once: true });
-          el.addEventListener('error', done, { once: true });
-        });
-      }
       slot.awaitingMetadataIntroCheck = false;
       if (token !== this.activePlaybackToken) {
         this.stopAndResetSlot(slot);
@@ -4095,28 +4068,22 @@ class SoundclubAudioEngine {
         }
       }
 
-      // Start immediately only if already buffered; otherwise wait cleanly for single `canplay` event.
-      if (el.readyState >= 3) {
-        await el.play();
-        if (token !== this.activePlaybackToken) {
-          this.stopAndResetSlot(slot);
-          return;
-        }
-        if ((el.currentTime || 0) >= slot.resumeAtSec + 0.2) {
-          this.hasStartedPlaybackForToken = true;
-          this.state.isPlaying = true;
-          this.state.isLoading = false;
-        } else {
-          this.state.isLoading = true;
-          this.state.isPlaying = false;
-          this.scheduleStallReconnectWatchdog(token, el.currentTime || slot.resumeAtSec, 2500);
-        }
-        this.emit();
-      } else {
-        this.state.isLoading = true;
-        this.scheduleStallReconnectWatchdog(token, slot.resumeAtSec, 2500);
-        this.emit();
+      // Call play() immediately to preserve user-gesture continuity and avoid readyState deadlocks.
+      this.state.isLoading = true;
+      this.scheduleStallReconnectWatchdog(token, slot.resumeAtSec, 3000);
+      this.emit();
+      await el.play();
+      if (token !== this.activePlaybackToken) {
+        this.stopAndResetSlot(slot);
+        return;
       }
+      if (!el.paused) {
+        this.hasStartedPlaybackForToken = true;
+        this.state.isPlaying = true;
+        this.state.isLoading = false;
+        this.clearStallWatchdog();
+      }
+      this.emit();
     } catch (err) {
       if (token !== this.activePlaybackToken) return;
       if (err instanceof DOMException && err.name === 'AbortError' && !slot.el.error) {
