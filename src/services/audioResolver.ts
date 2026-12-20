@@ -33,6 +33,7 @@ export interface ResolvedAudioStream {
 export interface ResolveAudioOptions {
   trackId?: string;
   jiosaavnId?: string;
+  languageBucket?: string;
   expectedTitle?: string;
   expectedArtist?: string;
   expectedDurationSec?: number | null;
@@ -504,11 +505,38 @@ export function doesResolvedStreamMatchIdentity(
   return true;
 }
 
+export const SIGNED_URL_EXPIRY_SAFETY_BUFFER_SEC = 90;
+
+export function isSignedStreamUrlExpired(
+  rawUrl: string,
+  nowSec = Math.floor(Date.now() / 1000),
+  safetyBufferSec = SIGNED_URL_EXPIRY_SAFETY_BUFFER_SEC
+): boolean {
+  const clean = (rawUrl || '').trim();
+  if (!clean) return true;
+  const lower = clean.toLowerCase();
+  const isGoogleVideo =
+    lower.includes('googlevideo.com') || lower.includes('youtube.com/videoplayback');
+  const expireMatch = clean.match(/[?&]expire=([^&#]+)/i);
+  if (expireMatch) {
+    const parsedExpire = Number(decodeURIComponent(expireMatch[1] || ''));
+    if (!Number.isFinite(parsedExpire) || parsedExpire <= 0) {
+      return true;
+    }
+    return parsedExpire <= nowSec + safetyBufferSec;
+  }
+  if (isGoogleVideo) {
+    return true;
+  }
+  return false;
+}
+
 function isCacheableResolvedStream(stream: ResolvedAudioStream | null | undefined): boolean {
   if (!stream) return false;
   const urls = stream.candidateUrls?.length ? stream.candidateUrls : [stream.primaryUrl || stream.url];
   if (!urls || urls.length === 0 || !urls[0]) return false;
   if (urls.some((u) => !u || isPreviewAudioHostOrUrl(u))) return false;
+  if (isSignedStreamUrlExpired(urls[0])) return false;
   if (typeof stream.durationSec === 'number' && stream.durationSec > 0 && stream.durationSec < MIN_FULL_TRACK_DURATION_SEC) {
     return false;
   }
@@ -541,6 +569,8 @@ function readCachedResolvedStream(cacheKey: string, maxAgeMs?: number): Resolved
       return null;
     }
     if (!isCacheableResolvedStream(entry.stream)) {
+      delete parsed[cacheKey];
+      localStorage.setItem(STREAM_CACHE_STORAGE_KEY, JSON.stringify(parsed));
       return null;
     }
     memStreamCache.set(cacheKey, entry);
@@ -1955,10 +1985,29 @@ async function resolveFromInvidiousProxiedPool(
         setTimeout(() => resolve(INVIDIOUS_PROXIED_INSTANCES), 900)
       ),
     ]);
+    const ordered = rankProvidersByEwma(
+      instances.map((url) => ({ id: `inv:${url}`, url }))
+    ).slice(0, 4);
     return await Promise.any(
-      instances.slice(0, 4).map((instance) =>
-        resolveFromSingleInvidiousProxied(instance, query, preferredVideoId, opts)
-      )
+      ordered.map(async (item) => {
+        const startedAt = Date.now();
+        try {
+          const res = await resolveFromSingleInvidiousProxied(
+            item.url,
+            query,
+            preferredVideoId,
+            opts
+          );
+          recordProviderLatency(item.id, Date.now() - startedAt);
+          recordProviderSuccess(item.id);
+          return res;
+        } catch (err) {
+          if (!isAbortLikeError(err, opts?.signal)) {
+            recordProviderFailure(item.id, Date.now(), opts?.signal);
+          }
+          throw err;
+        }
+      })
     );
   } catch {
     return null;
@@ -2770,29 +2819,23 @@ async function resolveFromSoundCloud(
         return true;
       });
 
-      const resolvedUrls: string[] = [];
       for (const transcoding of uniqueTranscodings.slice(0, 2)) {
-        if (!transcoding?.url) continue;
+        if (!transcoding?.url || opts?.signal?.aborted) continue;
         const sep = transcoding.url.includes('?') ? '&' : '?';
         const resolved = await httpGetJson<{ url?: string }>(
           `${transcoding.url}${sep}client_id=${encodeURIComponent(clientId)}`,
-          2200,
+          1900,
           scHeaders,
           opts?.signal
         );
         const streamUrl = (resolved?.url || '').trim();
         if (
           !streamUrl.startsWith('http') ||
-          !isAudibleStreamCandidate(transcoding.format?.mime_type, streamUrl) ||
-          resolvedUrls.includes(streamUrl)
+          !isAudibleStreamCandidate(transcoding.format?.mime_type, streamUrl)
         ) {
           continue;
         }
-        resolvedUrls.push(streamUrl);
-      }
-
-      if (resolvedUrls.length > 0) {
-        return buildResolvedStream(resolvedUrls, 'soundcloud', cand.durSec, scHeaders);
+        return buildResolvedStream([streamUrl], 'soundcloud', cand.durSec, scHeaders);
       }
     }
 
@@ -2967,10 +3010,29 @@ async function resolveFromPipedPool(
   opts?: ResolveAudioOptions
 ): Promise<ResolvedAudioStream | null> {
   try {
+    const ordered = rankProvidersByEwma(
+      PIPED_INSTANCES.map((url) => ({ id: `piped:${url}`, url }))
+    );
     return await Promise.any(
-      PIPED_INSTANCES.map((instance) =>
-        resolveFromSinglePipedInstance(instance, query, preferredVideoId, opts)
-      )
+      ordered.map(async (item) => {
+        const startedAt = Date.now();
+        try {
+          const res = await resolveFromSinglePipedInstance(
+            item.url,
+            query,
+            preferredVideoId,
+            opts
+          );
+          recordProviderLatency(item.id, Date.now() - startedAt);
+          recordProviderSuccess(item.id);
+          return res;
+        } catch (err) {
+          if (!isAbortLikeError(err, opts?.signal)) {
+            recordProviderFailure(item.id, Date.now(), opts?.signal);
+          }
+          throw err;
+        }
+      })
     );
   } catch {
     return null;
@@ -2991,10 +3053,7 @@ async function resolveFromJioSaavn(
     if (!searchQuery || opts?.signal?.aborted) return null;
 
     const cleanJioId = (opts?.jiosaavnId || '').trim();
-    const endpoints = [
-      ...(cleanJioId
-        ? [`https://saavn.sumit.co/api/songs/${encodeURIComponent(cleanJioId)}`]
-        : []),
+    const searchEndpoints = [
       `https://saavn.sumit.co/api/search/songs?query=${encodeURIComponent(searchQuery)}&limit=5`,
       `https://jiosaavn-api-privatecvc2.vercel.app/search/songs?query=${encodeURIComponent(searchQuery)}`,
     ];
@@ -3012,9 +3071,104 @@ async function resolveFromJioSaavn(
       results?: SaavnSongItem[];
     };
 
+    const parseSaavnBest = (payload: SaavnResponse | null): ResolvedAudioStream | null => {
+      if (!payload) return null;
+      const list = Array.isArray(payload.data)
+        ? payload.data
+        : Array.isArray(payload.data?.results)
+        ? payload.data.results
+        : Array.isArray(payload.results)
+        ? payload.results
+        : [];
+      const localEntries: Array<{ urls: string[]; durSec: number; score: number }> = [];
+      for (const item of list) {
+        const songName = (item.name || item.title || '').trim();
+        const artistName =
+          item.artists?.primary?.map((a) => a.name).filter(Boolean).join(', ') ||
+          item.primaryArtists ||
+          '';
+        const durSec = Math.round(Number(item.duration || 0));
+        if (!songName || durSec < MIN_FULL_TRACK_DURATION_SEC || durSec > MAX_FULL_TRACK_DURATION_SEC) {
+          continue;
+        }
+        if (
+          !isValidStudioMatch(
+            songName,
+            durSec,
+            requestedTitle,
+            opts?.expectedDurationSec,
+            opts?.category,
+            artistName,
+            opts?.expectedArtist
+          )
+        ) {
+          continue;
+        }
+        const officialScore = evaluateOfficialArtistAndCover(
+          songName,
+          artistName,
+          requestedTitle,
+          opts?.expectedArtist,
+          opts?.category
+        );
+        if (officialScore < 0) continue;
+        const minSaavnKbps = meteredNetworkMode ? 96 : 128;
+        const rankSaavnKbps = (qNum: number): number => {
+          if (meteredNetworkMode) {
+            if (qNum === 96) return 400;
+            if (qNum === 128) return 320;
+            if (qNum === 160) return 260;
+            if (qNum === 320) return 100;
+            return 200;
+          }
+          if (qNum === 160) return 340;
+          if (qNum === 128) return 280;
+          if (qNum === 320) return 220;
+          return 150;
+        };
+        const urls = Array.from(
+          new Set(
+            (item.downloadUrl || [])
+              .map((d) => ({
+                url: (d?.url || d?.link || '').trim().replace(/^http:\/\//i, 'https://'),
+                qNum: Number((d?.quality || '').replace(/\D+/g, '')) || 0,
+              }))
+              .filter(
+                (d) =>
+                  d.url.startsWith('https://') &&
+                  (d.qNum === 0 || d.qNum >= minSaavnKbps) &&
+                  isAudibleStreamCandidate(undefined, d.url)
+              )
+              .sort((a, b) => rankSaavnKbps(b.qNum) - rankSaavnKbps(a.qNum))
+              .map((d) => d.url)
+          )
+        ).slice(0, 4);
+        if (urls.length > 0) {
+          localEntries.push({ urls, durSec, score: officialScore });
+        }
+      }
+      localEntries.sort((a, b) => b.score - a.score);
+      const best = localEntries[0];
+      if (best && best.urls.length > 0) {
+        return buildResolvedStream(best.urls, 'jiosaavn', best.durSec, { 'User-Agent': WEB_USER_AGENT });
+      }
+      return null;
+    };
+
+    if (cleanJioId) {
+      const directRes = await httpGetJson<SaavnResponse>(
+        `https://saavn.sumit.co/api/songs/${encodeURIComponent(cleanJioId)}`,
+        1500,
+        {},
+        opts?.signal
+      ).catch(() => null);
+      const directWinner = parseSaavnBest(directRes);
+      if (directWinner) return directWinner;
+    }
+
     const responses = await Promise.allSettled(
-      endpoints.map((ep) =>
-        httpGetJson<SaavnResponse>(ep, PATH_STEP_TIMEOUT_MS, {}, opts?.signal)
+      searchEndpoints.map((ep) =>
+        httpGetJson<SaavnResponse>(ep, 1800, {}, opts?.signal)
       )
     );
 
@@ -3303,12 +3457,54 @@ const SOURCE_PRIORITY: Record<ResolvedAudioSource, number> = {
   netease: 6,
 };
 
-const PHASE_1_RACE_TIMEOUT_MS = 2200;
-const PHASE_2_RACE_TIMEOUT_MS = 3000;
+const PHASE_1_RACE_TIMEOUT_MS = 2000;
+const PHASE_2_RACE_TIMEOUT_MS = 2600;
 export const PROVIDER_CIRCUIT_COOLDOWN_MS = 5 * 60 * 1000;
 const PROVIDER_CIRCUIT_FAILURE_THRESHOLD = 2;
 
 const providerCircuitState = new Map<string, { failures: number; openUntilMs: number }>();
+const providerEwmaLatencyMs = new Map<string, number>();
+
+export function recordProviderLatency(provider: string, durationMs: number): void {
+  const key = (provider || '').trim().toLowerCase();
+  if (!key || !Number.isFinite(durationMs) || durationMs <= 0) return;
+  const clamped = Math.max(20, Math.min(10000, durationMs));
+  const prev = providerEwmaLatencyMs.get(key);
+  const next = prev === undefined ? clamped : Math.round(prev * 0.7 + clamped * 0.3);
+  providerEwmaLatencyMs.set(key, next);
+}
+
+export function getProviderEwmaLatencyMs(provider: string): number {
+  const key = (provider || '').trim().toLowerCase();
+  return (key && providerEwmaLatencyMs.get(key)) || 1200;
+}
+
+export function rankProvidersByEwma<T extends { id: string }>(items: T[]): T[] {
+  return [...items].sort((a, b) => {
+    const aOpen = isProviderCircuitOpen(a.id) ? 1 : 0;
+    const bOpen = isProviderCircuitOpen(b.id) ? 1 : 0;
+    if (aOpen !== bOpen) return aOpen - bOpen;
+    return getProviderEwmaLatencyMs(a.id) - getProviderEwmaLatencyMs(b.id);
+  });
+}
+
+export function getOrderedPhase1Providers(
+  languageBucket?: string,
+  isDjOrRemix = false
+): Array<'youtube_innertube' | 'soundcloud' | 'jiosaavn'> {
+  const bucket = (languageBucket || '').trim().toLowerCase();
+  const isAsiaOrLocal =
+    isDjOrRemix ||
+    bucket === 'indo' ||
+    bucket === 'daerah' ||
+    bucket === 'dj_edm_jj' ||
+    bucket === 'japan' ||
+    bucket === 'korea';
+  if (isAsiaOrLocal) {
+    return ['youtube_innertube', 'soundcloud', 'jiosaavn'];
+  }
+  return ['jiosaavn', 'youtube_innertube'];
+}
 
 export function isProviderCircuitOpen(provider: string, nowMs = Date.now()): boolean {
   const key = (provider || '').trim().toLowerCase();
@@ -3498,6 +3694,7 @@ export async function resolveAudioStreamMultiSource(
         if (isProviderCircuitOpen(label)) {
           throw new Error(`${label} circuit open`);
         }
+        const reqStartedAt = Date.now();
         let res: ResolvedAudioStream | null = null;
         try {
           res = await fn();
@@ -3531,6 +3728,7 @@ export async function resolveAudioStreamMultiSource(
         ) {
           throw new Error(`${label} stream shorter than ${MIN_FULL_TRACK_DURATION_SEC}s`);
         }
+        recordProviderLatency(label, Date.now() - reqStartedAt);
         recordProviderSuccess(label);
         return stampIdentity(
           buildResolvedStream(
@@ -3570,27 +3768,28 @@ export async function resolveAudioStreamMultiSource(
       };
       let winner: ResolvedAudioStream | null = null;
       try {
-        const phase1Racers = [
-          requireWinner(
-            () => resolveFromYouTubeInnerTube(searchQuery, preferredVideoId, phase1Opts),
-            'youtube_innertube',
-            phase1Ctrl.signal
-          ),
-          requireWinner(
+        const phase1Ids = getOrderedPhase1Providers(options?.languageBucket, intent.isDjOrRemix);
+        const phase1Racers = phase1Ids.map((id) => {
+          if (id === 'youtube_innertube') {
+            return requireWinner(
+              () => resolveFromYouTubeInnerTube(searchQuery, preferredVideoId, phase1Opts),
+              'youtube_innertube',
+              phase1Ctrl.signal
+            );
+          }
+          if (id === 'soundcloud') {
+            return requireWinner(
+              () => resolveFromSoundCloud(searchQuery, phase1Opts),
+              'soundcloud',
+              phase1Ctrl.signal
+            );
+          }
+          return requireWinner(
             () => resolveFromJioSaavn(searchQuery, phase1Opts),
             'jiosaavn',
             phase1Ctrl.signal
-          ),
-          ...(intent.isDjOrRemix
-            ? [
-                requireWinner(
-                  () => resolveFromSoundCloud(searchQuery, phase1Opts),
-                  'soundcloud',
-                  phase1Ctrl.signal
-                ),
-              ]
-            : []),
-        ];
+          );
+        });
         winner = await withTimeout(
           Promise.any(phase1Racers),
           PHASE_1_RACE_TIMEOUT_MS,

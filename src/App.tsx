@@ -709,6 +709,9 @@ export default function App() {
         if (typeof document !== 'undefined' && document.hidden) {
           return;
         }
+        if (isPriorityAudioLoadingRef.current) {
+          return;
+        }
         const staleMs =
           reason === 'resume' ? LIVE_HOME_RESUME_STALE_MS : LIVE_HOME_FOREGROUND_STALE_MS;
         if (existing && now - existing.fetchedAt < staleMs) {
@@ -1434,7 +1437,44 @@ export default function App() {
   const skipDebounceTimerRef = useRef<number | null>(null);
   const lyricsDebounceTimerRef = useRef<number | null>(null);
   const queueDebounceTimerRef = useRef<number | null>(null);
+  const priorityAudioSafetyTimerRef = useRef<number | null>(null);
+  const priorityAudioConfirmTimerRef = useRef<number | null>(null);
+  const isPriorityAudioLoadingRef = useRef<boolean>(false);
+  const [isPriorityAudioLoading, setIsPriorityAudioLoading] = useState<boolean>(false);
   const lastTrackDispatchAtRef = useRef(0);
+  const prewarmedVisibleIdsRef = useRef<Set<string>>(new Set());
+
+  const beginPriorityAudioLoading = useCallback(() => {
+    isPriorityAudioLoadingRef.current = true;
+    setIsPriorityAudioLoading(true);
+    if (priorityAudioConfirmTimerRef.current !== null) {
+      window.clearTimeout(priorityAudioConfirmTimerRef.current);
+      priorityAudioConfirmTimerRef.current = null;
+    }
+    if (priorityAudioSafetyTimerRef.current !== null) {
+      window.clearTimeout(priorityAudioSafetyTimerRef.current);
+    }
+    priorityAudioSafetyTimerRef.current = window.setTimeout(() => {
+      priorityAudioSafetyTimerRef.current = null;
+      isPriorityAudioLoadingRef.current = false;
+      setIsPriorityAudioLoading(false);
+    }, 3500);
+  }, []);
+
+  const endPriorityAudioLoading = useCallback(() => {
+    if (priorityAudioSafetyTimerRef.current !== null) {
+      window.clearTimeout(priorityAudioSafetyTimerRef.current);
+      priorityAudioSafetyTimerRef.current = null;
+    }
+    if (priorityAudioConfirmTimerRef.current !== null) {
+      window.clearTimeout(priorityAudioConfirmTimerRef.current);
+      priorityAudioConfirmTimerRef.current = null;
+    }
+    if (isPriorityAudioLoadingRef.current) {
+      isPriorityAudioLoadingRef.current = false;
+      setIsPriorityAudioLoading(false);
+    }
+  }, []);
   const streamResolvedAtRef = useRef<Map<string, number>>(new Map());
   const freshStreamRecoveryInFlightRef = useRef<string | null>(null);
   const mainScrollRef = useRef<HTMLElement | null>(null);
@@ -1465,6 +1505,12 @@ export default function App() {
       }
       if (queueDebounceTimerRef.current !== null) {
         window.clearTimeout(queueDebounceTimerRef.current);
+      }
+      if (priorityAudioSafetyTimerRef.current !== null) {
+        window.clearTimeout(priorityAudioSafetyTimerRef.current);
+      }
+      if (priorityAudioConfirmTimerRef.current !== null) {
+        window.clearTimeout(priorityAudioConfirmTimerRef.current);
       }
       if (audioToastTimerRef.current !== null) {
         window.clearTimeout(audioToastTimerRef.current);
@@ -2262,6 +2308,9 @@ export default function App() {
       if (!allowWhenHidden && typeof document !== 'undefined' && document.hidden) {
         return Promise.resolve();
       }
+      if (!allowWhenHidden && isPriorityAudioLoadingRef.current) {
+        return Promise.resolve();
+      }
 
       const chainedSeed =
         selectNextRadioSeedTrack(seedTrack, [
@@ -2550,6 +2599,7 @@ export default function App() {
         window.clearTimeout(lyricsDebounceTimerRef.current);
         lyricsDebounceTimerRef.current = null;
       }
+      beginPriorityAudioLoading();
       const prevClientReqId = clientRequestIdRef.current;
       const clientReqId = ++clientRequestIdRef.current;
       if (isNativeAndroidPlatform() && prevTrack && prevTrack.id !== track.id) {
@@ -2699,71 +2749,78 @@ export default function App() {
           );
         } else {
           lyricsReadyPromise = new Promise<number>((resolveLyrics) => {
-            if (lyricsDebounceTimerRef.current !== null) {
-              window.clearTimeout(lyricsDebounceTimerRef.current);
-            }
-            lyricsDebounceTimerRef.current = window.setTimeout(() => {
-              lyricsDebounceTimerRef.current = null;
-              if (
-                requestGen !== playGenerationRef.current ||
-                lyricsController.signal.aborted ||
-                controller.signal.aborted ||
-                sessionId !== playSessionIdRef.current ||
-                currentTrackRef.current?.id !== track.id
-              ) {
-                resolveLyrics(0);
-                return;
+            const scheduleLyricsAttempt = (delayMs: number) => {
+              if (lyricsDebounceTimerRef.current !== null) {
+                window.clearTimeout(lyricsDebounceTimerRef.current);
               }
-              void fetchTrackLyrics(
-                track.title,
-                track.artist,
-                lyricsController.signal,
-                track.officialDuration || track.duration,
-                initialIntroSkipSec,
-                { trackId: track.id }
-              )
-                .then((res) => {
-                  if (
-                    requestGen === playGenerationRef.current &&
-                    !lyricsController.signal.aborted &&
-                    !controller.signal.aborted &&
-                    sessionId === playSessionIdRef.current &&
-                    currentTrackRef.current?.id === track.id
-                  ) {
-                    const postResolveShift = extractIntroSkipSec(
-                      currentTrackRef.current?.skipSegments
-                    );
-                    const finalRes =
-                      postResolveShift > 0.25 && initialIntroSkipSec <= 0.25
-                        ? shiftLyricsByIntroSkip(res, postResolveShift)
-                        : res;
-                    appliedIntroShift = Math.max(initialIntroSkipSec, postResolveShift);
-                    activeTrackLyricsRef.current = finalRes.syncedLines || [];
-                    setActiveTrackLyrics(finalRes.syncedLines || []);
-                    setActiveMatchedLyricDuration(finalRes.matchedDuration);
-                    const resolvedOfficialDur =
-                      track.officialDuration && track.officialDuration > 45
-                        ? track.officialDuration
-                        : finalRes.matchedDuration && finalRes.matchedDuration > 45
-                        ? finalRes.matchedDuration
-                        : undefined;
-                    soundclubEngine.setTrackLyricBounds(
-                      track.id,
-                      extractLyricBoundaryTimes(finalRes),
-                      sessionId,
-                      finalRes.syncedLines,
-                      resolvedOfficialDur
-                    );
-                    if (finalRes.matchedDuration && finalRes.matchedDuration > 45) {
-                      lockedLyricDuration = finalRes.matchedDuration;
-                      resolveLyrics(finalRes.matchedDuration);
-                      return;
-                    }
-                  }
+              lyricsDebounceTimerRef.current = window.setTimeout(() => {
+                lyricsDebounceTimerRef.current = null;
+                if (
+                  requestGen !== playGenerationRef.current ||
+                  lyricsController.signal.aborted ||
+                  controller.signal.aborted ||
+                  sessionId !== playSessionIdRef.current ||
+                  currentTrackRef.current?.id !== track.id
+                ) {
                   resolveLyrics(0);
-                })
-                .catch(() => resolveLyrics(0));
-            }, 250);
+                  return;
+                }
+                if (isPriorityAudioLoadingRef.current) {
+                  scheduleLyricsAttempt(200);
+                  return;
+                }
+                void fetchTrackLyrics(
+                  track.title,
+                  track.artist,
+                  lyricsController.signal,
+                  track.officialDuration || track.duration,
+                  initialIntroSkipSec,
+                  { trackId: track.id }
+                )
+                  .then((res) => {
+                    if (
+                      requestGen === playGenerationRef.current &&
+                      !lyricsController.signal.aborted &&
+                      !controller.signal.aborted &&
+                      sessionId === playSessionIdRef.current &&
+                      currentTrackRef.current?.id === track.id
+                    ) {
+                      const postResolveShift = extractIntroSkipSec(
+                        currentTrackRef.current?.skipSegments
+                      );
+                      const finalRes =
+                        postResolveShift > 0.25 && initialIntroSkipSec <= 0.25
+                          ? shiftLyricsByIntroSkip(res, postResolveShift)
+                          : res;
+                      appliedIntroShift = Math.max(initialIntroSkipSec, postResolveShift);
+                      activeTrackLyricsRef.current = finalRes.syncedLines || [];
+                      setActiveTrackLyrics(finalRes.syncedLines || []);
+                      setActiveMatchedLyricDuration(finalRes.matchedDuration);
+                      const resolvedOfficialDur =
+                        track.officialDuration && track.officialDuration > 45
+                          ? track.officialDuration
+                          : finalRes.matchedDuration && finalRes.matchedDuration > 45
+                          ? finalRes.matchedDuration
+                          : undefined;
+                      soundclubEngine.setTrackLyricBounds(
+                        track.id,
+                        extractLyricBoundaryTimes(finalRes),
+                        sessionId,
+                        finalRes.syncedLines,
+                        resolvedOfficialDur
+                      );
+                      if (finalRes.matchedDuration && finalRes.matchedDuration > 45) {
+                        lockedLyricDuration = finalRes.matchedDuration;
+                        resolveLyrics(finalRes.matchedDuration);
+                        return;
+                      }
+                    }
+                    resolveLyrics(0);
+                  })
+                  .catch(() => resolveLyrics(0));
+              }, delayMs);
+            };
+            scheduleLyricsAttempt(250);
           });
         }
 
@@ -3059,7 +3116,8 @@ export default function App() {
           if (
             prevDna.languageBucket !== nextDna.languageBucket ||
             prevDna.formatMode !== nextDna.formatMode ||
-            (prevDna.languageBucket === 'daerah' && prevDna.subRegion !== nextDna.subRegion)
+            (prevDna.languageBucket === 'daerah' && prevDna.subRegion !== nextDna.subRegion) ||
+            (prevDna.languageBucket === 'dj_edm_jj' && prevDna.originHint !== nextDna.originHint)
           ) {
             flushDiscoveryStateForBucketPivot(true);
           }
@@ -3074,11 +3132,15 @@ export default function App() {
           ...homeTracksRef.current,
           ...likedTracksRef.current,
           ...starterPool,
-        ].filter(
-          (t) =>
-            classifyTrackDNA(t).languageBucket === seedBucket &&
+        ].filter((t) => {
+          const d = classifyTrackDNA(t);
+          return (
+            seedBucket !== 'unknown' &&
+            d.languageBucket === seedBucket &&
+            d.confidence >= 0.65 &&
             isHitQualityRadioTrack(t, track)
-        );
+          );
+        });
         const smartQueueRaw = buildCohesiveSmartQueue(
           track,
           rawPool,
@@ -3170,6 +3232,8 @@ export default function App() {
         mood?: string;
         energyLevel?: number;
         smartScore?: number;
+        era?: string;
+        bucketConfidence?: number;
       }> = [];
       const results: Array<{
         track: Track;
@@ -3178,6 +3242,8 @@ export default function App() {
         mood?: string;
         energyLevel?: number;
         smartScore?: number;
+        era?: string;
+        bucketConfidence?: number;
       } | null> = new Array(upcomingTracks.length).fill(null);
       let cursor = 0;
       const workerCount = Math.min(2, upcomingTracks.length);
@@ -3227,6 +3293,8 @@ export default function App() {
               mood: dna.mood,
               energyLevel: dna.energyLevel,
               smartScore: scoreBreakdown.total >= 0 ? scoreBreakdown.total : undefined,
+              era: dna.era || undefined,
+              bucketConfidence: dna.confidence,
             };
           } catch {
             // silently discard unresolvable track
@@ -3264,10 +3332,78 @@ export default function App() {
     refreshUpcomingQueueStreamsRef.current = refreshUpcomingQueueStreams;
   }, [refreshUpcomingQueueStreams]);
 
+  // Release startup priority audio gate 600ms after PLAYING is confirmed advancing
+  useEffect(() => {
+    if (!isPriorityAudioLoading) return;
+    if (!engineState.isPlaying || engineState.isLoading) {
+      if (priorityAudioConfirmTimerRef.current !== null) {
+        window.clearTimeout(priorityAudioConfirmTimerRef.current);
+        priorityAudioConfirmTimerRef.current = null;
+      }
+      return;
+    }
+    if (priorityAudioConfirmTimerRef.current === null) {
+      priorityAudioConfirmTimerRef.current = window.setTimeout(() => {
+        priorityAudioConfirmTimerRef.current = null;
+        endPriorityAudioLoading();
+      }, 600);
+    }
+  }, [engineState.isPlaying, engineState.isLoading, isPriorityAudioLoading, endPriorityAudioLoading]);
+
+  // Idle zero-byte metadata URL pre-warming for top 3 visible Beranda / Cari tracks (JSON only, concurrency=1, Data Saver aware)
+  useEffect(() => {
+    if (isPriorityAudioLoading) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
+    if (typeof navigator !== 'undefined') {
+      if (navigator.onLine === false) return;
+      const conn = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
+      if (conn?.saveData === true) return;
+    }
+    const visibleSource =
+      activeTab === 'cari' && searchResults.length > 0
+        ? searchResults
+        : [
+            ...(personalizedShelves.topShelfTracks || []),
+            ...homeTracks,
+            ...youtubeTrendingTracks,
+          ];
+    const topCandidates = deduplicateTracks(visibleSource)
+      .filter((t) => t && t.source !== 'local' && !prewarmedVisibleIdsRef.current.has(t.id) && !getCachedPlayableTrack(t))
+      .slice(0, 3);
+    if (topCandidates.length === 0) return;
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      if (controller.signal.aborted || isPriorityAudioLoadingRef.current) return;
+      void (async () => {
+        for (const cand of topCandidates) {
+          if (controller.signal.aborted || isPriorityAudioLoadingRef.current) return;
+          if (typeof document !== 'undefined' && document.hidden) return;
+          prewarmedVisibleIdsRef.current.add(cand.id);
+          await prewarmNextTrackMetadataOnly(cand, controller.signal);
+        }
+      })();
+    }, 900);
+
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [
+    activeTab,
+    searchResults,
+    homeTracks,
+    youtubeTrendingTracks,
+    personalizedShelves.topShelfTracks,
+    isPriorityAudioLoading,
+  ]);
+
   // Pre-resolve up to 6 upcoming tracks sequentially (metadata-only, 0 audio bytes downloaded)
   // so background auto-advance survives long screen-off listening without WebView timers
   useEffect(() => {
-    if (!currentTrack || !engineState.isPlaying || engineState.isLoading) return;
+    if (!currentTrack || !engineState.isPlaying || engineState.isLoading || isPriorityAudioLoading) {
+      return;
+    }
     if (typeof document !== 'undefined' && document.hidden) return;
 
     const controller = new AbortController();
@@ -3275,10 +3411,10 @@ export default function App() {
     let fallbackTimer: number | null = null;
 
     const startTimer = window.setTimeout(() => {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || isPriorityAudioLoadingRef.current) return;
       if (typeof document !== 'undefined' && document.hidden) return;
       const runPrewarm = () => {
-        if (controller.signal.aborted || isAppIdlePaused()) return;
+        if (controller.signal.aborted || isAppIdlePaused() || isPriorityAudioLoadingRef.current) return;
         void refreshUpcomingQueueStreams(currentTrack, queueRef.current, controller.signal);
       };
 
@@ -3306,7 +3442,13 @@ export default function App() {
         win.cancelIdleCallback?.(idleHandle);
       }
     };
-  }, [currentTrack?.id, engineState.isPlaying, engineState.isLoading, refreshUpcomingQueueStreams]);
+  }, [
+    currentTrack?.id,
+    engineState.isPlaying,
+    engineState.isLoading,
+    isPriorityAudioLoading,
+    refreshUpcomingQueueStreams,
+  ]);
 
   const handleTogglePlay = useCallback(() => {
     if (skipDebounceTimerRef.current !== null || soundclubEngine.isTrackLoading()) {
@@ -5180,6 +5322,7 @@ export default function App() {
   }));
 
   useEffect(() => {
+    if (isPriorityAudioLoading) return;
     const nextTimer = window.setTimeout(() => {
       setSettledGlowTrack({
         id: currentTrack?.id,
@@ -5188,7 +5331,7 @@ export default function App() {
       });
     }, 250);
     return () => window.clearTimeout(nextTimer);
-  }, [currentTrack?.id, currentTrack?.artworkUrl, currentTrack?.fallbackColor]);
+  }, [currentTrack?.id, currentTrack?.artworkUrl, currentTrack?.fallbackColor, isPriorityAudioLoading]);
 
   const activeGlowColor = useAdaptiveGlowColor(
     settledGlowTrack.artworkUrl,

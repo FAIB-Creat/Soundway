@@ -41,7 +41,11 @@ import {
   isHomePersonalizationEligible,
   type TasteProfileState,
 } from './tasteProfileService';
-import { isValidStudioMatch, resolveAudioStreamMultiSource } from './audioResolver';
+import {
+  isSignedStreamUrlExpired,
+  isValidStudioMatch,
+  resolveAudioStreamMultiSource,
+} from './audioResolver';
 
 export type HomeEraId =
   | 'terkini_2026'
@@ -289,13 +293,23 @@ function getValidCachedStreamEntry(track: Pick<Track, 'id' | 'title' | 'artist'>
   const now = Date.now();
   const byId = streamCache.get(track.id);
   if (byId) {
-    if (byId.expiresAt > now && !isNonAudioStreamCandidate(undefined, byId.streamUrl)) return byId;
+    if (
+      byId.expiresAt > now &&
+      !isNonAudioStreamCandidate(undefined, byId.streamUrl) &&
+      !isSignedStreamUrlExpired(byId.streamUrl)
+    ) {
+      return byId;
+    }
     deleteStreamCacheKey(track.id);
   }
   const keyByTitle = getTrackCacheKey(track);
   const byTitle = streamCache.get(keyByTitle);
   if (byTitle) {
-    if (byTitle.expiresAt > now && !isNonAudioStreamCandidate(undefined, byTitle.streamUrl)) {
+    if (
+      byTitle.expiresAt > now &&
+      !isNonAudioStreamCandidate(undefined, byTitle.streamUrl) &&
+      !isSignedStreamUrlExpired(byTitle.streamUrl)
+    ) {
       return byTitle;
     }
     deleteStreamCacheKey(keyByTitle);
@@ -6742,6 +6756,7 @@ async function resolveTrackInternal(
         collectedVideoIds[0] || (track.source === 'piped' ? track.pipedVideoId : undefined),
         {
           ...(track.jiosaavnId ? { jiosaavnId: track.jiosaavnId } : {}),
+          languageBucket: classifyTrackDNA(track).languageBucket,
           expectedTitle: track.title,
           expectedArtist: track.artist,
           expectedDurationSec: targetDuration,
@@ -6871,6 +6886,7 @@ async function resolveTrackInternal(
         collectedVideoIds[0] || (track.source === 'piped' ? track.pipedVideoId : undefined),
         {
           ...(track.jiosaavnId ? { jiosaavnId: track.jiosaavnId } : {}),
+          languageBucket: classifyTrackDNA(track).languageBucket,
           expectedTitle: track.title,
           expectedArtist: track.artist,
           expectedDurationSec: targetDurForFallback,
@@ -7035,6 +7051,8 @@ export async function resolveFreshBackupStreams(
     `${track.title} ${track.artist}`.trim(),
     candidateVideoIds[0],
     {
+      ...(track.jiosaavnId ? { jiosaavnId: track.jiosaavnId } : {}),
+      languageBucket: classifyTrackDNA(track).languageBucket,
       expectedTitle: track.title,
       expectedArtist: track.artist,
       expectedDurationSec: officialDuration || (track.duration > 20 ? Math.round(track.duration) : 0),

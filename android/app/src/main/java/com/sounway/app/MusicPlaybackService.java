@@ -774,7 +774,9 @@ public class MusicPlaybackService extends Service {
     private final Object audioCacheWriteLock = new Object();
     private final Object artCacheWriteLock = new Object();
 
-    private static final long PREPARE_TIMEOUT_MS = 6500L;
+    private static final long PREPARE_TIMEOUT_MS = 5500L;
+    private static final long PREPARE_TIMEOUT_FIRST_CANDIDATE_MS = 3500L;
+    private static final long PREPARE_TIMEOUT_FINAL_CANDIDATE_MS = 5500L;
     private static final long ADVANCE_TIMEOUT_MS = 2500L;
     private static final long STALL_RECOVERY_TIMEOUT_MS = 4500L;
     private static final long EMPTY_QUEUE_HOLD_TIMEOUT_MS = 8000L;
@@ -799,6 +801,7 @@ public class MusicPlaybackService extends Service {
         final String userAgentSnapshot;
         final Map<String, String> headersSnapshot;
         final int candidateIdxSnapshot;
+        final boolean cleanHeadersOnly;
 
         PendingPlayCommand(
             String streamUrl,
@@ -813,7 +816,8 @@ public class MusicPlaybackService extends Service {
             String artistSnapshot,
             String userAgentSnapshot,
             Map<String, String> headersSnapshot,
-            int candidateIdxSnapshot
+            int candidateIdxSnapshot,
+            boolean cleanHeadersOnly
         ) {
             this.streamUrl = streamUrl;
             this.startPositionMs = startPositionMs;
@@ -828,6 +832,7 @@ public class MusicPlaybackService extends Service {
             this.userAgentSnapshot = userAgentSnapshot;
             this.headersSnapshot = headersSnapshot;
             this.candidateIdxSnapshot = candidateIdxSnapshot;
+            this.cleanHeadersOnly = cleanHeadersOnly;
         }
     }
 
@@ -835,6 +840,7 @@ public class MusicPlaybackService extends Service {
     private final AtomicBoolean pendingPlayDraining = new AtomicBoolean(false);
     private final AtomicLong nativeEventSeq = new AtomicLong(0L);
     private volatile long activeClientRequestId = 0L;
+    private volatile boolean retriedCleanHeadersForActiveUrl = false;
     private volatile long lastNativeSkipTapElapsedMs = 0L;
     private final AtomicReference<QueuedTrackMeta> pendingNativeSkipTarget = new AtomicReference<>(null);
     private volatile boolean pendingNativeSkipIsPrevious = false;
@@ -1063,6 +1069,8 @@ public class MusicPlaybackService extends Service {
         final String mood;
         final int energyLevel;
         final double smartScore;
+        final String era;
+        final double bucketConfidence;
 
         QueuedTrackMeta(
             String trackId,
@@ -1074,7 +1082,7 @@ public class MusicPlaybackService extends Service {
             long durationMs,
             @Nullable Map<String, String> headers
         ) {
-            this(trackId, title, artist, album, artworkUrl, streamUrl, durationMs, headers, null, "", "", "", "", "", "", 0, 0d);
+            this(trackId, title, artist, album, artworkUrl, streamUrl, durationMs, headers, null, "", "", "", "", "", "", 0, 0d, "", 0d);
         }
 
         QueuedTrackMeta(
@@ -1089,7 +1097,7 @@ public class MusicPlaybackService extends Service {
             @Nullable List<String> backupUrls,
             @Nullable String userAgent
         ) {
-            this(trackId, title, artist, album, artworkUrl, streamUrl, durationMs, headers, backupUrls, userAgent, "", "", "", "", "", 0, 0d);
+            this(trackId, title, artist, album, artworkUrl, streamUrl, durationMs, headers, backupUrls, userAgent, "", "", "", "", "", 0, 0d, "", 0d);
         }
 
         QueuedTrackMeta(
@@ -1108,7 +1116,7 @@ public class MusicPlaybackService extends Service {
             @Nullable String subGenre,
             @Nullable String formatMode
         ) {
-            this(trackId, title, artist, album, artworkUrl, streamUrl, durationMs, headers, backupUrls, userAgent, languageBucket, subRegion, subGenre, formatMode, "", 0, 0d);
+            this(trackId, title, artist, album, artworkUrl, streamUrl, durationMs, headers, backupUrls, userAgent, languageBucket, subRegion, subGenre, formatMode, "", 0, 0d, "", 0d);
         }
 
         QueuedTrackMeta(
@@ -1130,6 +1138,30 @@ public class MusicPlaybackService extends Service {
             int energyLevel,
             double smartScore
         ) {
+            this(trackId, title, artist, album, artworkUrl, streamUrl, durationMs, headers, backupUrls, userAgent, languageBucket, subRegion, subGenre, formatMode, mood, energyLevel, smartScore, "", 0d);
+        }
+
+        QueuedTrackMeta(
+            String trackId,
+            String title,
+            String artist,
+            String album,
+            String artworkUrl,
+            String streamUrl,
+            long durationMs,
+            @Nullable Map<String, String> headers,
+            @Nullable List<String> backupUrls,
+            @Nullable String userAgent,
+            @Nullable String languageBucket,
+            @Nullable String subRegion,
+            @Nullable String subGenre,
+            @Nullable String formatMode,
+            @Nullable String mood,
+            int energyLevel,
+            double smartScore,
+            @Nullable String era,
+            double bucketConfidence
+        ) {
             this.trackId = trackId;
             this.title = title;
             this.artist = artist;
@@ -1147,6 +1179,8 @@ public class MusicPlaybackService extends Service {
             this.mood = mood != null ? mood : "";
             this.energyLevel = energyLevel;
             this.smartScore = smartScore;
+            this.era = era != null ? era : "";
+            this.bucketConfidence = bucketConfidence;
         }
     }
 
@@ -2078,7 +2112,9 @@ public class MusicPlaybackService extends Service {
                     meta.formatMode,
                     meta.mood,
                     meta.energyLevel,
-                    meta.smartScore
+                    meta.smartScore,
+                    meta.era,
+                    meta.bucketConfidence
                 );
                 if (isSameNativeTrack(meta.trackId, meta.title, meta.artist, activeTrackId, currentTitle, currentArtist)) {
                     continue;
@@ -2194,6 +2230,11 @@ public class MusicPlaybackService extends Service {
         if (Double.isNaN(smartScore) || Double.isInfinite(smartScore)) {
             smartScore = 0d;
         }
+        String era = sanitizeServiceText(obj.optString("era", ""), "", 32);
+        double bucketConfidence = obj.optDouble("bucketConfidence", 0d);
+        if (Double.isNaN(bucketConfidence) || Double.isInfinite(bucketConfidence)) {
+            bucketConfidence = 0d;
+        }
         return new QueuedTrackMeta(
             tId,
             tTitle,
@@ -2211,7 +2252,9 @@ public class MusicPlaybackService extends Service {
             fMode,
             mood,
             energyLevel,
-            smartScore
+            smartScore,
+            era,
+            Math.max(0d, Math.min(1d, bucketConfidence))
         );
     }
 
@@ -2417,14 +2460,17 @@ public class MusicPlaybackService extends Service {
                 : null;
         }
 
-        persistCurrentTrackState();
         ensureForegroundStarted();
         acquireLocks();
-        updateMediaSessionAndNotification();
-        updateOutsideAppOverlay();
+        if (!streamCandidates.isEmpty()) {
+            startNativeTakeoverPlayer(currentStreamUrl, positionMs, activePlaySessionId, activeTrackId);
+        } else {
+            updateMediaSessionAndNotification();
+            updateOutsideAppOverlay();
+            emitStateToBridge("LOADING", null);
+        }
         emitTrackChangedToBridge();
-        emitStateToBridge("LOADING", null);
-
+        persistCurrentTrackState();
         if (!streamCandidates.isEmpty()) {
             addToNativeRecentPool(
                 activeTrackId,
@@ -2440,7 +2486,6 @@ public class MusicPlaybackService extends Service {
                 currentSubGenre,
                 currentFormatMode
             );
-            startNativeTakeoverPlayer(currentStreamUrl, positionMs, activePlaySessionId, activeTrackId);
         }
         loadArtworkAsyncIfNeeded(currentArtworkUrl);
     }
@@ -4237,7 +4282,28 @@ public class MusicPlaybackService extends Service {
         @Nullable final String expectedTrackId,
         final boolean bypassCacheAndProxy
     ) {
+        startNativeTakeoverPlayer(
+            streamUrl,
+            startPositionMs,
+            expectedSessionId,
+            expectedTrackId,
+            bypassCacheAndProxy,
+            false
+        );
+    }
+
+    private void startNativeTakeoverPlayer(
+        final String streamUrl,
+        long startPositionMs,
+        final long expectedSessionId,
+        @Nullable final String expectedTrackId,
+        final boolean bypassCacheAndProxy,
+        final boolean cleanHeadersOnly
+    ) {
         if (isShuttingDown || !isValidStreamUrl(streamUrl)) return;
+        if (!cleanHeadersOnly) {
+            retriedCleanHeadersForActiveUrl = false;
+        }
         final long currentGen = nativePlayGeneration.incrementAndGet();
         final long seq = ++nativePlayerSeq;
         if (expectedSessionId > 0L) {
@@ -4327,7 +4393,8 @@ public class MusicPlaybackService extends Service {
             artistSnapshot,
             userAgentSnapshot,
             headersSnapshot,
-            candidateIdxSnapshot
+            candidateIdxSnapshot,
+            cleanHeadersOnly
         );
         pendingPlaySlot.set(cmd);
         schedulePendingPlayDrainer();
@@ -4467,15 +4534,23 @@ public class MusicPlaybackService extends Service {
                     if (!hasExplicitYtClient && userAgentSnapshot != null && !userAgentSnapshot.isEmpty()) {
                         headers.put("User-Agent", userAgentSnapshot);
                     }
-                    if (!headersSnapshot.isEmpty()) {
-                        for (Map.Entry<String, String> entry : headersSnapshot.entrySet()) {
-                            String k = entry.getKey();
-                            String v = entry.getValue();
-                            if (k == null || v == null || v.isEmpty()) continue;
-                            if (hasExplicitYtClient && "user-agent".equalsIgnoreCase(k) && candidateIdxSnapshot > 0) {
-                                continue;
+                    if (!cmd.cleanHeadersOnly) {
+                        if (!headersSnapshot.isEmpty()) {
+                            for (Map.Entry<String, String> entry : headersSnapshot.entrySet()) {
+                                String k = entry.getKey();
+                                String v = entry.getValue();
+                                if (k == null || v == null || v.isEmpty()) continue;
+                                if (hasExplicitYtClient && "user-agent".equalsIgnoreCase(k) && candidateIdxSnapshot > 0) {
+                                    continue;
+                                }
+                                headers.put(k, v);
                             }
-                            headers.put(k, v);
+                        }
+                    } else {
+                        String cleanUa = headers.get("User-Agent");
+                        headers.clear();
+                        if (cleanUa != null && !cleanUa.isEmpty()) {
+                            headers.put("User-Agent", cleanUa);
                         }
                     }
 
@@ -5014,6 +5089,22 @@ public class MusicPlaybackService extends Service {
                                     return true;
                                 }
                             }
+                            if (!usedCacheOrProxyFlag[0]
+                                    && !cmd.cleanHeadersOnly
+                                    && !retriedCleanHeadersForActiveUrl
+                                    && (what == MediaPlayer.MEDIA_ERROR_IO
+                                        || extra == MediaPlayer.MEDIA_ERROR_IO
+                                        || extra == MediaPlayer.MEDIA_ERROR_UNSUPPORTED
+                                        || extra == 403)) {
+                                retriedCleanHeadersForActiveUrl = true;
+                                releaseNativePlayerOnly();
+                                if (sessionGuard == activeNativeSessionId
+                                        && (trackGuard.isEmpty() || TextUtils.equals(trackGuard, activeTrackId))) {
+                                    logAudioDiag("AUTO_FAILOVER", trackGuard, streamUrl, "reason=clean_headers_retry");
+                                    startNativeTakeoverPlayer(streamUrl, resumePos, sessionGuard, trackGuard, true, true);
+                                    return true;
+                                }
+                            }
                             if (tryNextBackupStream(resumePos, sessionGuard, trackGuard)) {
                                 logAudioDiag("AUTO_FAILOVER", trackGuard, currentStreamUrl, "reason=backup_after_error");
                                 return true;
@@ -5032,6 +5123,10 @@ public class MusicPlaybackService extends Service {
 
                     final MediaPlayer expectedMp = mp;
                     final long expectedStartMs = requestedStartMs;
+                    final boolean hasMoreCandidates = candidateIdxSnapshot + 1 < streamCandidates.size();
+                    final long watchdogTimeoutMs = hasMoreCandidates
+                        ? PREPARE_TIMEOUT_FIRST_CANDIDATE_MS
+                        : PREPARE_TIMEOUT_FINAL_CANDIDATE_MS;
                     mainHandler.post(() -> {
                         if (currentGen != nativePlayGeneration.get()) {
                             return;
@@ -5063,11 +5158,11 @@ public class MusicPlaybackService extends Service {
                                     }
                                 }
                                 if (!tryNextBackupStream(resumePos, sessionGuard, trackGuard)) {
-                                    handleTrackPlaybackExhausted(resumePos, "MediaPlayer prepare timeout (6500ms)");
+                                    handleTrackPlaybackExhausted(resumePos, "MediaPlayer prepare timeout (" + watchdogTimeoutMs + "ms)");
                                 }
                             } catch (Throwable ignored) {}
                         };
-                        mainHandler.postDelayed(prepareTimeoutRunnable, PREPARE_TIMEOUT_MS);
+                        mainHandler.postDelayed(prepareTimeoutRunnable, watchdogTimeoutMs);
                     });
                 }
             } catch (Throwable ex) {
@@ -5622,6 +5717,28 @@ public class MusicPlaybackService extends Service {
         int energyLevel,
         double smartScore
     ) {
+        addToNativeRecentPool(trackId, title, artist, album, artworkUrl, streamUrl, durationMs, headers, languageBucket, subRegion, subGenre, formatMode, mood, energyLevel, smartScore, "", 0d);
+    }
+
+    private void addToNativeRecentPool(
+        @Nullable String trackId,
+        @Nullable String title,
+        @Nullable String artist,
+        @Nullable String album,
+        @Nullable String artworkUrl,
+        @Nullable String streamUrl,
+        long durationMs,
+        @Nullable Map<String, String> headers,
+        @Nullable String languageBucket,
+        @Nullable String subRegion,
+        @Nullable String subGenre,
+        @Nullable String formatMode,
+        @Nullable String mood,
+        int energyLevel,
+        double smartScore,
+        @Nullable String era,
+        double bucketConfidence
+    ) {
         if (!isValidStreamUrl(streamUrl)) return;
         String cleanUrl = streamUrl.trim();
         String cleanId = sanitizeServiceText(trackId, "", 200);
@@ -5654,7 +5771,9 @@ public class MusicPlaybackService extends Service {
                 sanitizeServiceText(formatMode, "", 48),
                 sanitizeServiceText(mood, "", 32),
                 Math.max(0, Math.min(5, energyLevel)),
-                smartScore
+                smartScore,
+                sanitizeServiceText(era, "", 32),
+                Math.max(0d, Math.min(1d, bucketConfidence))
             )
         );
         while (nativeRecentPool.size() > MAX_RECENT_POOL) {
@@ -5710,7 +5829,11 @@ public class MusicPlaybackService extends Service {
             if (isNativeTrackPlayed(candidate.trackId, candidate.title, candidate.artist)) {
                 continue;
             }
-            if (!lockBucket.isEmpty() && !lockBucket.equals(candidate.languageBucket)) {
+            if ("unknown".equals(candidate.languageBucket)
+                || (candidate.bucketConfidence > 0d && candidate.bucketConfidence < 0.65d)) {
+                continue;
+            }
+            if (!lockBucket.isEmpty() && !"unknown".equals(lockBucket) && !lockBucket.equals(candidate.languageBucket)) {
                 continue;
             }
             if ("daerah".equals(lockBucket) && !lockSubRegion.isEmpty() && !lockSubRegion.equals(candidate.subRegion)) {
@@ -5741,6 +5864,10 @@ public class MusicPlaybackService extends Service {
                 if (isNativeTrackPlayed(candidate.trackId, candidate.title, candidate.artist)) {
                     continue;
                 }
+                if ("unknown".equals(candidate.languageBucket)
+                    || (candidate.bucketConfidence > 0d && candidate.bucketConfidence < 0.65d)) {
+                    continue;
+                }
                 if (!lockBucket.equals(candidate.languageBucket)) {
                     continue;
                 }
@@ -5763,7 +5890,11 @@ public class MusicPlaybackService extends Service {
                 if (isSameNativeTrack(candidate.trackId, candidate.title, candidate.artist, activeTrackId, currentTitle, currentArtist)) {
                     continue;
                 }
-                if (!lockBucket.isEmpty() && !lockBucket.equals(candidate.languageBucket)) {
+                if ("unknown".equals(candidate.languageBucket)
+                    || (candidate.bucketConfidence > 0d && candidate.bucketConfidence < 0.65d)) {
+                    continue;
+                }
+                if (!lockBucket.isEmpty() && !"unknown".equals(lockBucket) && !lockBucket.equals(candidate.languageBucket)) {
                     continue;
                 }
                 if ("daerah".equals(lockBucket) && !lockSubRegion.isEmpty() && !lockSubRegion.equals(candidate.subRegion)) {

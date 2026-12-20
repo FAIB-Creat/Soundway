@@ -120,6 +120,8 @@ export interface NativeUpNextQueueItem {
   mood?: string;
   energyLevel?: number;
   smartScore?: number;
+  era?: string;
+  bucketConfidence?: number;
 }
 
 export interface NativePlaybackSyncPayload {
@@ -245,7 +247,7 @@ interface MusicPlaybackPluginInterface {
     subGenre?: string;
     formatMode?: string;
   }): Promise<void>;
-  setUpNextQueue(options: { tracks: NativeUpNextQueueItem[] }): Promise<void>;
+  setUpNextQueue(options: { tracks: NativeUpNextQueueItem[]; playedKeys?: string[] }): Promise<void>;
   setHistoryStack(options: { tracks: NativeUpNextQueueItem[] }): Promise<void>;
   playNext(options?: { source?: string }): Promise<void>;
   playPrevious(options?: { source?: string }): Promise<void>;
@@ -474,9 +476,11 @@ function resolveBridgeTrackDna(track?: Track | null): {
   subRegion: string;
   subGenre: string;
   formatMode: string;
+  era: string;
+  bucketConfidence: number;
 } {
   if (!track) {
-    return { languageBucket: '', subRegion: '', subGenre: '', formatMode: '' };
+    return { languageBucket: '', subRegion: '', subGenre: '', formatMode: '', era: '', bucketConfidence: 0 };
   }
   const dna = classifyTrackDNA(track);
   return {
@@ -484,6 +488,11 @@ function resolveBridgeTrackDna(track?: Track | null): {
     subRegion: sanitizeBridgeText(track.subRegion || dna.subRegion || '', '', 48),
     subGenre: sanitizeBridgeText(track.subGenre || dna.subGenre, '', 64),
     formatMode: sanitizeBridgeText(track.formatMode || dna.formatMode, '', 48),
+    era: sanitizeBridgeText(track.era || dna.era || '', '', 32),
+    bucketConfidence:
+      typeof track.bucketConfidence === 'number' && Number.isFinite(track.bucketConfidence)
+        ? Math.max(0, Math.min(1, track.bucketConfidence))
+        : dna.confidence,
   };
 }
 
@@ -2637,6 +2646,8 @@ export async function setUpNextQueue(
     mood?: string;
     energyLevel?: number;
     smartScore?: number;
+    era?: string;
+    bucketConfidence?: number;
   }>,
   playedKeys?: string[]
 ): Promise<void> {
@@ -2657,6 +2668,10 @@ export async function setUpNextQueue(
       512
     );
     const dna = resolveBridgeTrackDna(entry.track);
+    const safeConf =
+      typeof entry.bucketConfidence === 'number' && Number.isFinite(entry.bucketConfidence)
+        ? Math.max(0, Math.min(1, entry.bucketConfidence))
+        : dna.bucketConfidence;
     items.push({
       trackId: sanitizeBridgeText(entry.track.id, '', 200),
       title: sanitizeBridgeText(entry.track.title, 'Soundway', 200),
@@ -2680,6 +2695,8 @@ export async function setUpNextQueue(
       ...(typeof entry.smartScore === 'number' && Number.isFinite(entry.smartScore)
         ? { smartScore: Math.max(0, Math.min(100, entry.smartScore)) }
         : {}),
+      ...((entry.era || dna.era) ? { era: sanitizeBridgeText(entry.era || dna.era, '', 32) } : {}),
+      ...(safeConf > 0 ? { bucketConfidence: safeConf } : {}),
     });
     if (items.length >= 12) break;
   }

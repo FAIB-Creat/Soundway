@@ -21,7 +21,10 @@ export type SmartLanguageBucket =
   | 'daerah'
   | 'indo'
   | 'western'
-  | 'other_intl';
+  | 'other_intl'
+  | 'unknown';
+
+export type SmartOriginHint = 'indo' | 'daerah' | 'western' | 'asia';
 
 export type SmartSubRegion = 'jawa' | 'sunda' | 'timur' | 'minang_melayu_batak';
 
@@ -60,10 +63,14 @@ export interface Track {
   skipSegments?: Array<{ start: number; end: number }>;
   languageBucket?: SmartLanguageBucket;
   subRegion?: SmartSubRegion;
+  originHint?: SmartOriginHint;
   subGenre?: string;
   formatMode?: SmartFormatMode;
   energyLevel?: number;
   moodTag?: string;
+  era?: string;
+  bucketConfidence?: number;
+  sourceCountry?: string;
   jiosaavnId?: string;
   deezerRank?: number;
   deezerTopPosition?: number;
