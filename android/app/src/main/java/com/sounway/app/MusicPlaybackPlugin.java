@@ -623,8 +623,50 @@ public class MusicPlaybackPlugin extends Plugin {
             if (userAgent != null && !userAgent.trim().isEmpty()) {
                 intent.putExtra(MusicPlaybackService.EXTRA_USER_AGENT, sanitizeText(userAgent, "", 512));
             }
+            intent.putExtra(MusicPlaybackService.EXTRA_TAP_RESOLVE_MS, getLongArg(call, "tapResolveMs", 0L));
+            intent.putExtra(MusicPlaybackService.EXTRA_TAP_CACHE_HIT, Boolean.TRUE.equals(call.getBoolean("tapCacheHit", false)));
+            intent.putExtra(MusicPlaybackService.EXTRA_TAP_PROVIDER, sanitizeText(call.getString("tapProvider", ""), "", 48));
+            intent.putExtra(MusicPlaybackService.EXTRA_TAP_BRIDGE_MS, getLongArg(call, "tapBridgeMs", 0L));
 
             startServiceSafely(context, intent);
+            call.resolve();
+        } catch (Throwable e) {
+            try {
+                call.reject(e.getMessage() != null ? e.getMessage() : "Plugin error");
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    @PluginMethod
+    public void updateCandidateUrls(PluginCall call) {
+        try {
+            Context context = getContext();
+            if (context != null) {
+                String trackId = sanitizeText(call.getString("trackId", ""), "", 200);
+                JSArray arr = call.getArray("backupUrls");
+                ArrayList<String> backupUrls = new ArrayList<>();
+                if (arr != null) {
+                    int limit = Math.min(arr.length(), 8);
+                    for (int i = 0; i < limit; i++) {
+                        try {
+                            String candidate = arr.getString(i);
+                            if (candidate != null) {
+                                String trimmed = candidate.trim();
+                                if (trimmed.startsWith("https://") || trimmed.startsWith("http://")) {
+                                    backupUrls.add(trimmed);
+                                }
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+                }
+                if (!trackId.isEmpty() && !backupUrls.isEmpty()) {
+                    Intent intent = new Intent(context, MusicPlaybackService.class);
+                    intent.setAction(MusicPlaybackService.ACTION_UPDATE_CANDIDATES);
+                    intent.putExtra(MusicPlaybackService.EXTRA_TRACK_ID, trackId);
+                    intent.putStringArrayListExtra(MusicPlaybackService.EXTRA_BACKUP_URLS, backupUrls);
+                    sendIfServiceActive(context, intent);
+                }
+            }
             call.resolve();
         } catch (Throwable e) {
             try {

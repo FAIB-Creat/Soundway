@@ -78,6 +78,9 @@ export interface Track {
   primaryArtist?: string;
   featuredArtists?: string[];
   isGoldViralTier?: boolean;
+  resolveMs?: number;
+  cacheHit?: boolean;
+  resolvedProvider?: string;
   tierSource?: string;
 }
 

@@ -4,6 +4,7 @@ import { ChevronDown, ChevronUp, ListMusic, Play, Trash2, X } from 'lucide-react
 import type { Track } from '../types/music';
 import { formatTrackCardDuration } from '../utils/musicHelpers';
 import { TrackArtwork } from './TrackArtwork';
+import { pointerPrewarmHandlers } from '../utils/pointerPrewarm';
 
 interface QueueSheetProps {
   open: boolean;
@@ -156,6 +157,7 @@ export function QueueSheet({
                         >
                           <button
                             type="button"
+                            {...pointerPrewarmHandlers(track)}
                             onClick={() => {
                               onPlayTrack(track);
                               onClose();

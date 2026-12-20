@@ -27,6 +27,10 @@ import {
   optimizeArtworkUrl,
 } from '../services/audioResolver';
 import {
+  computeFreshExtrapolatedPositionMs,
+  getLastAdvancePerfMs,
+} from '../services/nativePlaybackBridge';
+import {
   alignLyricsToAudioDuration,
   buildLineWordTimings,
   computeExactEnhancedWordProgress,
@@ -320,8 +324,7 @@ function FullPlayerScrubber({
     const formattedTime = formatDuration(clampedTime);
 
     if (fillBarRef.current) {
-      fillBarRef.current.style.transition =
-        isScrubbingRef.current || clampedTime <= 0.05 ? 'none' : 'transform 220ms linear';
+      fillBarRef.current.style.transition = 'none';
       fillBarRef.current.style.transform = `scaleX(${ratio.toFixed(5)})`;
     }
     if (thumbRef.current) {
@@ -421,9 +424,9 @@ function FullPlayerScrubber({
       liveTimeRef.current = clampedIncoming;
       const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
       if (
-        now - lastPaintAtRef.current >= 240 ||
+        now - lastPaintAtRef.current >= 48 ||
         clampedIncoming <= 0.15 ||
-        Math.abs(clampedIncoming - prevTime) > 1.0
+        Math.abs(clampedIncoming - prevTime) > 0.25
       ) {
         lastPaintAtRef.current = now;
         paintScrubberDom(clampedIncoming, activeDur);
@@ -484,7 +487,7 @@ function FullPlayerScrubber({
           const maxSeek = dur > 1 ? dur - 0.5 : dur;
           const targetSec = Math.max(0, Math.min(maxSeek, frac * dur));
           postSeekTargetRef.current = targetSec;
-          postSeekHoldUntilRef.current = Date.now() + 950;
+          postSeekHoldUntilRef.current = Date.now() + 800;
           isScrubbingRef.current = false;
           scrubPreviewRef.current = null;
           setIsScrubbing(false);
@@ -507,7 +510,7 @@ function FullPlayerScrubber({
             e.preventDefault();
             const nextSec = Math.max(0, Math.min(maxSeek, liveTimeRef.current + 5));
             postSeekTargetRef.current = nextSec;
-            postSeekHoldUntilRef.current = Date.now() + 950;
+            postSeekHoldUntilRef.current = Date.now() + 800;
             liveTimeRef.current = nextSec;
             paintScrubberDom(nextSec, dur);
             onSeek(nextSec);
@@ -515,7 +518,7 @@ function FullPlayerScrubber({
             e.preventDefault();
             const nextSec = Math.max(0, liveTimeRef.current - 5);
             postSeekTargetRef.current = nextSec;
-            postSeekHoldUntilRef.current = Date.now() + 950;
+            postSeekHoldUntilRef.current = Date.now() + 800;
             liveTimeRef.current = nextSec;
             paintScrubberDom(nextSec, dur);
             onSeek(nextSec);
@@ -556,7 +559,7 @@ function FullPlayerScrubber({
               transform: `scaleX(${initialRatio.toFixed(5)})`,
               transformOrigin: 'left center',
               willChange: 'transform',
-              transition: isScrubbing ? 'none' : 'transform 220ms linear',
+              transition: 'none',
             }}
             className="w-full h-full rounded-full"
           />
@@ -978,11 +981,25 @@ export function FullPlayer({
       playbackRate: resolveModePlaybackRate(anchorRef.current.audioMode || effect),
       audioMode: anchorRef.current.audioMode || effect,
     };
-    const intervalId = window.setInterval(() => {
+    let rafId = 0;
+    const tick = () => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        rafId = window.requestAnimationFrame(tick);
+        return;
+      }
       const anchor = anchorRef.current;
-      const elapsedSec = Math.max(0, (performance.now() - anchor.clientMs) / 1000);
-      const extrapolated = anchor.posSec + Math.min(0.55, elapsedSec * anchor.playbackRate);
-      let candidate = extrapolated;
+      const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const liveMs = computeFreshExtrapolatedPositionMs({
+        anchorPosMs: Math.round(anchor.posSec * 1000),
+        anchorPerfMs: anchor.clientMs,
+        lastAdvancePerfMs: getLastAdvancePerfMs(),
+        nowPerfMs: nowPerf,
+        playing: isClockActive,
+        buffering: false,
+        rate: anchor.playbackRate,
+        durationMs: safeDuration > 0 ? Math.round(safeDuration * 1000) : undefined,
+      });
+      let candidate = liveMs / 1000;
       if (!snapNextFrameRef.current && candidate < monotonicSecRef.current) {
         const backwardDelta = monotonicSecRef.current - candidate;
         if (backwardDelta < 0.18) {
@@ -994,10 +1011,14 @@ export function FullPlayer({
         candidate = Math.max(monotonicSecRef.current, candidate);
       }
       const bounded = safeDuration > 0 ? Math.min(candidate, safeDuration) : candidate;
-      monotonicSecRef.current = bounded;
-      setLyricClockSec(bounded);
-    }, 65);
-    return () => window.clearInterval(intervalId);
+      if (Math.abs(bounded - monotonicSecRef.current) >= 0.025) {
+        monotonicSecRef.current = bounded;
+        setLyricClockSec(bounded);
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
   }, [isClockActive, effect, track.id, safeDuration, resolveModePlaybackRate]);
 
   useEffect(() => {

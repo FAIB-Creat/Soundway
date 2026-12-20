@@ -17,6 +17,7 @@ import {
 import type { Playlist, SoundEffectMode, Track } from '../types/music';
 import { formatTrackCardDuration, getEffectLabel } from '../utils/musicHelpers';
 import { TrackArtwork } from './TrackArtwork';
+import { pointerPrewarmHandlers } from '../utils/pointerPrewarm';
 
 const UI_EASE = [0.22, 1, 0.36, 1] as const;
 
@@ -141,7 +142,7 @@ export const LibraryView = memo(function LibraryView({
 
   if (selectedView === 'liked') {
     return (
-      <div className="space-y-5">
+      <div className="space-y-5 pb-36">
         <header className="pt-2 flex items-center justify-between gap-3">
           <button
             type="button"
@@ -209,6 +210,7 @@ export const LibraryView = memo(function LibraryView({
                 >
                   <button
                     type="button"
+                    {...pointerPrewarmHandlers(isCurrent ? null : track)}
                     onClick={() =>
                       isCurrent
                         ? onOpenFullPlayer()
@@ -297,7 +299,7 @@ export const LibraryView = memo(function LibraryView({
       preferredEffect: item.savedEffect,
     }));
     return (
-      <div className="space-y-5">
+      <div className="space-y-5 pb-36">
         <header className="pt-2 flex items-center justify-between gap-3">
           <button
             type="button"
@@ -414,6 +416,7 @@ export const LibraryView = memo(function LibraryView({
                 >
                   <button
                     type="button"
+                    {...pointerPrewarmHandlers(isCurrent ? null : item.track)}
                     onClick={() =>
                       isCurrent
                         ? onOpenFullPlayer()
@@ -495,7 +498,7 @@ export const LibraryView = memo(function LibraryView({
   }
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-5 pb-36">
       <header className="pt-1 space-y-3">
         <div className="flex items-center justify-between gap-4">
           <h1 className="text-[30px] sm:text-[32px] font-bold tracking-[-0.025em] text-[#F4F4F5] leading-tight">
@@ -657,6 +660,7 @@ export const LibraryView = memo(function LibraryView({
                 >
                   <button
                     type="button"
+                    {...pointerPrewarmHandlers(isCurrent ? null : track)}
                     onClick={() =>
                       isCurrent
                         ? onOpenFullPlayer()

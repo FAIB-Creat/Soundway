@@ -48,6 +48,11 @@ import {
   type PersonalizedHomeShelves,
 } from './services/musicCatalog';
 import {
+  preconnectPrimaryAudioOrigins,
+  prewarmStreamMetadataBatch,
+} from './services/audioResolver';
+import { registerPriorityLoadingGuard } from './utils/pointerPrewarm';
+import {
   areTracksSameSong,
   buildCohesiveSmartQueue,
   buildTrackFingerprints,
@@ -115,8 +120,10 @@ import {
 import {
   canDrawOverlayPermission,
   cancelPendingNativeLoad,
+  computeFreshExtrapolatedPositionMs,
   getActiveTrackState,
   getDynamicIslandStatus,
+  getLastAdvancePerfMs,
   getNativeIslandCapability,
   hotSwapNativeActiveTrackStream,
   isNativeAndroidPlatform,
@@ -1827,33 +1834,45 @@ export default function App() {
   }, [applySeekGuard, showAudioToast, updateClockAnchor]);
 
   useEffect(() => {
-    const projectTick = () => {
-      if (typeof document !== 'undefined' && document.hidden) return;
-      const anchor = clockAnchorRef.current;
-      if (!anchor.trackId || !anchor.isPlaying || !anchor.isAudioFlowing) return;
-      const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
-      const rawElapsedMs = nowPerf - anchor.atMs;
-      if (rawElapsedMs <= 0 || rawElapsedMs > 250) {
-        return;
-      }
-      const elapsedSec = Math.min(0.25, (rawElapsedMs / 1000) * anchor.playbackRate);
-      const projected =
-        anchor.durationSec > 0
-          ? Math.min(anchor.durationSec, Math.max(0, anchor.posSec + elapsedSec))
-          : Math.max(0, anchor.posSec + elapsedSec);
-      setDisplayTimeSec((cur) => (Math.abs(cur - projected) < 0.03 ? cur : projected));
-    };
     const isHidden = typeof document !== 'undefined' && document.hidden;
     if (!engineState.isPlaying || isHidden) {
       return;
     }
-    const timerId = window.setInterval(projectTick, 90);
+    let rafId = 0;
+    const projectTick = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      const anchor = clockAnchorRef.current;
+      if (anchor.trackId && anchor.isPlaying && anchor.isAudioFlowing) {
+        const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        const nativeAdv = getLastAdvancePerfMs();
+        const lastAdv = nativeAdv > 0 ? Math.max(nativeAdv, anchor.atMs) : anchor.atMs;
+        const liveMs = computeFreshExtrapolatedPositionMs({
+          anchorPosMs: Math.round(anchor.posSec * 1000),
+          anchorPerfMs: anchor.atMs,
+          lastAdvancePerfMs: lastAdv,
+          nowPerfMs: nowPerf,
+          playing: anchor.isPlaying,
+          buffering: !anchor.isAudioFlowing,
+          rate: anchor.playbackRate,
+          durationMs: anchor.durationSec > 0 ? Math.round(anchor.durationSec * 1000) : undefined,
+        });
+        const projected = liveMs / 1000;
+        setDisplayTimeSec((cur) => (Math.abs(cur - projected) < 0.025 ? cur : projected));
+      }
+      rafId = window.requestAnimationFrame(projectTick);
+    };
+    rafId = window.requestAnimationFrame(projectTick);
     const onVisibility = () => {
-      if (!document.hidden) projectTick();
+      if (!document.hidden) {
+        const anchor = clockAnchorRef.current;
+        if (anchor.trackId && anchor.posSec >= 0) {
+          setDisplayTimeSec((cur) => (Math.abs(cur - anchor.posSec) < 0.02 ? cur : anchor.posSec));
+        }
+      }
     };
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
-      window.clearInterval(timerId);
+      window.cancelAnimationFrame(rafId);
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [engineState.isPlaying]);
@@ -3041,7 +3060,7 @@ export default function App() {
       effectOverride?: SoundEffectMode,
       isCustomPlaylist = false
     ) => {
-      if (currentTrackRef.current?.id === track.id) {
+      if (currentTrackRef.current?.id === track.id && !soundclubEngine.hasErrorForTrack(track.id)) {
         if (skipDebounceTimerRef.current === null && soundclubEngine.isTrackLoading(track.id)) {
           lastUserActionAtRef.current = Date.now();
           userActionIntentRef.current = true;
@@ -3084,10 +3103,6 @@ export default function App() {
       userIntentPlayRef.current = true;
       shouldAutoPlayRef.current = true;
       soundclubEngine.setUserIntentPlay(true);
-      if (isNativeAndroidPlatform()) {
-        cancelPendingNativeLoad(clientRequestIdRef.current);
-        stopNativePlaybackImmediateForSwitch();
-      }
       soundclubEngine.unlockAudioForUserGesture();
 
       const now = Date.now();
@@ -3350,7 +3365,12 @@ export default function App() {
     }
   }, [engineState.isPlaying, engineState.isLoading, isPriorityAudioLoading, endPriorityAudioLoading]);
 
-  // Idle zero-byte metadata URL pre-warming for top 3 visible Beranda / Cari tracks (JSON only, concurrency=1, Data Saver aware)
+  useEffect(() => {
+    registerPriorityLoadingGuard(() => isPriorityAudioLoadingRef.current);
+    preconnectPrimaryAudioOrigins();
+  }, []);
+
+  // Idle zero-byte metadata URL pre-warming for top 6 Beranda / top 4 Cari & Koleksi tracks (JSON only, concurrency=2, Data Saver aware)
   useEffect(() => {
     if (isPriorityAudioLoading) return;
     if (typeof document !== 'undefined' && document.hidden) return;
@@ -3359,9 +3379,12 @@ export default function App() {
       const conn = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
       if (conn?.saveData === true) return;
     }
+    const maxCount = activeTab === 'beranda' ? 6 : 4;
     const visibleSource =
       activeTab === 'cari' && searchResults.length > 0
         ? searchResults
+        : activeTab === 'koleksi'
+        ? likedTracks
         : [
             ...(personalizedShelves.topShelfTracks || []),
             ...homeTracks,
@@ -3369,21 +3392,24 @@ export default function App() {
           ];
     const topCandidates = deduplicateTracks(visibleSource)
       .filter((t) => t && t.source !== 'local' && !prewarmedVisibleIdsRef.current.has(t.id) && !getCachedPlayableTrack(t))
-      .slice(0, 3);
+      .slice(0, maxCount);
     if (topCandidates.length === 0) return;
 
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
       if (controller.signal.aborted || isPriorityAudioLoadingRef.current) return;
-      void (async () => {
-        for (const cand of topCandidates) {
-          if (controller.signal.aborted || isPriorityAudioLoadingRef.current) return;
-          if (typeof document !== 'undefined' && document.hidden) return;
-          prewarmedVisibleIdsRef.current.add(cand.id);
-          await prewarmNextTrackMetadataOnly(cand, controller.signal);
-        }
-      })();
-    }, 900);
+      preconnectPrimaryAudioOrigins();
+      void prewarmStreamMetadataBatch(topCandidates, {
+        maxTracks: maxCount,
+        concurrency: 2,
+        isPlaying: engineState.isPlaying,
+        shouldPause: () => isPriorityAudioLoadingRef.current,
+        signal: controller.signal,
+        onResolved: (t) => {
+          if (t?.id) prewarmedVisibleIdsRef.current.add(t.id);
+        },
+      });
+    }, 300);
 
     return () => {
       controller.abort();
@@ -3392,9 +3418,11 @@ export default function App() {
   }, [
     activeTab,
     searchResults,
+    likedTracks,
     homeTracks,
     youtubeTrendingTracks,
     personalizedShelves.topShelfTracks,
+    engineState.isPlaying,
     isPriorityAudioLoading,
   ]);
 

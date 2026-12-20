@@ -15,6 +15,7 @@ import type { Track } from '../types/music';
 import { formatTrackCardDuration } from '../utils/musicHelpers';
 import { TrackArtwork } from './TrackArtwork';
 import { ViralEmblem } from './ViralEmblem';
+import { pointerPrewarmHandlers } from '../utils/pointerPrewarm';
 
 const DUOTONE_GENRE_STYLES = [
   'linear-gradient(135deg, #1E1B2E 0%, #0D0D11 100%)',
@@ -128,7 +129,7 @@ export const SearchView = memo(function SearchView({
   }, [remainingCount, results.length]);
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-5 pb-36">
       <header
         className={`sticky top-0 z-20 -mx-4 sm:-mx-6 px-4 sm:px-6 pb-3.5 bg-[#000000] border-b border-white/[0.06] space-y-3.5 ${
           hasTopCapsule ? 'pt-14' : 'pt-4 sm:pt-5'
@@ -230,6 +231,7 @@ export const SearchView = memo(function SearchView({
               >
                 <button
                   type="button"
+                  {...pointerPrewarmHandlers(isCurrent ? null : topMatch)}
                   onClick={() => (isCurrent ? onOpenFullPlayer() : onPlayTrack(topMatch, []))}
                   className="flex items-center gap-3 flex-1 min-w-0 text-left active:scale-[0.98] transition-transform"
                   aria-label={
@@ -337,6 +339,7 @@ export const SearchView = memo(function SearchView({
                   >
                     <button
                       type="button"
+                      {...pointerPrewarmHandlers(isCurrent ? null : track)}
                       onClick={() => (isCurrent ? onOpenFullPlayer() : onPlayTrack(track, []))}
                       aria-label={
                         isCurrent
@@ -555,6 +558,7 @@ export const SearchView = memo(function SearchView({
                     >
                       <button
                         type="button"
+                        {...pointerPrewarmHandlers(isCurrent ? null : track)}
                         onClick={() =>
                           isCurrent ? onOpenFullPlayer() : onPlayTrack(track, viralTracks)
                         }

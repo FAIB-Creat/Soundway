@@ -18,6 +18,7 @@ import type {
   Track,
 } from '../types/music';
 import { formatTrackCardDuration, getEffectLabel } from '../utils/musicHelpers';
+import { pointerPrewarmHandlers } from '../utils/pointerPrewarm';
 
 const UI_EASE = [0.22, 1, 0.36, 1] as const;
 
@@ -394,6 +395,7 @@ export const HomeView = memo(function HomeView({
                     <button
                       key={`quick_${track.id}`}
                       type="button"
+                      {...pointerPrewarmHandlers(isCurrent ? null : track)}
                       onClick={() => handleCardMainTap(track, quickLaunchTracks)}
                       aria-label={
                         isCurrent
@@ -463,6 +465,7 @@ export const HomeView = memo(function HomeView({
                 >
                   <button
                     type="button"
+                    {...pointerPrewarmHandlers(currentTrack?.id === featuredTrack.id ? null : featuredTrack)}
                     onClick={() => handleCardMainTap(featuredTrack, featuredQueue)}
                     className="flex items-center gap-3.5 flex-1 min-w-0 text-left"
                     aria-label={`Putar pilihan utama ${featuredTrack.title}`}
@@ -605,6 +608,7 @@ export const HomeView = memo(function HomeView({
                   <div className="relative aspect-square w-full rounded-[18px] overflow-hidden bg-[#15151C]">
                     <button
                       type="button"
+                      {...pointerPrewarmHandlers(isCurrent ? null : track)}
                       onClick={() => handleCardMainTap(track, forYouTracks)}
                       className="w-full h-full block"
                       aria-label={
@@ -685,6 +689,7 @@ export const HomeView = memo(function HomeView({
                 >
                   <button
                     type="button"
+                    {...pointerPrewarmHandlers(isCurrent ? null : track)}
                     onClick={() => handleCardMainTap(track, visibleYoutubeTrending)}
                     className="flex items-center gap-3 flex-1 min-w-0 text-left min-h-[48px] active:scale-[0.98] transition-transform duration-150"
                     aria-label={
@@ -789,6 +794,7 @@ export const HomeView = memo(function HomeView({
                 >
                   <button
                     type="button"
+                    {...pointerPrewarmHandlers(isCurrent ? null : track)}
                     onClick={() => handleCardMainTap(track, visibleCrossPlatformHits)}
                     className="flex items-center gap-3 flex-1 min-w-0 text-left min-h-[48px] active:scale-[0.98] transition-transform duration-150"
                     aria-label={
@@ -922,6 +928,7 @@ export const HomeView = memo(function HomeView({
                 >
                   <button
                     type="button"
+                    {...pointerPrewarmHandlers(isCurrent ? null : track)}
                     onClick={() => handleCardMainTap(track, visibleEraTracks)}
                     className="flex items-center gap-3 flex-1 min-w-0 text-left min-h-[48px] active:scale-[0.98] transition-transform duration-150"
                     aria-label={

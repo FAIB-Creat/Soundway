@@ -21,8 +21,10 @@ import {
   stopNativePlaybackImmediateForSwitch,
   syncRemotePlayPauseToFallbackHtml5,
   unlockNativeFailoverHtmlAudio,
+  updateNativeCandidateUrls,
   type NativePlaybackStateEvent,
 } from '../services/nativePlaybackBridge';
+import { resolveBackupCandidateUrlsAsync } from '../services/audioResolver';
 import {
   computeSmartHookWindow,
   computeTempoMatchPlaybackRate,
@@ -2888,8 +2890,14 @@ class SoundclubAudioEngine {
     }
   }
 
+  public hasErrorForTrack(trackId?: string): boolean {
+    if (trackId && this.loadedTrackId !== trackId) return false;
+    return Boolean(this.lastStreamErrorReason && this.lastStreamErrorReason.trim());
+  }
+
   public hasActiveSourceForTrack(trackId?: string): boolean {
     if (trackId && this.loadedTrackId !== trackId) return false;
+    if (this.lastStreamErrorReason && this.lastStreamErrorReason.trim()) return false;
     if (this.activeBackend === 'native_android') {
       return this.nativeAudioActive;
     }
@@ -3730,7 +3738,21 @@ class SoundclubAudioEngine {
             volume: this.getMasterVolumeScale(),
             playSessionId: this.activePlaySessionId || token,
             clientRequestId: this.activeClientRequestId || undefined,
+            tapResolveMs: track.resolveMs,
+            tapCacheHit: track.cacheHit,
+            tapProvider: track.resolvedProvider,
           });
+          if (nativeUrls.length < 2 && token === this.activePlaybackToken) {
+            const enrichTrack = track;
+            const primaryUrl = nativeUrls[0];
+            void resolveBackupCandidateUrlsAsync(enrichTrack, primaryUrl)
+              .then((extras) => {
+                if (extras.length > 0 && token === this.activePlaybackToken) {
+                  updateNativeCandidateUrls(enrichTrack.id, extras);
+                }
+              })
+              .catch(() => {});
+          }
         } catch (err) {
           if (token === this.activePlaybackToken) {
             this.handleNoPlayableStream(

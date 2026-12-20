@@ -42,9 +42,12 @@ import {
   type TasteProfileState,
 } from './tasteProfileService';
 import {
+  buildCanonicalTrackCacheKey,
+  getCanonicalFormatMode,
   isSignedStreamUrlExpired,
   isValidStudioMatch,
   resolveAudioStreamMultiSource,
+  verifyResolvedTrackIdentity,
 } from './audioResolver';
 
 export type HomeEraId =
@@ -82,10 +85,10 @@ const INVIDIOUS_INSTANCES = [
   'https://yewtu.be',
 ];
 
-const PARALLEL_RACE_TIMEOUT_MS = 3500;
+const PARALLEL_RACE_TIMEOUT_MS = 2200;
 
 export const CLIENT_STREAM_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
-const STREAM_CACHE_STORAGE_KEY = 'soundway_stream_cache_v466_complete';
+const STREAM_CACHE_STORAGE_KEY = 'soundway_stream_cache_v3';
 
 const VIDEO_ONLY_ITAG_RE =
   /(?:[?&]itag=)(133|134|135|136|137|138|160|242|243|244|245|246|247|248|271|278|298|299|302|303|308|313|315|394|395|396|397|398|399|400|401|402|571|694|695|696|697|698|699|700|701|702)(?:&|$)/i;
@@ -127,6 +130,11 @@ interface CachedStreamEntry {
   artworkUrl?: string;
   duration?: number;
   officialDuration?: number;
+  matchedTitle?: string;
+  matchedArtist?: string;
+  matchedDurationSec?: number;
+  formatMode?: string;
+  verifiedAt?: number;
   expiresAt: number;
 }
 const MAX_STREAM_CACHE = 80;
@@ -158,6 +166,8 @@ export function purgeLegacyStreamCaches(): void {
       if (!k) continue;
       if (
         (k.startsWith('soundway_stream_cache') && k !== STREAM_CACHE_STORAGE_KEY) ||
+        (k.startsWith('sw_stream_cache') && k !== 'sw_stream_cache_v3') ||
+        k.startsWith('soundway_audio_resolver_cache') ||
         k.startsWith('soundclub_stream_cache')
       ) {
         keysToRemove.push(k);
@@ -239,7 +249,7 @@ function deleteStreamCacheKey(key: string): void {
 
 export function evictCatalogStreamCacheUrl(
   badUrl: string,
-  trackHint?: Pick<Track, 'id' | 'title' | 'artist'>
+  trackHint?: Pick<Track, 'id' | 'title' | 'artist'> & { mood?: string }
 ): void {
   hydrateStreamCacheFromStorage();
   const cleanBad = (badUrl || '').trim();
@@ -247,8 +257,7 @@ export function evictCatalogStreamCacheUrl(
   let changed = false;
 
   for (const [key, entry] of Array.from(streamCache.entries())) {
-    const matchesTrack =
-      Boolean(trackHint) && (key === trackHint?.id || (Boolean(hintKey) && key === hintKey));
+    const matchesTrack = Boolean(hintKey) && key === hintKey;
     const matchesUrl =
       Boolean(cleanBad) &&
       (entry.streamUrl === cleanBad || (entry.fallbackUrls || []).includes(cleanBad));
@@ -288,40 +297,59 @@ export function evictCatalogStreamCacheUrl(
   }
 }
 
-function getValidCachedStreamEntry(track: Pick<Track, 'id' | 'title' | 'artist'>): CachedStreamEntry | null {
+function getValidCachedStreamEntry(
+  track: Pick<Track, 'id' | 'title' | 'artist'> & { mood?: string; officialDuration?: number; duration?: number }
+): CachedStreamEntry | null {
   hydrateStreamCacheFromStorage();
   const now = Date.now();
-  const byId = streamCache.get(track.id);
-  if (byId) {
-    if (
-      byId.expiresAt > now &&
-      !isNonAudioStreamCandidate(undefined, byId.streamUrl) &&
-      !isSignedStreamUrlExpired(byId.streamUrl)
-    ) {
-      return byId;
-    }
-    deleteStreamCacheKey(track.id);
+  const canonicalKey = getTrackCacheKey(track);
+  const entry = streamCache.get(canonicalKey);
+  if (!entry) return null;
+  if (
+    entry.expiresAt <= now ||
+    isNonAudioStreamCandidate(undefined, entry.streamUrl) ||
+    isSignedStreamUrlExpired(entry.streamUrl)
+  ) {
+    deleteStreamCacheKey(canonicalKey);
+    return null;
   }
-  const keyByTitle = getTrackCacheKey(track);
-  const byTitle = streamCache.get(keyByTitle);
-  if (byTitle) {
-    if (
-      byTitle.expiresAt > now &&
-      !isNonAudioStreamCandidate(undefined, byTitle.streamUrl) &&
-      !isSignedStreamUrlExpired(byTitle.streamUrl)
-    ) {
-      return byTitle;
-    }
-    deleteStreamCacheKey(keyByTitle);
+  const hasRealMeta = Boolean(entry.matchedTitle || entry.matchedArtist);
+  const expectedFmt = getCanonicalFormatMode(track.title, track.artist, track.mood);
+  if (
+    !verifyResolvedTrackIdentity(
+      {
+        trackId: track.id,
+        expectedTitle: track.title,
+        expectedArtist: track.artist,
+        expectedDurationSec: track.officialDuration || track.duration || null,
+        category: track.mood,
+        formatMode: expectedFmt,
+      },
+      {
+        title: entry.matchedTitle,
+        artist: entry.matchedArtist,
+        durationSec: entry.matchedDurationSec ?? entry.duration,
+        formatMode: entry.formatMode,
+        url: entry.streamUrl,
+      },
+      { allowOfficialMvFallback: true, requireCandidateMeta: hasRealMeta }
+    )
+  ) {
+    deleteStreamCacheKey(canonicalKey);
+    return null;
   }
-  return null;
+  return entry;
 }
 
-function getTrackCacheKey(track: Pick<Track, 'title' | 'artist'>): string {
-  return `${track.title.toLowerCase().replace(/\s+/g, ' ').trim()}::${track.artist
-    .toLowerCase()
-    .replace(/\s+/g, ' ')
-    .trim()}`;
+function getTrackCacheKey(
+  track: Pick<Track, 'title' | 'artist'> & { id?: string; mood?: string }
+): string {
+  return buildCanonicalTrackCacheKey({
+    trackId: track.id,
+    title: track.title,
+    artist: track.artist,
+    category: track.mood,
+  });
 }
 
 export function normalizeTitleDedupeKey(title: string, artist?: string): string {
@@ -6522,6 +6550,11 @@ async function resolveTrackInternal(
   let resolvedStreamHeaders: Record<string, string> | undefined;
   let resolvedStreamHeadersByUrl: Record<string, Record<string, string>> | undefined;
   let resolvedSkipSegments: Array<{ start: number; end: number }> | undefined;
+  let resolvedMatchedTitle: string | undefined;
+  let resolvedMatchedArtist: string | undefined;
+  let resolvedMatchedDurationSec: number | undefined;
+  let resolvedFormatMode: string | undefined;
+  let resolvedVerifiedAt: number | undefined;
 
   if (collectedUrls.length === 0 && !isWebServerOrigin()) {
     if (officialDuration <= 20 && track.duration <= 45) {
@@ -6546,6 +6579,11 @@ async function resolveTrackInternal(
       headers?: Record<string, string>;
       headersByUrl?: Record<string, Record<string, string>>;
       skipSegments?: Array<{ start: number; end: number }>;
+      matchedTitle?: string;
+      matchedArtist?: string;
+      matchedDurationSec?: number;
+      formatMode?: string;
+      verifiedAt?: number;
     }
 
     const runClientSearchTier = async (
@@ -6598,8 +6636,8 @@ async function resolveTrackInternal(
           batch.map(async (vid) => {
             const candidate = await resolvePipedStreamWithMeta(vid, batchCtrl.signal);
             if (candidate.urls.length === 0) throw new Error('Empty streams');
-            if (candidate.duration > 0 && (candidate.duration < 70 || candidate.duration > 480)) {
-              throw new Error('Duration outside 70-480s full-track window');
+            if (candidate.duration > 0 && (candidate.duration < 60 || (candidate.duration > 540 && targetDuration <= 540))) {
+              throw new Error('Duration outside 60-540s full-track window');
             }
             if (
               !isStrictVerifiedStreamDuration(
@@ -6684,20 +6722,42 @@ async function resolveTrackInternal(
                 item.primaryArtists ||
                 '';
               const durSec = Math.round(Number(item.duration || 0));
-              if (!songName || durSec < 70 || durSec > 480) continue;
-              if (!isValidStudioMatch(songName, durSec, track.title, targetDuration, track.mood)) {
-                continue;
-              }
-              if (scoreStrictTrackMatch(track.title, track.artist, songName, artistName, track.mood) < 12) {
+              if (!songName || durSec < 60 || (durSec > 540 && targetDuration <= 540)) continue;
+              if (
+                !isValidStudioMatch(
+                  songName,
+                  durSec,
+                  track.title,
+                  targetDuration,
+                  track.mood,
+                  artistName,
+                  track.artist
+                )
+              ) {
                 continue;
               }
               if (
-                !isStrictVerifiedStreamDuration(
-                  durSec,
-                  targetDuration,
-                  HARD_MAX_DURATION_DIFF_SEC
+                !verifyResolvedTrackIdentity(
+                  {
+                    trackId: track.id,
+                    expectedTitle: track.title,
+                    expectedArtist: track.artist,
+                    expectedDurationSec: targetDuration || null,
+                    category: track.mood,
+                    formatMode: getCanonicalFormatMode(track.title, track.artist, track.mood),
+                  },
+                  {
+                    title: songName,
+                    artist: artistName,
+                    durationSec: durSec,
+                    formatMode: getCanonicalFormatMode(songName, artistName, track.mood),
+                  },
+                  { allowOfficialMvFallback: false, requireCandidateMeta: true }
                 )
               ) {
+                continue;
+              }
+              if (scoreStrictTrackMatch(track.title, track.artist, songName, artistName, track.mood) < 12) {
                 continue;
               }
               const urls = (item.downloadUrl || [])
@@ -6713,7 +6773,15 @@ async function resolveTrackInternal(
                 .map((d) => d.url)
                 .slice(0, 3);
               if (urls.length > 0) {
-                return { urls, duration: durSec };
+                return {
+                  urls,
+                  duration: durSec,
+                  matchedTitle: songName,
+                  matchedArtist: artistName,
+                  matchedDurationSec: durSec,
+                  formatMode: getCanonicalFormatMode(songName, artistName, track.mood),
+                  verifiedAt: Date.now(),
+                };
               }
             }
             throw new Error('No JioSaavn stream match');
@@ -6755,12 +6823,14 @@ async function resolveTrackInternal(
         `${track.title} ${track.artist}`.trim(),
         collectedVideoIds[0] || (track.source === 'piped' ? track.pipedVideoId : undefined),
         {
+          trackId: track.id,
           ...(track.jiosaavnId ? { jiosaavnId: track.jiosaavnId } : {}),
           languageBucket: classifyTrackDNA(track).languageBucket,
           expectedTitle: track.title,
           expectedArtist: track.artist,
           expectedDurationSec: targetDuration,
           category: track.mood,
+          formatMode: getCanonicalFormatMode(track.title, track.artist, track.mood),
           signal: raceCtrl.signal,
           metadataOnly: Boolean(options?.metadataOnly),
         }
@@ -6781,6 +6851,11 @@ async function resolveTrackInternal(
         ...(res?.headers ? { headers: res.headers } : {}),
         ...(res?.headersByUrl ? { headersByUrl: res.headersByUrl } : {}),
         ...(res?.skipSegments?.length ? { skipSegments: res.skipSegments } : {}),
+        ...(res?.resolvedTitle ? { matchedTitle: res.resolvedTitle } : {}),
+        ...(res?.resolvedArtist ? { matchedArtist: res.resolvedArtist } : {}),
+        ...(res?.matchedDurationSec ? { matchedDurationSec: res.matchedDurationSec } : {}),
+        ...(res?.formatMode ? { formatMode: res.formatMode } : {}),
+        ...(res?.verifiedAt ? { verifiedAt: res.verifiedAt } : {}),
       };
     })();
 
@@ -6865,6 +6940,11 @@ async function resolveTrackInternal(
       if (chosenMeta.skipSegments?.length) {
         resolvedSkipSegments = chosenMeta.skipSegments;
       }
+      if (chosenMeta.matchedTitle) resolvedMatchedTitle = chosenMeta.matchedTitle;
+      if (chosenMeta.matchedArtist) resolvedMatchedArtist = chosenMeta.matchedArtist;
+      if (chosenMeta.matchedDurationSec) resolvedMatchedDurationSec = chosenMeta.matchedDurationSec;
+      if (chosenMeta.formatMode) resolvedFormatMode = chosenMeta.formatMode;
+      if (chosenMeta.verifiedAt) resolvedVerifiedAt = chosenMeta.verifiedAt;
       if (collectedUrls.length > 0) {
         resolvedStreamHeaders =
           resolvedStreamHeadersByUrl?.[collectedUrls[0]] || chosenMeta.headers;
@@ -6872,7 +6952,7 @@ async function resolveTrackInternal(
     }
   }
 
-  // 2.5 Guaranteed CapacitorHttp multi-source fallback if still unresolved (full-track >= 70s only)
+  // 2.5 Guaranteed CapacitorHttp multi-source fallback if still unresolved (full-track >= 60s only)
   if (collectedUrls.length === 0 && !signal?.aborted) {
     try {
       const targetDurForFallback =
@@ -6885,12 +6965,14 @@ async function resolveTrackInternal(
         `${track.title} ${track.artist}`.trim(),
         collectedVideoIds[0] || (track.source === 'piped' ? track.pipedVideoId : undefined),
         {
+          trackId: track.id,
           ...(track.jiosaavnId ? { jiosaavnId: track.jiosaavnId } : {}),
           languageBucket: classifyTrackDNA(track).languageBucket,
           expectedTitle: track.title,
           expectedArtist: track.artist,
           expectedDurationSec: targetDurForFallback,
           category: track.mood,
+          formatMode: getCanonicalFormatMode(track.title, track.artist, track.mood),
           signal,
           metadataOnly: Boolean(options?.metadataOnly),
         }
@@ -6912,12 +6994,17 @@ async function resolveTrackInternal(
         if (fallbackResolved?.skipSegments?.length && !resolvedSkipSegments?.length) {
           resolvedSkipSegments = fallbackResolved.skipSegments;
         }
+        if (fallbackResolved?.resolvedTitle) resolvedMatchedTitle = fallbackResolved.resolvedTitle;
+        if (fallbackResolved?.resolvedArtist) resolvedMatchedArtist = fallbackResolved.resolvedArtist;
+        if (fallbackResolved?.matchedDurationSec) resolvedMatchedDurationSec = fallbackResolved.matchedDurationSec;
+        if (fallbackResolved?.formatMode) resolvedFormatMode = fallbackResolved.formatMode;
+        if (fallbackResolved?.verifiedAt) resolvedVerifiedAt = fallbackResolved.verifiedAt;
         resolvedStreamHeaders =
           resolvedStreamHeadersByUrl?.[collectedUrls[0]] ||
           (fallbackResolved?.headers && fallbackPrimary === collectedUrls[0]
             ? fallbackResolved.headers
             : undefined);
-        if (!resolvedDuration && fallbackResolved?.durationSec && fallbackResolved.durationSec >= 70) {
+        if (!resolvedDuration && fallbackResolved?.durationSec && fallbackResolved.durationSec >= 60) {
           resolvedDuration = fallbackResolved.durationSec;
         }
       }
@@ -6930,7 +7017,7 @@ async function resolveTrackInternal(
     throw new DOMException('Aborted', 'AbortError');
   }
 
-  const keyByTitle = getTrackCacheKey(track);
+  const canonicalKey = getTrackCacheKey(track);
   const finalOfficialDuration =
     officialDuration > 20 ? officialDuration : track.officialDuration;
   const finalDuration =
@@ -6949,10 +7036,14 @@ async function resolveTrackInternal(
       artworkUrl: track.artworkUrl,
       duration: finalDuration,
       ...(finalOfficialDuration ? { officialDuration: finalOfficialDuration } : {}),
+      ...(resolvedMatchedTitle ? { matchedTitle: resolvedMatchedTitle } : {}),
+      ...(resolvedMatchedArtist ? { matchedArtist: resolvedMatchedArtist } : {}),
+      ...(resolvedMatchedDurationSec ? { matchedDurationSec: resolvedMatchedDurationSec } : {}),
+      formatMode: resolvedFormatMode || getCanonicalFormatMode(track.title, track.artist, track.mood),
+      verifiedAt: resolvedVerifiedAt || Date.now(),
       expiresAt: Date.now() + CLIENT_STREAM_CACHE_TTL_MS,
     };
-    setStreamCache(track.id, entry);
-    setStreamCache(keyByTitle, entry);
+    setStreamCache(canonicalKey, entry);
     return {
       ...track,
       streamUrl: entry.streamUrl,
@@ -7028,9 +7119,8 @@ export async function resolveFreshBackupStreams(
 } | null> {
   if (track.source === 'local') return null;
 
-  const keyByTitle = getTrackCacheKey(track);
-  deleteStreamCacheKey(track.id);
-  deleteStreamCacheKey(keyByTitle);
+  const canonicalKey = getTrackCacheKey(track);
+  deleteStreamCacheKey(canonicalKey);
 
   const officialDuration =
     typeof track.officialDuration === 'number' && track.officialDuration > 20
@@ -7051,12 +7141,14 @@ export async function resolveFreshBackupStreams(
     `${track.title} ${track.artist}`.trim(),
     candidateVideoIds[0],
     {
+      trackId: track.id,
       ...(track.jiosaavnId ? { jiosaavnId: track.jiosaavnId } : {}),
       languageBucket: classifyTrackDNA(track).languageBucket,
       expectedTitle: track.title,
       expectedArtist: track.artist,
       expectedDurationSec: officialDuration || (track.duration > 20 ? Math.round(track.duration) : 0),
       category: track.mood,
+      formatMode: getCanonicalFormatMode(track.title, track.artist, track.mood),
     }
   ).catch(() => null);
 
@@ -7068,8 +7160,8 @@ export async function resolveFreshBackupStreams(
         candidateVideoIds.slice(0, 3).map(async (vid) => {
           const meta = await resolvePipedStreamWithMeta(vid, backupCtrl.signal);
           if (meta.urls.length === 0) throw new Error('Empty backup stream');
-          if (meta.duration > 0 && (meta.duration < 70 || meta.duration > 480)) {
-            throw new Error('Duration outside 70-480s window');
+          if (meta.duration > 0 && (meta.duration < 60 || (meta.duration > 540 && officialDuration <= 540))) {
+            throw new Error('Duration outside 60-540s window');
           }
           if (
             officialDuration > 20 &&
@@ -7086,7 +7178,7 @@ export async function resolveFreshBackupStreams(
           collectedUrls.push(u);
         }
       }
-      if (winner.meta.duration >= 70 && !resolvedDuration) {
+      if (winner.meta.duration >= 60 && !resolvedDuration) {
         resolvedDuration = winner.meta.duration;
       }
     } catch {
@@ -7109,7 +7201,7 @@ export async function resolveFreshBackupStreams(
         collectedUrls.push(u);
       }
     }
-    if (multiBackup.durationSec && multiBackup.durationSec >= 70 && !resolvedDuration) {
+    if (multiBackup.durationSec && multiBackup.durationSec >= 60 && !resolvedDuration) {
       resolvedDuration = multiBackup.durationSec;
     }
   }
@@ -7135,10 +7227,14 @@ export async function resolveFreshBackupStreams(
     artworkUrl: track.artworkUrl,
     duration: resolvedDuration,
     ...(officialDuration > 20 ? { officialDuration } : {}),
+    ...(multiBackup?.resolvedTitle ? { matchedTitle: multiBackup.resolvedTitle } : {}),
+    ...(multiBackup?.resolvedArtist ? { matchedArtist: multiBackup.resolvedArtist } : {}),
+    ...(multiBackup?.matchedDurationSec ? { matchedDurationSec: multiBackup.matchedDurationSec } : {}),
+    formatMode: multiBackup?.formatMode || getCanonicalFormatMode(track.title, track.artist, track.mood),
+    verifiedAt: multiBackup?.verifiedAt || Date.now(),
     expiresAt: Date.now() + CLIENT_STREAM_CACHE_TTL_MS,
   };
-  setStreamCache(track.id, entry);
-  setStreamCache(keyByTitle, entry);
+  setStreamCache(canonicalKey, entry);
 
   return {
     urls: collectedUrls,
@@ -7158,8 +7254,8 @@ export async function resolveTrackPlayable(
   if (signal?.aborted) {
     throw new DOMException('Aborted', 'AbortError');
   }
+  const resolveStartedAt = Date.now();
 
-  const keyByTitle = getTrackCacheKey(track);
   const cached = getValidCachedStreamEntry(track);
   if (cached && !isNonAudioStreamCandidate(undefined, cached.streamUrl)) {
     const officialDuration = track.officialDuration ?? cached.officialDuration;
@@ -7182,23 +7278,29 @@ export async function resolveTrackPlayable(
       artworkUrl: track.artworkUrl || cached.artworkUrl || '',
       duration: officialDuration || cached.duration || track.duration,
       ...(officialDuration ? { officialDuration } : {}),
+      resolveMs: Math.max(0, Date.now() - resolveStartedAt),
+      cacheHit: true,
+      resolvedProvider: 'cache',
     });
   }
 
-  let entry = inFlightResolutions.get(track.id) || inFlightResolutions.get(keyByTitle);
+  const canonicalKey = getTrackCacheKey(track);
+  let entry = inFlightResolutions.get(canonicalKey);
   if (!entry) {
     const controller = new AbortController();
-    const promise = resolveTrackInternal(track, controller.signal, options).finally(() => {
-      if (inFlightResolutions.get(track.id) === entry) {
-        inFlightResolutions.delete(track.id);
-      }
-      if (inFlightResolutions.get(keyByTitle) === entry) {
-        inFlightResolutions.delete(keyByTitle);
-      }
+    const promise = resolveTrackInternal(track, controller.signal, options)
+      .then((res) => ({
+        ...res,
+        resolveMs: Math.max(0, Date.now() - resolveStartedAt),
+        cacheHit: false,
+      }))
+      .finally(() => {
+        if (inFlightResolutions.get(canonicalKey) === entry) {
+          inFlightResolutions.delete(canonicalKey);
+        }
     });
     entry = { promise, controller, waiters: 0 };
-    inFlightResolutions.set(track.id, entry);
-    inFlightResolutions.set(keyByTitle, entry);
+    inFlightResolutions.set(canonicalKey, entry);
   }
 
   entry.waiters += 1;
@@ -7215,11 +7317,8 @@ export async function resolveTrackPlayable(
       entry.waiters = Math.max(0, entry.waiters - 1);
       if (entry.waiters === 0) {
         entry.controller.abort();
-        if (inFlightResolutions.get(track.id) === entry) {
-          inFlightResolutions.delete(track.id);
-        }
-        if (inFlightResolutions.get(keyByTitle) === entry) {
-          inFlightResolutions.delete(keyByTitle);
+        if (inFlightResolutions.get(canonicalKey) === entry) {
+          inFlightResolutions.delete(canonicalKey);
         }
       }
     };

@@ -289,7 +289,12 @@ interface MusicPlaybackPluginInterface {
     nextFormatMode?: string;
     isPrevious?: boolean;
     source?: string;
+    tapResolveMs?: number;
+    tapCacheHit?: boolean;
+    tapProvider?: string;
+    tapBridgeMs?: number;
   }): Promise<void>;
+  updateCandidateUrls?: (options: { trackId: string; backupUrls: string[] }) => Promise<void>;
   cancelPendingLoad?: (options?: { requestId?: number; clientRequestId?: number }) => Promise<void>;
   pause(): Promise<void>;
   resume(): Promise<void>;
@@ -504,6 +509,10 @@ let lastUserToggleAt = 0;
 let lastUserIntendedPlaying: boolean | null = null;
 let pendingNativeTransitionDirection: 1 | -1 = 1;
 let sessionIsPrevious = false;
+let sessionTapResolveMs = 0;
+let sessionTapCacheHit = false;
+let sessionTapProvider = '';
+let sessionBridgeDispatchStartMs = 0;
 let pendingHtmlSeekSec: number | null = null;
 let bridgeSeekGuard: { targetPosMs: number; expiresAt: number } | null = null;
 
@@ -618,7 +627,8 @@ let failoverWatchdogTimer: number | null = null;
 let htmlLoadTimeoutTimer: number | null = null;
 let htmlStallWatchdogTimer: number | null = null;
 let htmlProgressTimer: number | null = null;
-const MAX_CLOCK_EXTRAPOLATION_MS = 90;
+const MAX_CLOCK_EXTRAPOLATION_MS = 250;
+const CLOCK_ADVANCE_FRESHNESS_MS = 450;
 let candidateUrls: string[] = [];
 let candidateIndex = 0;
 let diagnosticReasons: string[] = [];
@@ -636,6 +646,8 @@ let htmlAudioUnlocked = false;
 let nativeBridgeListenerAttached = false;
 let anchorPositionMs = 0;
 let anchorPerfMs = 0;
+let lastAdvancePerfMs = 0;
+let lastAdvancePositionMs = -1;
 let lastAuthoritativeNativePlaying = false;
 let lastAuthoritativeNativeBuffering = false;
 let lastAuthoritativeNativeSpeed = 1;
@@ -650,7 +662,20 @@ export function stampLocalMonotonicClock(
   audioMode?: string
 ): void {
   const perfNow = typeof performance !== 'undefined' ? performance.now() : Date.now();
-  anchorPositionMs = Math.max(0, Math.round(posMs || 0));
+  const nextPosMs = Math.max(0, Math.round(posMs || 0));
+  const wasPlaying = lastAuthoritativeNativePlaying && !lastAuthoritativeNativeBuffering;
+  if (!playing || buffering) {
+    lastAdvancePerfMs = 0;
+  } else if (
+    !wasPlaying ||
+    lastAdvancePositionMs < 0 ||
+    nextPosMs < lastAdvancePositionMs - 250 ||
+    nextPosMs > lastAdvancePositionMs + 20
+  ) {
+    lastAdvancePerfMs = perfNow;
+  }
+  lastAdvancePositionMs = nextPosMs;
+  anchorPositionMs = nextPosMs;
   anchorPerfMs = perfNow;
   lastAuthoritativeNativePlaying = playing;
   lastAuthoritativeNativeBuffering = buffering;
@@ -662,12 +687,17 @@ export function stampLocalMonotonicClock(
   }
 }
 
+export function getLastAdvancePerfMs(): number {
+  return lastAdvancePerfMs;
+}
+
 export function getLocalMonotonicClockState(): {
   positionMs: number;
   isPlaying: boolean;
   isBuffering: boolean;
   speed: number;
   audioMode: string;
+  lastAdvancePerfMs: number;
 } {
   const positionMs = getAuthoritativePositionMs();
   return {
@@ -676,6 +706,7 @@ export function getLocalMonotonicClockState(): {
     isBuffering: lastAuthoritativeNativeBuffering,
     speed: lastAuthoritativeNativeSpeed || sessionPlaybackSpeed || 1,
     audioMode: lastAuthoritativeAudioMode || sessionAudioMode || 'original',
+    lastAdvancePerfMs,
   };
 }
 
@@ -683,26 +714,49 @@ export function registerAuthoritativePositionProvider(provider: (() => number) |
   externalAuthoritativePositionProviderMs = provider;
 }
 
+export function computeFreshExtrapolatedPositionMs(input: {
+  anchorPosMs: number;
+  anchorPerfMs: number;
+  lastAdvancePerfMs: number;
+  nowPerfMs: number;
+  playing: boolean;
+  buffering: boolean;
+  rate?: number;
+  durationMs?: number;
+}): number {
+  const base = Math.max(0, input.anchorPosMs || 0);
+  if (!input.playing || input.buffering || input.anchorPerfMs <= 0 || input.lastAdvancePerfMs <= 0) {
+    return input.durationMs && input.durationMs > 0 ? Math.min(input.durationMs, Math.round(base)) : Math.round(base);
+  }
+  const sinceAdvance = Math.max(0, input.nowPerfMs - input.lastAdvancePerfMs);
+  if (sinceAdvance > CLOCK_ADVANCE_FRESHNESS_MS) {
+    return input.durationMs && input.durationMs > 0 ? Math.min(input.durationMs, Math.round(base)) : Math.round(base);
+  }
+  const rate = typeof input.rate === 'number' && Number.isFinite(input.rate) && input.rate > 0 ? input.rate : 1;
+  const extrapolated = Math.min(
+    MAX_CLOCK_EXTRAPOLATION_MS,
+    Math.max(0, input.nowPerfMs - input.anchorPerfMs) * rate
+  );
+  const next = Math.max(0, Math.round(base + extrapolated));
+  return input.durationMs && input.durationMs > 0 ? Math.min(input.durationMs, next) : next;
+}
+
 export function getAuthoritativePositionMs(): number {
   if (activeEngine === 'html5' && fallbackAudioEl && Number.isFinite(fallbackAudioEl.currentTime)) {
     const posMs = Math.max(0, Math.round(fallbackAudioEl.currentTime * 1000));
-    const htmlBuffering = fallbackAudioEl.readyState < 3 || lastAuthoritativeNativeBuffering;
-    if (fallbackAudioEl.paused || htmlBuffering) {
-      return posMs;
-    }
     return posMs;
   }
   if (isNativeAndroidPlatform() && (nativeConfirmedPlaying || anchorPositionMs > 0)) {
-    if (lastAuthoritativeNativePlaying && !lastAuthoritativeNativeBuffering && anchorPerfMs > 0) {
-      const perfNow = typeof performance !== 'undefined' ? performance.now() : Date.now();
-      const rate = lastAuthoritativeNativeSpeed || sessionPlaybackSpeed || 1;
-      const extrapolated = Math.min(
-        MAX_CLOCK_EXTRAPOLATION_MS,
-        Math.max(0, perfNow - anchorPerfMs) * rate
-      );
-      return Math.max(0, Math.round(anchorPositionMs + extrapolated));
-    }
-    return anchorPositionMs;
+    const perfNow = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    return computeFreshExtrapolatedPositionMs({
+      anchorPosMs: anchorPositionMs,
+      anchorPerfMs,
+      lastAdvancePerfMs,
+      nowPerfMs: perfNow,
+      playing: lastAuthoritativeNativePlaying,
+      buffering: lastAuthoritativeNativeBuffering,
+      rate: lastAuthoritativeNativeSpeed || sessionPlaybackSpeed || 1,
+    });
   }
   if (externalAuthoritativePositionProviderMs) {
     try {
@@ -715,16 +769,16 @@ export function getAuthoritativePositionMs(): number {
     }
   }
   if (anchorPerfMs > 0) {
-    if (lastAuthoritativeNativePlaying && !lastAuthoritativeNativeBuffering) {
-      const perfNow = typeof performance !== 'undefined' ? performance.now() : Date.now();
-      const rate = lastAuthoritativeNativeSpeed || sessionPlaybackSpeed || 1;
-      const extrapolated = Math.min(
-        MAX_CLOCK_EXTRAPOLATION_MS,
-        Math.max(0, perfNow - anchorPerfMs) * rate
-      );
-      return Math.max(0, Math.round(anchorPositionMs + extrapolated));
-    }
-    return anchorPositionMs;
+    const perfNow = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    return computeFreshExtrapolatedPositionMs({
+      anchorPosMs: anchorPositionMs,
+      anchorPerfMs,
+      lastAdvancePerfMs,
+      nowPerfMs: perfNow,
+      playing: lastAuthoritativeNativePlaying,
+      buffering: lastAuthoritativeNativeBuffering,
+      rate: lastAuthoritativeNativeSpeed || sessionPlaybackSpeed || 1,
+    });
   }
   return Math.max(0, Math.round((latestBridgeProgress.currentTime || sessionPositionSec || 0) * 1000));
 }
@@ -2464,6 +2518,15 @@ async function startNativeCandidateAt(seq: number, idx: number): Promise<void> {
       nextFormatMode: sessionNextMeta.formatMode,
       isPrevious: sessionIsPrevious,
       source: 'js_bridge',
+      tapResolveMs: sanitizeBridgeInt(sessionTapResolveMs, 0),
+      tapCacheHit: sessionTapCacheHit,
+      tapProvider: sanitizeBridgeText(sessionTapProvider, '', 48),
+      tapBridgeMs: sanitizeBridgeInt(
+        sessionBridgeDispatchStartMs > 0
+          ? Math.max(0, Date.now() - sessionBridgeDispatchStartMs)
+          : 0,
+        0
+      ),
       ...(sessionNextMeta.headers ? { nextHeaders: sessionNextMeta.headers } : {}),
     });
     if (seq !== bridgeSessionSeq || expectedActiveSession !== activeSessionId) {
@@ -2784,6 +2847,9 @@ export async function playNativeStream(options: {
   nextTrack?: Track | null;
   nextStreamUrl?: string;
   nextHeaders?: Record<string, string>;
+  tapResolveMs?: number;
+  tapCacheHit?: boolean;
+  tapProvider?: string;
 }): Promise<void> {
   if (!isNativeAndroidPlatform()) return;
   ensureNativeListenerAttached();
@@ -2801,7 +2867,7 @@ export async function playNativeStream(options: {
   lastAppliedNativeSessionId = Math.max(lastAppliedNativeSessionId, sessionPlaySessionId);
   awaitingNewTrackSession = false;
   clearFailoverWatchdog();
-  stopFallbackHtmlAudio();
+  stopFallbackHtmlAudio(0);
 
   activeEngine = 'native';
   lockedEngine = null;
@@ -2813,6 +2879,10 @@ export async function playNativeStream(options: {
   pendingNativeTransitionDirection = 1;
   pendingHtmlSeekSec = null;
   bridgeSeekGuard = null;
+  sessionTapResolveMs = Math.max(0, Math.round(options.tapResolveMs || 0));
+  sessionTapCacheHit = Boolean(options.tapCacheHit);
+  sessionTapProvider = sanitizeBridgeText(options.tapProvider, '', 48);
+  sessionBridgeDispatchStartMs = Date.now();
   markUserToggleAction(true);
   diagnosticReasons = [];
   hasSyncedTrackInSession = true;
@@ -2865,6 +2935,28 @@ export async function playNativeStream(options: {
   }
 
   await startNativeCandidateAt(mySeq, 0);
+}
+
+export function updateNativeCandidateUrls(trackId: string, extraUrls: string[]): void {
+  if (!isNativeAndroidPlatform() || !trackId || !Array.isArray(extraUrls) || extraUrls.length === 0) {
+    return;
+  }
+  if (!sessionTrack || sessionTrack.id !== trackId) return;
+  const appended: string[] = [];
+  for (const u of extraUrls) {
+    if (
+      isAudiblePlaybackUrl(u) &&
+      !isHlsStreamUrl(u) &&
+      !candidateUrls.includes(u) &&
+      candidateUrls.length < 8
+    ) {
+      candidateUrls.push(u);
+      appended.push(u);
+    }
+  }
+  if (appended.length > 0 && typeof MusicPlayback.updateCandidateUrls === 'function') {
+    void MusicPlayback.updateCandidateUrls({ trackId, backupUrls: appended }).catch(() => {});
+  }
 }
 
 export function pauseNativeStream(): void {

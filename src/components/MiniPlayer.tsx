@@ -202,7 +202,7 @@ function MiniPlayerProgressRing({ progress }: { progress: number }) {
           strokeDasharray={RING_CIRCUMFERENCE}
           strokeDashoffset={dashOffset}
           style={{
-            transition: clampedProgress <= 0.001 ? 'none' : 'stroke-dashoffset 140ms linear',
+            transition: 'none',
           }}
         />
       </svg>
@@ -214,7 +214,7 @@ function MiniPlayerProgressRing({ progress }: { progress: number }) {
         style={{
           transform: `rotate(${dotAngleDeg.toFixed(2)}deg)`,
           opacity: clampedProgress > 0.005 ? 1 : 0,
-          transition: 'transform 140ms linear, opacity 140ms ease',
+          transition: 'opacity 140ms ease',
         }}
       >
         <span
@@ -551,7 +551,7 @@ export const MiniPlayer = memo(function MiniPlayer({
             style={{
               backgroundColor: 'var(--accent)',
               transform: `scaleX(${progress})`,
-              transition: progress <= 0.001 ? 'none' : 'transform 140ms linear',
+              transition: 'none',
             }}
           />
         </div>
