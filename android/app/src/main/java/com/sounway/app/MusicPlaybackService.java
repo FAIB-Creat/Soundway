@@ -2293,6 +2293,7 @@ public class MusicPlaybackService extends Service {
         boolean isPrevious = intent.getBooleanExtra(EXTRA_IS_PREVIOUS, false);
         String incomingTrackId = sanitizeServiceText(intent.getStringExtra(EXTRA_TRACK_ID), "", 200);
         String incomingTitle = sanitizeServiceText(intent.getStringExtra(EXTRA_TITLE), "Soundway", 200);
+        String incomingArtist = sanitizeServiceText(intent.getStringExtra(EXTRA_ARTIST), "Pemutar Musik", 200);
         String incomingStreamUrl = intent.getStringExtra(EXTRA_STREAM_URL);
         String trimmedIncomingStream = incomingStreamUrl != null ? incomingStreamUrl.trim() : "";
 
