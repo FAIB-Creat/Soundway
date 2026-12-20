@@ -8,7 +8,7 @@ export type RepeatMode = 'off' | 'all' | 'one';
 
 export type LyricsTextSize = 'small' | 'medium' | 'large';
 
-export type SleepTimerPreset = 15 | 30 | 45 | 60 | 'end_of_track';
+export type SleepTimerPreset = 5 | 15 | 30 | 45 | 60 | 'end_of_track';
 
 export type CapsuleDisplayMode = 'auto' | 'always_mini' | 'notification_only';
 

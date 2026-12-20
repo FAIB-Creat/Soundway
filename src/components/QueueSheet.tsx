@@ -72,7 +72,7 @@ export function QueueSheet({
             exit={{ transform: 'translate3d(0, 100%, 0)' }}
             transition={{ duration: 0.24, ease: SHEET_EASE }}
             style={{ willChange: 'transform' }}
-            className="w-full max-w-md max-h-[82dvh] bg-[#0D0D12] border-t sm:border border-white/[0.08] rounded-t-[28px] sm:rounded-[28px] flex flex-col overflow-hidden"
+            className="w-full max-w-md max-h-[82dvh] bg-[#0E0E13] border-t sm:border border-white/[0.06] rounded-t-[30px] sm:rounded-[30px] flex flex-col overflow-hidden"
           >
             <div className="pt-3 pb-3 px-5 shrink-0 border-b border-white/[0.08]">
               <div className="flex justify-center pb-2.5">
@@ -108,10 +108,10 @@ export function QueueSheet({
 
             <div className="flex-1 overflow-y-auto no-scrollbar px-5 py-3 space-y-4 pb-[max(1.25rem,env(safe-area-inset-bottom))]">
               <div className="space-y-1.5">
-                <p className="text-[11px] font-semibold uppercase tracking-wider text-[#71717A]">
-                  Sedang Diputar
+                <p className="text-[11px] font-semibold tracking-tight text-[#A1A1AA]">
+                  Lagi diputar
                 </p>
-                <div className="flex items-center gap-3 p-2.5 rounded-xl bg-[#15151B]">
+                <div className="flex items-center gap-3 p-2.5 rounded-[18px] bg-[#15151C]">
                   <TrackArtwork
                     src={currentTrack.artworkUrl}
                     alt={currentTrack.title}
@@ -131,7 +131,7 @@ export function QueueSheet({
               </div>
 
               <div className="space-y-1.5">
-                <p className="text-[11px] font-semibold uppercase tracking-wider text-[#71717A]">
+                <p className="text-[11px] font-semibold tracking-tight text-[#A1A1AA]">
                   Berikutnya
                 </p>
                 {upcomingEntries.length === 0 ? (

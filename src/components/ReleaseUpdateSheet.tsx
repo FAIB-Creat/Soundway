@@ -112,7 +112,7 @@ export function ReleaseUpdateSheet({
               }
             }}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md max-h-[84dvh] rounded-t-[28px] sm:rounded-[28px] bg-[#0D0D12] border-t sm:border border-white/[0.08] flex flex-col overflow-hidden"
+            className="w-full max-w-md max-h-[84dvh] rounded-t-[30px] sm:rounded-[30px] bg-[#0E0E13] border-t sm:border border-white/[0.06] flex flex-col overflow-hidden"
           >
             <div
               onPointerDown={(e) => dragControls.start(e)}

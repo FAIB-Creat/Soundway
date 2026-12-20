@@ -50,6 +50,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.Process;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.support.v4.media.MediaMetadataCompat;
@@ -100,10 +101,15 @@ import java.net.Socket;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.text.Normalizer;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -114,6 +120,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONArray;
@@ -188,6 +195,7 @@ public class MusicPlaybackService extends Service {
     public static final String EXTRA_NEXT_HEADERS = "nextHeaders";
     public static final String EXTRA_UP_NEXT_QUEUE = "upNextQueue";
     public static final String EXTRA_PLAY_HISTORY = "playHistoryStack";
+    public static final String EXTRA_PLAYED_KEYS = "playedKeys";
     public static final String EXTRA_SOURCE = "source";
     public static final String EXTRA_FROM_BRIDGE = "fromBridge";
     public static final String EXTRA_IS_PREVIOUS = "isPrevious";
@@ -720,6 +728,28 @@ public class MusicPlaybackService extends Service {
             return t;
         }
     });
+    private final ExecutorService releaseExecutor = Executors.newFixedThreadPool(2, new ThreadFactory() {
+        private final AtomicInteger idx = new AtomicInteger(0);
+        @Override
+        public Thread newThread(final Runnable r) {
+            Thread t = new Thread(() -> {
+                try {
+                    Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);
+                } catch (Throwable ignored) {}
+                r.run();
+            }, "Soundway-Release-" + idx.incrementAndGet());
+            t.setDaemon(true);
+            t.setPriority(Thread.MIN_PRIORITY + 1);
+            return t;
+        }
+    });
+
+    private static final int MAX_LIVE_MEDIA_PLAYERS = 4;
+    private static final long MEDIA_PLAYER_SLOT_WAIT_MS = 400L;
+    private static final long NATIVE_SKIP_BURST_WINDOW_MS = 280L;
+    private static final long NATIVE_SKIP_COALESCE_DELAY_MS = 200L;
+    private final AtomicInteger liveMediaPlayerCount = new AtomicInteger(0);
+    private final Object mediaPlayerSlotLock = new Object();
 
     private static final String AUDIO_CACHE_DIR = "audio_cache";
     private static final String ART_CACHE_DIR = "art_cache";
@@ -749,7 +779,7 @@ public class MusicPlaybackService extends Service {
     private static final long STALL_RECOVERY_TIMEOUT_MS = 4500L;
     private static final long EMPTY_QUEUE_HOLD_TIMEOUT_MS = 8000L;
     private static final long WAKE_LOCK_TIMEOUT_MS = 60L * 60L * 1000L;
-    private static final int MAX_CONSECUTIVE_ERROR_SKIPS = 6;
+    private static final int MAX_CONSECUTIVE_ERROR_SKIPS = 3;
     private static final long USER_TOGGLE_LOCK_MS = 800L;
     private static final long OUTGOING_FADE_MS = 140L;
     private static final long INCOMING_RAMP_MS = 320L;
@@ -805,6 +835,11 @@ public class MusicPlaybackService extends Service {
     private final AtomicBoolean pendingPlayDraining = new AtomicBoolean(false);
     private final AtomicLong nativeEventSeq = new AtomicLong(0L);
     private volatile long activeClientRequestId = 0L;
+    private volatile long lastNativeSkipTapElapsedMs = 0L;
+    private final AtomicReference<QueuedTrackMeta> pendingNativeSkipTarget = new AtomicReference<>(null);
+    private volatile boolean pendingNativeSkipIsPrevious = false;
+    @Nullable
+    private Runnable nativeSkipDebounceRunnable;
 
     private final AtomicLong nativePlayGeneration = new AtomicLong(0L);
     private final Object playerLock = new Object();
@@ -1177,7 +1212,21 @@ public class MusicPlaybackService extends Service {
     private static final int MAX_RECENT_POOL = 30;
     private final List<QueuedTrackMeta> nativeRecentPool = new ArrayList<>();
     private final List<String> recentNativeArtistKeys = new ArrayList<>();
-    private static final int MAX_RECENT_ARTIST_KEYS = 6;
+    private static final int MAX_RECENT_ARTIST_KEYS = 12;
+    private static final int MAX_NATIVE_PLAYED_KEYS = 200;
+    private final LinkedHashSet<String> nativePlayedCanonicalKeys = new LinkedHashSet<>();
+    private final LinkedHashMap<String, Long> nativePlayedOrder = new LinkedHashMap<>();
+    private long nativePlaySeqCounter = 0L;
+    private static final Set<String> NATIVE_GENERIC_SINGLE_TITLES = new HashSet<>(Arrays.asList(
+        "cinta", "stay", "love", "home", "baby", "rindu", "kamu", "aku",
+        "dia", "maaf", "hujan", "senja", "malam", "pagi", "janji", "luka",
+        "sepi", "pergi", "pulang", "alone", "hello", "sorry", "smile",
+        "dream", "dreams", "money", "power", "angel", "ghost", "light",
+        "night", "today", "never", "forever", "always", "again", "crazy",
+        "happy", "hurt", "pain", "tears", "time", "wait", "waiting", "run",
+        "fire", "rain", "star", "stars", "eyes", "heart", "soul", "mind",
+        "life", "you", "me", "us", "we", "one", "two", "yes", "no"
+    ));
 
     private static final int ARTWORK_CACHE_MAX_KB = 4 * 1024;
     private final LruCache<String, Bitmap> artworkCache = new LruCache<String, Bitmap>(ARTWORK_CACHE_MAX_KB) {
@@ -2001,6 +2050,7 @@ public class MusicPlaybackService extends Service {
 
     private void applySetUpNextQueueIntent(Intent intent) {
         String queueJson = intent.getStringExtra(EXTRA_UP_NEXT_QUEUE);
+        ingestExternalPlayedKeys(intent);
         String previousHeadTrackId = !upNextQueue.isEmpty() && upNextQueue.get(0) != null ? upNextQueue.get(0).trackId : "";
         String previousHeadUrl = !upNextQueue.isEmpty() && upNextQueue.get(0) != null ? upNextQueue.get(0).streamUrl : "";
         upNextQueue.clear();
@@ -2013,7 +2063,6 @@ public class MusicPlaybackService extends Service {
             for (int i = 0; i < arr.length() && upNextQueue.size() < 20; i++) {
                 QueuedTrackMeta meta = parseQueuedTrackMetaFromJson(arr.optJSONObject(i));
                 if (meta == null) continue;
-                upNextQueue.add(meta);
                 addToNativeRecentPool(
                     meta.trackId,
                     meta.title,
@@ -2031,6 +2080,13 @@ public class MusicPlaybackService extends Service {
                     meta.energyLevel,
                     meta.smartScore
                 );
+                if (isSameNativeTrack(meta.trackId, meta.title, meta.artist, activeTrackId, currentTitle, currentArtist)) {
+                    continue;
+                }
+                if (isNativeTrackPlayed(meta.trackId, meta.title, meta.artist)) {
+                    continue;
+                }
+                upNextQueue.add(meta);
             }
             if (!upNextQueue.isEmpty()) {
                 QueuedTrackMeta head = upNextQueue.get(0);
@@ -2065,6 +2121,7 @@ public class MusicPlaybackService extends Service {
                     maybePrePrepareNextTrack();
                 }
             } else {
+                nextStreamUrl = "";
                 releasePrePreparedPlayerAsync();
             }
         } catch (Throwable ignored) {}
@@ -2083,6 +2140,7 @@ public class MusicPlaybackService extends Service {
                 QueuedTrackMeta meta = parseQueuedTrackMetaFromJson(arr.optJSONObject(i));
                 if (meta != null) {
                     prevTrackHistory.add(meta);
+                    recordNativePlayedTrack(meta.trackId, meta.title, meta.artist);
                 }
             }
         } catch (Throwable ignored) {}
@@ -2283,6 +2341,9 @@ public class MusicPlaybackService extends Service {
             currentSubRegion = sanitizeServiceText(subReg, "", 48);
             currentSubGenre = sanitizeServiceText(subGen, "", 64);
             currentFormatMode = sanitizeServiceText(fmtMode, "", 48);
+            if (!isPrevious) {
+                recordNativePlayedTrack(activeTrackId, currentTitle, currentArtist);
+            }
             cachedArtworkBitmap = defaultLauncherBitmap;
             loadedArtworkUrl = "";
             currentLyricLine = "";
@@ -2830,26 +2891,23 @@ public class MusicPlaybackService extends Service {
             try {
                 socketKillerExecutor.shutdownNow();
             } catch (Throwable ignored) {}
+            try {
+                releaseExecutor.shutdownNow();
+            } catch (Throwable ignored) {}
             stopSelf();
         } catch (Throwable ignored) {}
     }
 
-    private void togglePlayPause() {
-        if ((isPlaying || isTransitioning) && !userExplicitlyPaused) {
-            handleUserPauseAction();
-        } else {
-            handleUserPlayAction();
+    private void cancelNativeSkipDebounce() {
+        if (nativeSkipDebounceRunnable != null) {
+            mainHandler.removeCallbacks(nativeSkipDebounceRunnable);
+            nativeSkipDebounceRunnable = null;
         }
+        pendingNativeSkipTarget.set(null);
     }
 
-    private void skipNext(String source) {
-        String safeSource = sanitizeServiceText(source, "notification", 64);
-        activeActionSource = safeSource;
-        cancelEmptyQueueHoldTimeout();
-        pendingAutoAdvanceOnRefill = false;
-        stopPositionTicker();
-        nativePlayGeneration.incrementAndGet();
-        detachAndReleasePlayerAsync();
+    private void applyFrameZeroMetadataForNativeSkip(QueuedTrackMeta target, boolean isPrevious) {
+        if (target == null) return;
         synchronized (playerLock) {
             isTransitioning = true;
             isLoading = true;
@@ -2870,21 +2928,247 @@ public class MusicPlaybackService extends Service {
             consecutiveErrorSkips = 0;
             stalledDurationMs = 0L;
             activeTrackStallRetries = 0;
+            if (isPrevious) {
+                pushOutgoingToFrontOfUpNextQueue();
+            } else {
+                recordNativePlayedTrack(activeTrackId, currentTitle, currentArtist);
+                pushNativePrevHistory();
+            }
+            activePlaySessionId = Math.max(activePlaySessionId + 1L, ++nativePlayerSeq);
+            activeNativeSessionId = activePlaySessionId;
+            activeTrackId = sanitizeServiceText(target.trackId, "", 200);
+            currentTitle = sanitizeServiceText(target.title, "Soundway", 200);
+            currentArtist = sanitizeServiceText(target.artist, "Pemutar Musik", 200);
+            currentAlbum = sanitizeServiceText(target.album, "Soundway", 200);
+            currentArtworkUrl = sanitizeServiceArtworkUrl(target.artworkUrl);
+            currentLanguageBucket = sanitizeServiceText(target.languageBucket, "", 48);
+            currentSubRegion = sanitizeServiceText(target.subRegion, "", 48);
+            currentSubGenre = sanitizeServiceText(target.subGenre, "", 64);
+            currentFormatMode = sanitizeServiceText(target.formatMode, "", 48);
+            if (!isPrevious) {
+                recordNativePlayedTrack(activeTrackId, currentTitle, currentArtist);
+            }
+            cachedArtworkBitmap = defaultLauncherBitmap;
+            loadedArtworkUrl = "";
+            currentStreamUrl = target.streamUrl != null ? target.streamUrl.trim() : "";
+            currentDurationMs = Math.max(0L, target.durationMs);
+            currentLyricLine = "";
+            nextLyricLine = "";
+            currentLyricWord = "";
+            lastPositionSyncedAtElapsed = SystemClock.elapsedRealtime();
+            playbackState = PlaybackState.LOADING;
         }
-        acquireLocks();
-        ensureForegroundStarted();
-        if (!isValidStreamUrl(nextStreamUrl) && !upNextQueue.isEmpty()) {
+        updateMediaSessionAndNotification();
+        updateOutsideAppOverlay();
+        emitTrackChangedToBridge();
+        emitTrackAdvancedToBridge(isPrevious);
+        emitStateToBridge("LOADING", null);
+    }
+
+    @Nullable
+    private QueuedTrackMeta popNextTrackMetaForNativeSkip() {
+        nextStreamUrl = "";
+        if (!upNextQueue.isEmpty()) {
             promoteNextFromUpNextQueue();
         }
         if (!isValidStreamUrl(nextStreamUrl)) {
             promoteNextFromRecentPool();
         }
-        if (isValidStreamUrl(nextStreamUrl)) {
-            advanceToNextTrackNatively();
+        if (!isValidStreamUrl(nextStreamUrl)) {
+            return null;
+        }
+        QueuedTrackMeta target = new QueuedTrackMeta(
+            nextTrackId,
+            nextTitle,
+            nextArtist,
+            nextAlbum,
+            nextArtworkUrl,
+            nextStreamUrl,
+            nextDurationMs,
+            nextStreamHeaders,
+            null,
+            "",
+            nextLanguageBucket,
+            nextSubRegion,
+            nextSubGenre,
+            nextFormatMode
+        );
+        nextTrackId = "";
+        nextTitle = "";
+        nextArtist = "";
+        nextAlbum = "Soundway";
+        nextArtworkUrl = "";
+        nextStreamUrl = "";
+        nextDurationMs = 0L;
+        nextLanguageBucket = "";
+        nextSubRegion = "";
+        nextSubGenre = "";
+        nextFormatMode = "";
+        nextStreamHeaders.clear();
+        if (!upNextQueue.isEmpty()) {
+            QueuedTrackMeta head = upNextQueue.get(0);
+            if (head != null
+                    && ((!target.trackId.isEmpty() && TextUtils.equals(head.trackId, target.trackId))
+                        || TextUtils.equals(head.streamUrl, target.streamUrl))) {
+                upNextQueue.remove(0);
+                target = new QueuedTrackMeta(
+                    target.trackId,
+                    target.title,
+                    target.artist,
+                    target.album,
+                    target.artworkUrl,
+                    target.streamUrl,
+                    target.durationMs,
+                    target.headers,
+                    head.backupUrls != null ? head.backupUrls : target.backupUrls,
+                    head.userAgent != null ? head.userAgent : target.userAgent,
+                    !target.languageBucket.isEmpty() ? target.languageBucket : head.languageBucket,
+                    !target.subRegion.isEmpty() ? target.subRegion : head.subRegion,
+                    !target.subGenre.isEmpty() ? target.subGenre : head.subGenre,
+                    !target.formatMode.isEmpty() ? target.formatMode : head.formatMode
+                );
+            }
+        }
+        return target;
+    }
+
+    private void scheduleCoalescedNativeSkip(QueuedTrackMeta target, boolean isPrevious) {
+        pendingNativeSkipTarget.set(target);
+        pendingNativeSkipIsPrevious = isPrevious;
+        if (nativeSkipDebounceRunnable != null) {
+            mainHandler.removeCallbacks(nativeSkipDebounceRunnable);
+        }
+        final long expectedGen = nativePlayGeneration.get();
+        nativeSkipDebounceRunnable = () -> {
+            nativeSkipDebounceRunnable = null;
+            if (isShuttingDown || expectedGen != nativePlayGeneration.get() || userExplicitlyPaused) {
+                return;
+            }
+            QueuedTrackMeta finalTarget = pendingNativeSkipTarget.getAndSet(null);
+            if (finalTarget == null || !isValidStreamUrl(finalTarget.streamUrl)) {
+                return;
+            }
+            boolean finalIsPrev = pendingNativeSkipIsPrevious;
+            acquireLocks();
+            ensureForegroundStarted();
+            persistCurrentTrackState();
+            addToNativeRecentPool(
+                activeTrackId,
+                currentTitle,
+                currentArtist,
+                currentAlbum,
+                currentArtworkUrl,
+                finalTarget.streamUrl,
+                currentDurationMs,
+                finalTarget.headers,
+                currentLanguageBucket,
+                currentSubRegion,
+                currentSubGenre,
+                currentFormatMode,
+                finalTarget.mood,
+                finalTarget.energyLevel,
+                finalTarget.smartScore
+            );
+            recordRecentNativeArtist(currentArtist);
+            synchronized (playerLock) {
+                currentStreamHeaders.clear();
+                if (!finalTarget.headers.isEmpty()) {
+                    currentStreamHeaders.putAll(finalTarget.headers);
+                }
+                currentStreamUserAgent = finalTarget.userAgent != null ? finalTarget.userAgent : "";
+                streamCandidates.clear();
+                streamCandidates.add(finalTarget.streamUrl.trim());
+                if (finalTarget.backupUrls != null) {
+                    for (String backup : finalTarget.backupUrls) {
+                        if (isValidStreamUrl(backup) && !streamCandidates.contains(backup.trim())) {
+                            streamCandidates.add(backup.trim());
+                        }
+                    }
+                }
+                currentCandidateIndex = 0;
+            }
+            startNativeTakeoverPlayer(finalTarget.streamUrl.trim(), 0L, activePlaySessionId, activeTrackId);
+            loadArtworkAsyncIfNeeded(currentArtworkUrl);
+            if (!finalIsPrev && upNextQueue.size() < 4) {
+                emitQueueRefillRequest("low_queue");
+            }
+            if (!finalIsPrev && !upNextQueue.isEmpty()) {
+                promoteNextFromUpNextQueue();
+            }
+        };
+        mainHandler.postDelayed(nativeSkipDebounceRunnable, NATIVE_SKIP_COALESCE_DELAY_MS);
+    }
+
+    private void togglePlayPause() {
+        if ((isPlaying || isTransitioning) && !userExplicitlyPaused) {
+            handleUserPauseAction();
+        } else {
+            handleUserPlayAction();
+        }
+    }
+
+    private void skipNext(String source) {
+        String safeSource = sanitizeServiceText(source, "notification", 64);
+        long nowElapsed = SystemClock.elapsedRealtime();
+        boolean isBurstTap = (nowElapsed - lastNativeSkipTapElapsedMs) < NATIVE_SKIP_BURST_WINDOW_MS;
+        lastNativeSkipTapElapsedMs = nowElapsed;
+
+        activeActionSource = safeSource;
+        cancelEmptyQueueHoldTimeout();
+        cancelPrepareTimeout();
+        cancelAdvanceTimeout();
+        cancelStartVerification();
+        pendingAutoAdvanceOnRefill = false;
+        stopPositionTicker();
+        pendingPlaySlot.set(null);
+        nativePlayGeneration.incrementAndGet();
+        if (isBurstTap) {
+            releasePrePreparedPlayerAsync();
+        }
+        detachAndReleasePlayerAsync();
+        acquireLocks();
+        ensureForegroundStarted();
+        recordNativePlayedTrack(activeTrackId, currentTitle, currentArtist);
+
+        QueuedTrackMeta target = popNextTrackMetaForNativeSkip();
+        if (target != null) {
+            if (isBurstTap) {
+                applyFrameZeroMetadataForNativeSkip(target, false);
+                scheduleCoalescedNativeSkip(target, false);
+                return;
+            }
+            cancelNativeSkipDebounce();
+            advanceToTrackNatively(target, false);
+            if (!upNextQueue.isEmpty()) {
+                promoteNextFromUpNextQueue();
+            }
             if (upNextQueue.size() < 4) {
                 emitQueueRefillRequest("low_queue");
             }
             return;
+        }
+        cancelNativeSkipDebounce();
+        synchronized (playerLock) {
+            isTransitioning = true;
+            isLoading = true;
+            isBuffering = true;
+            isPlaying = true;
+            playbackWanted = true;
+            userExplicitlyPaused = false;
+            waitingForNetwork = false;
+            nativeAdvanceConfirmed = false;
+            lastKnownPositionMs = 0L;
+            lastPositionMs = 0L;
+            pendingSeekMs = 0L;
+            pendingSeekTrackId = "";
+            playbackBaselinePosMs = 0L;
+            lastTickPosMs = -1L;
+            lastNativeSeekTargetMs = -1L;
+            lastNativeSeekAtElapsed = 0L;
+            consecutiveErrorSkips = 0;
+            stalledDurationMs = 0L;
+            activeTrackStallRetries = 0;
+            playbackState = PlaybackState.LOADING;
         }
         updateMediaSessionAndNotification();
         updateOutsideAppOverlay();
@@ -2898,8 +3182,10 @@ public class MusicPlaybackService extends Service {
     private void skipPrevious(String source) {
         String safeSource = sanitizeServiceText(source, "notification", 64);
         long nowElapsed = SystemClock.elapsedRealtime();
+        boolean isBurstTap = (nowElapsed - lastNativeSkipTapElapsedMs) < NATIVE_SKIP_BURST_WINDOW_MS;
+        lastNativeSkipTapElapsedMs = nowElapsed;
         long curPosMs = Math.max(0L, estimatedPositionMs());
-        if (curPosMs > 4000L && (nowElapsed - lastPrevTapElapsedMs) > 2000L) {
+        if (!isBurstTap && curPosMs > 4000L && (nowElapsed - lastPrevTapElapsedMs) > 2000L) {
             lastPrevTapElapsedMs = nowElapsed;
             if (takeoverActive && nativePlayer != null) {
                 handleUserSeekAction(0L, false);
@@ -2930,36 +3216,29 @@ public class MusicPlaybackService extends Service {
         if (prev != null) {
             activeActionSource = safeSource;
             cancelEmptyQueueHoldTimeout();
+            cancelPrepareTimeout();
+            cancelAdvanceTimeout();
+            cancelStartVerification();
             pendingAutoAdvanceOnRefill = false;
             stopPositionTicker();
+            pendingPlaySlot.set(null);
             nativePlayGeneration.incrementAndGet();
-            detachAndReleasePlayerAsync();
-            synchronized (playerLock) {
-                isTransitioning = true;
-                isLoading = true;
-                isBuffering = true;
-                isPlaying = true;
-                playbackWanted = true;
-                userExplicitlyPaused = false;
-                waitingForNetwork = false;
-                nativeAdvanceConfirmed = false;
-                lastKnownPositionMs = 0L;
-                lastPositionMs = 0L;
-                pendingSeekMs = 0L;
-                pendingSeekTrackId = "";
-                playbackBaselinePosMs = 0L;
-                lastTickPosMs = -1L;
-                lastNativeSeekTargetMs = -1L;
-                lastNativeSeekAtElapsed = 0L;
-                consecutiveErrorSkips = 0;
-                stalledDurationMs = 0L;
-                activeTrackStallRetries = 0;
+            if (isBurstTap) {
+                releasePrePreparedPlayerAsync();
             }
+            detachAndReleasePlayerAsync();
             acquireLocks();
             ensureForegroundStarted();
+            if (isBurstTap) {
+                applyFrameZeroMetadataForNativeSkip(prev, true);
+                scheduleCoalescedNativeSkip(prev, true);
+                return;
+            }
+            cancelNativeSkipDebounce();
             advanceToTrackNatively(prev, true);
             return;
         }
+        cancelNativeSkipDebounce();
         if (takeoverActive && nativePlayer != null && nativePlayerPrepared && !hasActiveActionListeners()) {
             handleUserSeekAction(0L, false);
             return;
@@ -2967,6 +3246,7 @@ public class MusicPlaybackService extends Service {
         if (hasActiveActionListeners()) {
             activeActionSource = safeSource;
             stopPositionTicker();
+            pendingPlaySlot.set(null);
             nativePlayGeneration.incrementAndGet();
             detachAndReleasePlayerAsync();
             synchronized (playerLock) {
@@ -2981,6 +3261,7 @@ public class MusicPlaybackService extends Service {
                 lastPositionMs = 0L;
                 playbackBaselinePosMs = 0L;
                 lastTickPosMs = -1L;
+                playbackState = PlaybackState.LOADING;
             }
             updateMediaSessionAndNotification();
             updateOutsideAppOverlay();
@@ -3822,41 +4103,99 @@ public class MusicPlaybackService extends Service {
         mainHandler.postDelayed(startVerifyRunnable, 200L);
     }
 
-    private MediaPlayer recreateMediaPlayerLocked() {
-        nativePlayerPrepared = false;
-        if (nativePlayer != null) {
-            final MediaPlayer stale = nativePlayer;
-            nativePlayer = null;
-            try {
-                stale.setVolume(0f, 0f);
-            } catch (Throwable ignored) {}
-            try {
-                stale.setOnPreparedListener(null);
-                stale.setOnSeekCompleteListener(null);
-                stale.setOnInfoListener(null);
-                stale.setOnBufferingUpdateListener(null);
-                stale.setOnCompletionListener(null);
-                stale.setOnErrorListener(null);
-            } catch (Throwable ignored) {}
+    private void awaitMediaPlayerSlot(long maxWaitMs) {
+        long deadline = SystemClock.elapsedRealtime() + Math.max(0L, maxWaitMs);
+        synchronized (mediaPlayerSlotLock) {
+            while (liveMediaPlayerCount.get() >= MAX_LIVE_MEDIA_PLAYERS && !isShuttingDown) {
+                long remaining = deadline - SystemClock.elapsedRealtime();
+                if (remaining <= 0L) {
+                    break;
+                }
+                try {
+                    mediaPlayerSlotLock.wait(remaining);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+        }
+    }
+
+    private MediaPlayer createTrackedMediaPlayer() {
+        awaitMediaPlayerSlot(MEDIA_PLAYER_SLOT_WAIT_MS);
+        liveMediaPlayerCount.incrementAndGet();
+        try {
+            return new MediaPlayer();
+        } catch (Throwable ex) {
+            liveMediaPlayerCount.decrementAndGet();
+            synchronized (mediaPlayerSlotLock) {
+                mediaPlayerSlotLock.notifyAll();
+            }
+            throw ex;
+        }
+    }
+
+    private void releaseMediaPlayerAsync(@Nullable final MediaPlayer oldMp) {
+        if (oldMp == null) return;
+        try {
+            oldMp.setVolume(0f, 0f);
+        } catch (Throwable ignored) {}
+        try {
+            oldMp.setOnPreparedListener(null);
+            oldMp.setOnSeekCompleteListener(null);
+            oldMp.setOnInfoListener(null);
+            oldMp.setOnBufferingUpdateListener(null);
+            oldMp.setOnCompletionListener(null);
+            oldMp.setOnErrorListener(null);
+        } catch (Throwable ignored) {}
+        Runnable releaseTask = () -> {
             resettingDepth.incrementAndGet();
             try {
                 try {
-                    if (stale.isPlaying()) {
-                        stale.stop();
+                    if (oldMp.isPlaying()) {
+                        oldMp.stop();
                     }
                 } catch (Throwable ignored) {}
                 try {
-                    stale.reset();
+                    oldMp.reset();
                 } catch (Throwable ignored) {}
                 try {
-                    stale.release();
+                    oldMp.release();
                 } catch (Throwable ignored) {}
             } finally {
                 resettingDepth.decrementAndGet();
+                int remaining = liveMediaPlayerCount.decrementAndGet();
+                if (remaining < 0) {
+                    liveMediaPlayerCount.set(0);
+                }
+                synchronized (mediaPlayerSlotLock) {
+                    mediaPlayerSlotLock.notifyAll();
+                }
+            }
+        };
+        try {
+            if (!releaseExecutor.isShutdown()) {
+                releaseExecutor.execute(releaseTask);
+            } else {
+                Thread t = new Thread(releaseTask, "Soundway-ReleaseFallback");
+                t.setDaemon(true);
+                t.start();
+            }
+        } catch (Throwable ignored) {
+            try {
+                Thread t = new Thread(releaseTask, "Soundway-ReleaseFallback");
+                t.setDaemon(true);
+                t.start();
+            } catch (Throwable ignored2) {
+                int remaining = liveMediaPlayerCount.decrementAndGet();
+                if (remaining < 0) {
+                    liveMediaPlayerCount.set(0);
+                }
+                synchronized (mediaPlayerSlotLock) {
+                    mediaPlayerSlotLock.notifyAll();
+                }
             }
         }
-        nativePlayer = new MediaPlayer();
-        return nativePlayer;
     }
 
     private void detachAndReleasePlayerAsync() {
@@ -3867,48 +4206,7 @@ public class MusicPlaybackService extends Service {
             oldMp = nativePlayer;
             nativePlayer = null;
         }
-        if (oldMp != null) {
-            try {
-                oldMp.setVolume(0f, 0f);
-            } catch (Throwable ignored) {}
-            try {
-                oldMp.setOnPreparedListener(null);
-                oldMp.setOnSeekCompleteListener(null);
-                oldMp.setOnInfoListener(null);
-                oldMp.setOnBufferingUpdateListener(null);
-                oldMp.setOnCompletionListener(null);
-                oldMp.setOnErrorListener(null);
-            } catch (Throwable ignored) {}
-            Runnable releaseTask = () -> {
-                resettingDepth.incrementAndGet();
-                try {
-                    try {
-                        if (oldMp.isPlaying()) {
-                            oldMp.stop();
-                        }
-                    } catch (Throwable ignored) {}
-                    try {
-                        oldMp.reset();
-                    } catch (Throwable ignored) {}
-                    try {
-                        oldMp.release();
-                    } catch (Throwable ignored) {}
-                } finally {
-                    resettingDepth.decrementAndGet();
-                }
-            };
-            try {
-                if (!playbackExecutor.isShutdown()) {
-                    playbackExecutor.execute(releaseTask);
-                } else {
-                    new Thread(releaseTask, "Soundway-ReleaseFallback").start();
-                }
-            } catch (Throwable ignored) {
-                try {
-                    new Thread(releaseTask, "Soundway-ReleaseFallback").start();
-                } catch (Throwable ignored2) {}
-            }
-        }
+        releaseMediaPlayerAsync(oldMp);
     }
 
     private void startNativeTakeoverPlayer(String streamUrl, long startPositionMs) {
@@ -4039,10 +4337,15 @@ public class MusicPlaybackService extends Service {
         if (requestId > 0L && activeClientRequestId > 0L && requestId < activeClientRequestId) {
             return;
         }
+        cancelNativeSkipDebounce();
+        cancelPrepareTimeout();
+        cancelAdvanceTimeout();
+        cancelStartVerification();
         pendingPlaySlot.set(null);
         nativePlayGeneration.incrementAndGet();
         abortActiveAudioProxyAsync();
         releasePrePreparedPlayerAsync();
+        detachAndReleasePlayerAsync();
     }
 
     private void schedulePendingPlayDrainer() {
@@ -4090,13 +4393,25 @@ public class MusicPlaybackService extends Service {
         }
         {
             try {
-                final MediaPlayer mp;
+                final MediaPlayer staleBefore;
                 synchronized (playerLock) {
                     if (isShuttingDown || currentGen != nativePlayGeneration.get() || userExplicitlyPaused) {
                         return;
                     }
-                    abortActiveAudioProxy();
-                    mp = recreateMediaPlayerLocked();
+                    staleBefore = nativePlayer;
+                    nativePlayer = null;
+                    nativePlayerPrepared = false;
+                }
+                abortActiveAudioProxy();
+                releaseMediaPlayerAsync(staleBefore);
+                final MediaPlayer mp = createTrackedMediaPlayer();
+                synchronized (playerLock) {
+                    if (isShuttingDown || currentGen != nativePlayGeneration.get() || userExplicitlyPaused) {
+                        releaseMediaPlayerAsync(mp);
+                        return;
+                    }
+                    nativePlayer = mp;
+                    nativePlayerPrepared = false;
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                         mp.setAudioAttributes(
                             new AudioAttributes.Builder()
@@ -4204,7 +4519,7 @@ public class MusicPlaybackService extends Service {
                     }
 
                     mp.setOnPreparedListener(player -> {
-                        if (currentGen != nativePlayGeneration.get()) {
+                        if (isShuttingDown || currentGen != nativePlayGeneration.get() || player != nativePlayer) {
                             return;
                         }
                         try {
@@ -4271,6 +4586,7 @@ public class MusicPlaybackService extends Service {
                                     return;
                                 }
                                 nativePlayerPrepared = true;
+                                recordNativePlayedTrack(activeTrackId, currentTitle, currentArtist);
                             }
                             long actualDurationMs = dur > 1000 ? (long) dur : resolveEffectiveDurationMs();
                             if (actualDurationMs > 0L) {
@@ -4401,7 +4717,7 @@ public class MusicPlaybackService extends Service {
                     });
 
                     mp.setOnSeekCompleteListener(player -> {
-                        if (currentGen != nativePlayGeneration.get()) {
+                        if (isShuttingDown || currentGen != nativePlayGeneration.get() || player != nativePlayer) {
                             return;
                         }
                         try {
@@ -4432,7 +4748,7 @@ public class MusicPlaybackService extends Service {
                     });
 
                     mp.setOnInfoListener((player, what, extra) -> {
-                        if (currentGen != nativePlayGeneration.get()) {
+                        if (isShuttingDown || currentGen != nativePlayGeneration.get() || player != nativePlayer) {
                             return true;
                         }
                         try {
@@ -4482,7 +4798,7 @@ public class MusicPlaybackService extends Service {
                     });
 
                     mp.setOnBufferingUpdateListener((player, percent) -> {
-                        if (currentGen != nativePlayGeneration.get()) {
+                        if (isShuttingDown || currentGen != nativePlayGeneration.get() || player != nativePlayer) {
                             return;
                         }
                         try {
@@ -4500,7 +4816,7 @@ public class MusicPlaybackService extends Service {
                     });
 
                     mp.setOnCompletionListener(player -> {
-                        if (currentGen != nativePlayGeneration.get()) {
+                        if (isShuttingDown || currentGen != nativePlayGeneration.get() || player != nativePlayer) {
                             return;
                         }
                         try {
@@ -4593,6 +4909,7 @@ public class MusicPlaybackService extends Service {
                             }
 
                             nativePlayGeneration.incrementAndGet();
+                            recordNativePlayedTrack(activeTrackId, currentTitle, currentArtist);
                             synchronized (playerLock) {
                                 nativePlayerPrepared = false;
                                 isTransitioning = true;
@@ -4615,6 +4932,11 @@ public class MusicPlaybackService extends Service {
                                 activeActionSource = "auto_next";
                                 acquireLocks();
                                 ensureForegroundStarted();
+                                if (isValidStreamUrl(nextStreamUrl)
+                                        && (isSameNativeTrack(nextTrackId, nextTitle, nextArtist, activeTrackId, currentTitle, currentArtist)
+                                            || isNativeTrackPlayed(nextTrackId, nextTitle, nextArtist))) {
+                                    nextStreamUrl = "";
+                                }
                                 if (!isValidStreamUrl(nextStreamUrl) && !upNextQueue.isEmpty()) {
                                     promoteNextFromUpNextQueue();
                                 }
@@ -4635,6 +4957,7 @@ public class MusicPlaybackService extends Service {
                                     scheduleEmptyQueueHoldTimeout(sessionGuard, trackGuard);
                                     return;
                                 }
+                                emitQueueRefillRequest("queue_empty");
                                 if (promoteNextFromRecentPool()) {
                                     advanceToNextTrackNatively();
                                     return;
@@ -4660,7 +4983,7 @@ public class MusicPlaybackService extends Service {
                     });
 
                     mp.setOnErrorListener((player, what, extra) -> {
-                        if (currentGen != nativePlayGeneration.get()) {
+                        if (isShuttingDown || currentGen != nativePlayGeneration.get() || player != nativePlayer) {
                             return true;
                         }
                         try {
@@ -4809,31 +5132,7 @@ public class MusicPlaybackService extends Service {
             nextPrePreparedDurationMs = 0L;
             nextPrePreparedGen = 0L;
         }
-        if (oldPre != null) {
-            try {
-                oldPre.setOnPreparedListener(null);
-                oldPre.setOnErrorListener(null);
-                oldPre.setOnCompletionListener(null);
-                oldPre.setOnInfoListener(null);
-                oldPre.setOnBufferingUpdateListener(null);
-                oldPre.setOnSeekCompleteListener(null);
-            } catch (Throwable ignored) {}
-            Runnable task = () -> {
-                try {
-                    oldPre.reset();
-                } catch (Throwable ignored) {}
-                try {
-                    oldPre.release();
-                } catch (Throwable ignored) {}
-            };
-            try {
-                if (!socketKillerExecutor.isShutdown()) {
-                    socketKillerExecutor.execute(task);
-                } else {
-                    new Thread(task, "Soundway-PreRelease").start();
-                }
-            } catch (Throwable ignored) {}
-        }
+        releaseMediaPlayerAsync(oldPre);
     }
 
     private void maybePrePrepareNextTrack() {
@@ -4882,7 +5181,7 @@ public class MusicPlaybackService extends Service {
             }
             MediaPlayer pre = null;
             try {
-                pre = new MediaPlayer();
+                pre = createTrackedMediaPlayer();
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                     pre.setAudioAttributes(
                         new AudioAttributes.Builder()
@@ -4896,9 +5195,7 @@ public class MusicPlaybackService extends Service {
                 final MediaPlayer finalPre = pre;
                 pre.setOnPreparedListener(p -> {
                     if (isShuttingDown || token != prePrepareToken.get() || activeGen != nativePlayGeneration.get()) {
-                        try {
-                            p.release();
-                        } catch (Throwable ignored) {}
+                        releaseMediaPlayerAsync(p);
                         return;
                     }
                     int dur = 0;
@@ -4937,9 +5234,7 @@ public class MusicPlaybackService extends Service {
                 }
                 synchronized (playerLock) {
                     if (token != prePrepareToken.get() || isShuttingDown) {
-                        try {
-                            pre.release();
-                        } catch (Throwable ignored) {}
+                        releaseMediaPlayerAsync(pre);
                         return;
                     }
                     nextPrePreparedPlayer = pre;
@@ -4947,9 +5242,7 @@ public class MusicPlaybackService extends Service {
                 pre.prepareAsync();
             } catch (Throwable ignored) {
                 if (pre != null) {
-                    try {
-                        pre.release();
-                    } catch (Throwable ignored2) {}
+                    releaseMediaPlayerAsync(pre);
                 }
                 if (token == prePrepareToken.get()) {
                     synchronized (playerLock) {
@@ -5015,6 +5308,7 @@ public class MusicPlaybackService extends Service {
             preMp.setOnCompletionListener(player -> {
                 if (currentGen != nativePlayGeneration.get() || player != nativePlayer) return;
                 nativePlayGeneration.incrementAndGet();
+                recordNativePlayedTrack(activeTrackId, currentTitle, currentArtist);
                 synchronized (playerLock) {
                     nativePlayerPrepared = false;
                     isTransitioning = true;
@@ -5029,6 +5323,11 @@ public class MusicPlaybackService extends Service {
                     playbackWanted = true;
                     isPlaying = true;
                     activeActionSource = "auto_next";
+                    if (isValidStreamUrl(nextStreamUrl)
+                            && (isSameNativeTrack(nextTrackId, nextTitle, nextArtist, activeTrackId, currentTitle, currentArtist)
+                                || isNativeTrackPlayed(nextTrackId, nextTitle, nextArtist))) {
+                        nextStreamUrl = "";
+                    }
                     if (!isValidStreamUrl(nextStreamUrl) && !upNextQueue.isEmpty()) {
                         promoteNextFromUpNextQueue();
                     }
@@ -5039,6 +5338,7 @@ public class MusicPlaybackService extends Service {
                         }
                         return;
                     }
+                    emitQueueRefillRequest("queue_empty");
                     if (promoteNextFromRecentPool()) {
                         advanceToNextTrackNatively();
                         return;
@@ -5082,15 +5382,13 @@ public class MusicPlaybackService extends Service {
             scheduleStartVerification(seq, currentGen, expectedSessionId, trackGuard, preMp);
             return true;
         } catch (Throwable ignored) {
-            try {
-                preMp.release();
-            } catch (Throwable ignored2) {}
             synchronized (playerLock) {
                 if (nativePlayer == preMp) {
                     nativePlayer = null;
                     nativePlayerPrepared = false;
                 }
             }
+            releaseMediaPlayerAsync(preMp);
             return false;
         }
     }
@@ -5214,12 +5512,14 @@ public class MusicPlaybackService extends Service {
         isTransitioning = false;
         waitingForNetwork = true;
         pendingSeekMs = safeResumePos;
+        playbackState = PlaybackState.ERROR;
         isPlaying = false;
-        isLoading = true;
+        isLoading = false;
+        isBuffering = false;
         releaseLocks();
         updateMediaSessionAndNotification();
         updateOutsideAppOverlay();
-        emitStateToBridge("LOADING", reason);
+        emitStateToBridge("ERROR", reason);
     }
 
     private void handleNetworkAvailable() {
@@ -5400,82 +5700,81 @@ public class MusicPlaybackService extends Service {
         String lockSubRegion = currentSubRegion != null ? currentSubRegion : "";
         String lockFormatMode = currentFormatMode != null ? currentFormatMode : "";
 
-        if (!lockBucket.isEmpty()) {
-            double bestScore = -1e9d;
+        // Pass 1: strictly unplayed matching tracks
+        double bestUnplayedScore = -1e9d;
+        for (int i = 0; i < nativeRecentPool.size(); i++) {
+            QueuedTrackMeta candidate = nativeRecentPool.get(i);
+            if (isSameNativeTrack(candidate.trackId, candidate.title, candidate.artist, activeTrackId, currentTitle, currentArtist)) {
+                continue;
+            }
+            if (isNativeTrackPlayed(candidate.trackId, candidate.title, candidate.artist)) {
+                continue;
+            }
+            if (!lockBucket.isEmpty() && !lockBucket.equals(candidate.languageBucket)) {
+                continue;
+            }
+            if ("daerah".equals(lockBucket) && !lockSubRegion.isEmpty() && !lockSubRegion.equals(candidate.subRegion)) {
+                continue;
+            }
+            double s = candidate.smartScore > 0d ? candidate.smartScore : 50d;
+            if (!lockFormatMode.isEmpty() && !candidate.formatMode.isEmpty() && lockFormatMode.equals(candidate.formatMode)) {
+                s += 20d;
+            }
+            if (isArtistInRecentSpacingWindow(candidate.artist)) {
+                s -= 45d;
+            }
+            if (s > bestUnplayedScore) {
+                bestUnplayedScore = s;
+                chosen = candidate;
+                chosenIdx = i;
+            }
+        }
+
+        // Pass 2: if daerah sub-region exhausted, check unplayed same languageBucket
+        if (chosen == null && "daerah".equals(lockBucket) && !lockSubRegion.isEmpty()) {
+            double bestBucketUnplayed = -1e9d;
             for (int i = 0; i < nativeRecentPool.size(); i++) {
                 QueuedTrackMeta candidate = nativeRecentPool.get(i);
-                if (!activeTrackId.isEmpty() && TextUtils.equals(candidate.trackId, activeTrackId)) {
+                if (isSameNativeTrack(candidate.trackId, candidate.title, candidate.artist, activeTrackId, currentTitle, currentArtist)) {
+                    continue;
+                }
+                if (isNativeTrackPlayed(candidate.trackId, candidate.title, candidate.artist)) {
                     continue;
                 }
                 if (!lockBucket.equals(candidate.languageBucket)) {
                     continue;
                 }
-                if ("daerah".equals(lockBucket) && !lockSubRegion.isEmpty() && !lockSubRegion.equals(candidate.subRegion)) {
-                    continue;
-                }
-                if (!lockFormatMode.isEmpty() && !candidate.formatMode.isEmpty() && !lockFormatMode.equals(candidate.formatMode)) {
-                    continue;
-                }
-                double s = candidate.smartScore > 0d ? candidate.smartScore : 50d;
-                if (isArtistInRecentSpacingWindow(candidate.artist)) {
-                    s -= 45d;
-                }
-                if (s > bestScore) {
-                    bestScore = s;
+                double s = (candidate.smartScore > 0d ? candidate.smartScore : 50d)
+                    - (isArtistInRecentSpacingWindow(candidate.artist) ? 45d : 0d);
+                if (s > bestBucketUnplayed) {
+                    bestBucketUnplayed = s;
                     chosen = candidate;
                     chosenIdx = i;
                 }
             }
-            if (chosen == null && "daerah".equals(lockBucket) && !lockSubRegion.isEmpty()) {
-                double bestSub = -1e9d;
-                for (int i = 0; i < nativeRecentPool.size(); i++) {
-                    QueuedTrackMeta candidate = nativeRecentPool.get(i);
-                    if (!activeTrackId.isEmpty() && TextUtils.equals(candidate.trackId, activeTrackId)) {
-                        continue;
-                    }
-                    if (lockBucket.equals(candidate.languageBucket) && lockSubRegion.equals(candidate.subRegion)) {
-                        double s = (candidate.smartScore > 0d ? candidate.smartScore : 50d)
-                            - (isArtistInRecentSpacingWindow(candidate.artist) ? 45d : 0d);
-                        if (s > bestSub) {
-                            bestSub = s;
-                            chosen = candidate;
-                            chosenIdx = i;
-                        }
-                    }
-                }
-            }
-            if (chosen == null) {
-                double bestBucket = -1e9d;
-                for (int i = 0; i < nativeRecentPool.size(); i++) {
-                    QueuedTrackMeta candidate = nativeRecentPool.get(i);
-                    if (!activeTrackId.isEmpty() && TextUtils.equals(candidate.trackId, activeTrackId)) {
-                        continue;
-                    }
-                    if (lockBucket.equals(candidate.languageBucket)) {
-                        double s = (candidate.smartScore > 0d ? candidate.smartScore : 50d)
-                            - (isArtistInRecentSpacingWindow(candidate.artist) ? 45d : 0d);
-                        if (s > bestBucket) {
-                            bestBucket = s;
-                            chosen = candidate;
-                            chosenIdx = i;
-                        }
-                    }
-                }
-            }
-            if (chosen == null) {
-                return false;
-            }
-        } else {
-            double bestAny = -1e9d;
+        }
+
+        // Pass 3: only when 100% of matching pool has been played, pick least-recently played (never index 0 blindly)
+        if (chosen == null) {
+            long oldestSeq = Long.MAX_VALUE;
+            double bestTieScore = -1e9d;
             for (int i = 0; i < nativeRecentPool.size(); i++) {
                 QueuedTrackMeta candidate = nativeRecentPool.get(i);
-                if (!activeTrackId.isEmpty() && TextUtils.equals(candidate.trackId, activeTrackId) && nativeRecentPool.size() > 1) {
+                if (isSameNativeTrack(candidate.trackId, candidate.title, candidate.artist, activeTrackId, currentTitle, currentArtist)) {
                     continue;
                 }
-                double s = (candidate.smartScore > 0d ? candidate.smartScore : 50d)
+                if (!lockBucket.isEmpty() && !lockBucket.equals(candidate.languageBucket)) {
+                    continue;
+                }
+                if ("daerah".equals(lockBucket) && !lockSubRegion.isEmpty() && !lockSubRegion.equals(candidate.subRegion)) {
+                    continue;
+                }
+                long seq = getNativePlayedOrderSeq(candidate.trackId, candidate.title, candidate.artist);
+                double tieScore = (candidate.smartScore > 0d ? candidate.smartScore : 50d)
                     - (isArtistInRecentSpacingWindow(candidate.artist) ? 45d : 0d);
-                if (s > bestAny) {
-                    bestAny = s;
+                if (seq < oldestSeq || (seq == oldestSeq && tieScore > bestTieScore)) {
+                    oldestSeq = seq;
+                    bestTieScore = tieScore;
                     chosen = candidate;
                     chosenIdx = i;
                 }
@@ -5487,6 +5786,7 @@ public class MusicPlaybackService extends Service {
         }
         nativeRecentPool.remove(chosenIdx);
         nativeRecentPool.add(chosen);
+        recordNativePlayedTrack(chosen.trackId, chosen.title, chosen.artist);
         nextTrackId = chosen.trackId;
         nextTitle = chosen.title;
         nextArtist = chosen.artist;
@@ -5509,7 +5809,10 @@ public class MusicPlaybackService extends Service {
             if (candidate == null || !isValidStreamUrl(candidate.streamUrl)) {
                 continue;
             }
-            if (!activeTrackId.isEmpty() && TextUtils.equals(candidate.trackId, activeTrackId)) {
+            if (isSameNativeTrack(candidate.trackId, candidate.title, candidate.artist, activeTrackId, currentTitle, currentArtist)) {
+                continue;
+            }
+            if (isNativeTrackPlayed(candidate.trackId, candidate.title, candidate.artist)) {
                 continue;
             }
             nextTrackId = candidate.trackId;
@@ -5527,6 +5830,7 @@ public class MusicPlaybackService extends Service {
             nextStreamHeaders.putAll(candidate.headers);
             return;
         }
+        nextStreamUrl = "";
     }
 
     private QueuedTrackMeta buildCurrentQueuedTrackMeta() {
@@ -5743,6 +6047,7 @@ public class MusicPlaybackService extends Service {
             if (isPrevious) {
                 pushOutgoingToFrontOfUpNextQueue();
             } else {
+                recordNativePlayedTrack(activeTrackId, currentTitle, currentArtist);
                 pushNativePrevHistory();
             }
             activePlaySessionId = Math.max(activePlaySessionId + 1L, ++nativePlayerSeq);
@@ -5756,6 +6061,9 @@ public class MusicPlaybackService extends Service {
             currentSubRegion = sanitizeServiceText(target.subRegion, "", 48);
             currentSubGenre = sanitizeServiceText(target.subGenre, "", 64);
             currentFormatMode = sanitizeServiceText(target.formatMode, "", 48);
+            if (!isPrevious) {
+                recordNativePlayedTrack(activeTrackId, currentTitle, currentArtist);
+            }
             cachedArtworkBitmap = defaultLauncherBitmap;
             loadedArtworkUrl = "";
             currentStreamUrl = target.streamUrl.trim();
@@ -5834,6 +6142,7 @@ public class MusicPlaybackService extends Service {
     }
 
     private void pauseNativeTakeoverPlayback() {
+        cancelNativeSkipDebounce();
         cancelPrepareTimeout();
         cancelAdvanceTimeout();
         cancelStartVerification();
@@ -5883,6 +6192,7 @@ public class MusicPlaybackService extends Service {
 
     private void stopNativeTakeoverPlayer() {
         nativePlayGeneration.incrementAndGet();
+        cancelNativeSkipDebounce();
         cancelPrepareTimeout();
         cancelAdvanceTimeout();
         cancelStartVerification();
@@ -8202,10 +8512,32 @@ public class MusicPlaybackService extends Service {
         return dir;
     }
 
-    private static String normalizeAudioCacheCoreTitle(@Nullable String raw) {
+    private static String stripNativeLatinDiacritics(@Nullable String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        StringBuilder out = new StringBuilder(raw.length());
+        for (int i = 0; i < raw.length(); i++) {
+            char ch = raw.charAt(i);
+            if ((ch >= 0x00C0 && ch <= 0x024F) || (ch >= 0x1E00 && ch <= 0x1EFF)) {
+                String nfd = Normalizer.normalize(String.valueOf(ch), Normalizer.Form.NFD);
+                for (int j = 0; j < nfd.length(); j++) {
+                    char nc = nfd.charAt(j);
+                    if (Character.getType(nc) != Character.NON_SPACING_MARK) {
+                        out.append(nc);
+                    }
+                }
+            } else {
+                out.append(ch);
+            }
+        }
+        return out.toString();
+    }
+
+    private static String normalizeNativeCoreTitle(@Nullable String raw) {
         if (raw == null) return "";
-        String cleaned = raw.toLowerCase(Locale.ROOT)
+        String cleaned = stripNativeLatinDiacritics(raw.toLowerCase(Locale.ROOT))
             .replaceAll("\\(.*?\\)|\\[.*?\\]", " ")
+            .replaceAll("\\s*-\\s*(single|ep|official|audio|video|mv|live|acoustic|remaster(?:ed)?|deluxe|radio edit|sped up|slowed|reverb|4k|hd).*$", " ")
+            .replaceAll("\\b(official\\s+(music\\s+)?video|official\\s+audio|lyric\\s+video|music\\s+video|mv|remastered|deluxe|radio\\s+edit|sped\\s+up|slowed|reverb|acoustic|live|4k)\\b", " ")
             .replaceAll("\\b(feat\\.?|ft\\.?|featuring)\\b.*$", " ")
             .replaceAll("[^\\p{L}\\p{N}\\s]", " ")
             .replaceAll("\\s+", " ")
@@ -8213,14 +8545,213 @@ public class MusicPlaybackService extends Service {
         return cleaned;
     }
 
-    private static String extractAudioCachePrimaryArtist(@Nullable String raw) {
+    private static String normalizeNativePrimaryArtist(@Nullable String raw) {
         if (raw == null) return "";
-        String primary = raw.toLowerCase(Locale.ROOT)
-            .split(",|&|/|\\bfeat\\.?\\b|\\bft\\.?\\b|\\bx\\b")[0]
+        String cleaned = stripNativeLatinDiacritics(raw.toLowerCase(Locale.ROOT))
+            .replaceAll("\\s*-\\s*topic\\b", " ");
+        String primary = cleaned
+            .split(",|&|/|\\bfeat\\.?\\b|\\bft\\.?\\b|\\bfeaturing\\b|\\bx\\b")[0]
             .replaceAll("[^\\p{L}\\p{N}\\s]", " ")
             .replaceAll("\\s+", " ")
             .trim();
         return primary;
+    }
+
+    private static String buildNativeCollabSortedKey(@Nullable String title, @Nullable String artist) {
+        String core = normalizeNativeCoreTitle(title);
+        if (core.isEmpty() || artist == null) return "";
+        String cleanedArtist = stripNativeLatinDiacritics(artist.toLowerCase(Locale.ROOT))
+            .replaceAll("\\s*-\\s*topic\\b", " ");
+        String[] parts = cleanedArtist.split(",|&|/|\\bfeat\\.?\\b|\\bft\\.?\\b|\\bfeaturing\\b|\\bx\\b");
+        List<String> tokens = new ArrayList<>();
+        for (String part : parts) {
+            String tok = part.replaceAll("[^\\p{L}\\p{N}\\s]", " ").replaceAll("\\s+", " ").trim();
+            if (!tok.isEmpty() && !tokens.contains(tok)) {
+                tokens.add(tok);
+            }
+        }
+        if (tokens.size() < 2) return "";
+        Collections.sort(tokens);
+        return core + "::" + TextUtils.join("|", tokens);
+    }
+
+    private static boolean isSpecificNativeCoreTitle(@Nullable String coreTitle) {
+        if (coreTitle == null || coreTitle.length() < 4) return false;
+        if (!coreTitle.contains(" ") && NATIVE_GENERIC_SINGLE_TITLES.contains(coreTitle)) {
+            return false;
+        }
+        return true;
+    }
+
+    private static String normalizeNativeIdKey(@Nullable String trackId) {
+        if (trackId == null) return "";
+        String trimmed = trackId.trim();
+        if (trimmed.isEmpty()) return "";
+        return trimmed;
+    }
+
+    private static String normalizeNativeStrippedCatalogId(@Nullable String trackId) {
+        String trimmed = normalizeNativeIdKey(trackId);
+        if (trimmed.isEmpty()) return "";
+        String stripped = trimmed.replaceFirst("(?i)^(?:smart_)?(?:ytm?|dz|it|saavn|sc)_", "");
+        if (!stripped.isEmpty() && !stripped.equals(trimmed) && stripped.length() >= 4) {
+            return "cid:" + stripped.toLowerCase(Locale.ROOT);
+        }
+        return "";
+    }
+
+    private static List<String> buildNativeFingerprintKeys(
+        @Nullable String trackId,
+        @Nullable String title,
+        @Nullable String artist
+    ) {
+        List<String> keys = new ArrayList<>();
+        String id = normalizeNativeIdKey(trackId);
+        if (!id.isEmpty()) {
+            keys.add("id:" + id);
+            String cid = normalizeNativeStrippedCatalogId(id);
+            if (!cid.isEmpty()) {
+                keys.add("id:" + cid);
+            }
+        }
+        String core = normalizeNativeCoreTitle(title);
+        String primaryArtist = normalizeNativePrimaryArtist(artist);
+        if (!core.isEmpty() && !primaryArtist.isEmpty()) {
+            keys.add("can:" + core + "::" + primaryArtist);
+        }
+        String collab = buildNativeCollabSortedKey(title, artist);
+        if (!collab.isEmpty()) {
+            keys.add("col:" + collab);
+        }
+        if (isSpecificNativeCoreTitle(core)) {
+            keys.add("core:" + core);
+        }
+        return keys;
+    }
+
+    private void trimNativePlayedMapsIfNeeded() {
+        while (nativePlayedOrder.size() > MAX_NATIVE_PLAYED_KEYS) {
+            Iterator<String> it = nativePlayedOrder.keySet().iterator();
+            if (!it.hasNext()) break;
+            it.next();
+            it.remove();
+        }
+        while (nativePlayedCanonicalKeys.size() > MAX_NATIVE_PLAYED_KEYS * 4) {
+            Iterator<String> it = nativePlayedCanonicalKeys.iterator();
+            if (!it.hasNext()) break;
+            it.next();
+            it.remove();
+        }
+    }
+
+    private void ingestExternalPlayedKeys(@Nullable Intent intent) {
+        if (intent == null) return;
+        ArrayList<String> extraKeys = intent.getStringArrayListExtra(EXTRA_PLAYED_KEYS);
+        if (extraKeys == null || extraKeys.isEmpty()) return;
+        synchronized (nativePlayedCanonicalKeys) {
+            for (String raw : extraKeys) {
+                if (raw == null) continue;
+                String trimmed = raw.trim();
+                if (trimmed.isEmpty() || trimmed.length() > 240) continue;
+                nativePlayedCanonicalKeys.remove(trimmed);
+                nativePlayedCanonicalKeys.add(trimmed);
+            }
+            trimNativePlayedMapsIfNeeded();
+        }
+    }
+
+    private void recordNativePlayedTrack(
+        @Nullable String trackId,
+        @Nullable String title,
+        @Nullable String artist
+    ) {
+        List<String> keys = buildNativeFingerprintKeys(trackId, title, artist);
+        if (keys.isEmpty()) return;
+        synchronized (nativePlayedCanonicalKeys) {
+            long seq = ++nativePlaySeqCounter;
+            for (String k : keys) {
+                nativePlayedCanonicalKeys.remove(k);
+                nativePlayedCanonicalKeys.add(k);
+                nativePlayedOrder.remove(k);
+                nativePlayedOrder.put(k, seq);
+            }
+            trimNativePlayedMapsIfNeeded();
+        }
+    }
+
+    private boolean isNativeTrackPlayed(
+        @Nullable String trackId,
+        @Nullable String title,
+        @Nullable String artist
+    ) {
+        List<String> keys = buildNativeFingerprintKeys(trackId, title, artist);
+        if (keys.isEmpty()) return false;
+        synchronized (nativePlayedCanonicalKeys) {
+            for (String k : keys) {
+                if (nativePlayedCanonicalKeys.contains(k)) {
+                    return true;
+                }
+                int colon = k.indexOf(':');
+                if (colon > 0 && colon + 1 < k.length()) {
+                    String raw = k.substring(colon + 1);
+                    if (nativePlayedCanonicalKeys.contains(raw)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    private long getNativePlayedOrderSeq(
+        @Nullable String trackId,
+        @Nullable String title,
+        @Nullable String artist
+    ) {
+        List<String> keys = buildNativeFingerprintKeys(trackId, title, artist);
+        long maxSeq = 0L;
+        synchronized (nativePlayedCanonicalKeys) {
+            for (String k : keys) {
+                Long seq = nativePlayedOrder.get(k);
+                if (seq != null && seq > maxSeq) {
+                    maxSeq = seq;
+                }
+            }
+        }
+        return maxSeq;
+    }
+
+    private static boolean isSameNativeTrack(
+        @Nullable String idA,
+        @Nullable String titleA,
+        @Nullable String artistA,
+        @Nullable String idB,
+        @Nullable String titleB,
+        @Nullable String artistB
+    ) {
+        String cleanA = normalizeNativeIdKey(idA);
+        String cleanB = normalizeNativeIdKey(idB);
+        if (!cleanA.isEmpty() && !cleanB.isEmpty() && cleanA.equals(cleanB)) {
+            return true;
+        }
+        List<String> keysA = buildNativeFingerprintKeys(idA, titleA, artistA);
+        if (keysA.isEmpty()) return false;
+        List<String> keysB = buildNativeFingerprintKeys(idB, titleB, artistB);
+        if (keysB.isEmpty()) return false;
+        for (String ka : keysA) {
+            if (keysB.contains(ka)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String normalizeAudioCacheCoreTitle(@Nullable String raw) {
+        return normalizeNativeCoreTitle(raw);
+    }
+
+    private static String extractAudioCachePrimaryArtist(@Nullable String raw) {
+        return normalizeNativePrimaryArtist(raw);
     }
 
     private String resolveAudioCacheKey(
@@ -9291,6 +9822,9 @@ public class MusicPlaybackService extends Service {
             } catch (Throwable ignored) {}
             try {
                 socketKillerExecutor.shutdownNow();
+            } catch (Throwable ignored) {}
+            try {
+                releaseExecutor.shutdownNow();
             } catch (Throwable ignored) {}
             try {
                 artworkCache.evictAll();

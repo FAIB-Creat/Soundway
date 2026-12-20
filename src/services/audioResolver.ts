@@ -389,8 +389,14 @@ interface CachedStreamRecord {
   resolvedAt?: number;
 }
 
+interface InFlightStreamEntry {
+  promise: Promise<ResolvedAudioStream | null>;
+  controller: AbortController;
+  refCount: number;
+}
+
 const memStreamCache = new Map<string, CachedStreamRecord>();
-const inFlightStreamRequests = new Map<string, Promise<ResolvedAudioStream | null>>();
+const inFlightStreamRequests = new Map<string, InFlightStreamEntry>();
 
 export function purgeLegacyAudioResolverCaches(): void {
   try {
@@ -3318,7 +3324,52 @@ export function isProviderCircuitOpen(provider: string, nowMs = Date.now()): boo
   return false;
 }
 
-export function recordProviderFailure(provider: string, nowMs = Date.now()): boolean {
+export function isAbortLikeError(err: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted) return true;
+  if (!err) return false;
+  if (typeof DOMException !== 'undefined' && err instanceof DOMException && err.name === 'AbortError') {
+    return true;
+  }
+  if (typeof err === 'object') {
+    const rec = err as { name?: unknown; message?: unknown };
+    if (rec.name === 'AbortError') return true;
+    const msg = typeof rec.message === 'string' ? rec.message.toLowerCase() : '';
+    if (
+      msg.includes('aborted') ||
+      msg.includes('canceled') ||
+      msg.includes('cancelled') ||
+      msg.includes('superseded')
+    ) {
+      return true;
+    }
+  } else if (typeof err === 'string') {
+    const msg = err.toLowerCase();
+    if (
+      msg.includes('aborted') ||
+      msg.includes('canceled') ||
+      msg.includes('cancelled') ||
+      msg.includes('superseded')
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function getProviderCircuitState(
+  provider: string
+): { failures: number; openUntilMs: number } {
+  const key = (provider || '').trim().toLowerCase();
+  const entry = key ? providerCircuitState.get(key) : undefined;
+  return entry ? { failures: entry.failures, openUntilMs: entry.openUntilMs } : { failures: 0, openUntilMs: 0 };
+}
+
+export function recordProviderFailure(
+  provider: string,
+  nowMs = Date.now(),
+  signal?: AbortSignal
+): boolean {
+  if (signal?.aborted) return false;
   const key = (provider || '').trim().toLowerCase();
   if (!key) return false;
   const prev = providerCircuitState.get(key);
@@ -3370,31 +3421,53 @@ export async function resolveAudioStreamMultiSource(
     }
 
     const dedupKey = cacheKey;
-    const raceWithCallerSignal = (
-      sharedPromise: Promise<ResolvedAudioStream | null>,
+    const raceWithRefCountedCaller = (
+      entry: InFlightStreamEntry,
       signal?: AbortSignal
     ): Promise<ResolvedAudioStream | null> => {
-      if (!signal) return sharedPromise;
-      if (signal.aborted) return Promise.resolve(null);
+      entry.refCount += 1;
+      let released = false;
+      const releaseWaiter = (wasAborted: boolean) => {
+        if (released) return;
+        released = true;
+        entry.refCount = Math.max(0, entry.refCount - 1);
+        if (wasAborted && entry.refCount === 0) {
+          if (inFlightStreamRequests.get(dedupKey) === entry) {
+            inFlightStreamRequests.delete(dedupKey);
+          }
+          entry.controller.abort();
+        }
+      };
+
+      if (!signal) {
+        return entry.promise.finally(() => releaseWaiter(false));
+      }
+      if (signal.aborted) {
+        releaseWaiter(true);
+        return Promise.resolve(null);
+      }
       return new Promise<ResolvedAudioStream | null>((resolve) => {
         let settled = false;
         const onAbort = () => {
           if (settled) return;
           settled = true;
+          releaseWaiter(true);
           resolve(null);
         };
         signal.addEventListener('abort', onAbort, { once: true });
-        sharedPromise.then(
+        entry.promise.then(
           (res) => {
             if (settled) return;
             settled = true;
             signal.removeEventListener('abort', onAbort);
+            releaseWaiter(false);
             resolve(res);
           },
           () => {
             if (settled) return;
             settled = true;
             signal.removeEventListener('abort', onAbort);
+            releaseWaiter(false);
             resolve(null);
           }
         );
@@ -3404,19 +3477,24 @@ export async function resolveAudioStreamMultiSource(
     const existingInFlight = !options?.bypassCache
       ? inFlightStreamRequests.get(dedupKey)
       : undefined;
-    if (existingInFlight) {
-      const shared = await raceWithCallerSignal(existingInFlight, options?.signal);
+    if (existingInFlight && !existingInFlight.controller.signal.aborted) {
+      const shared = await raceWithRefCountedCaller(existingInFlight, options?.signal);
       if (shared && !doesResolvedStreamMatchIdentity(shared, options)) {
         return null;
       }
       return shared;
     }
 
+    const sharedCtrl = new AbortController();
     const runSharedResolution = async (): Promise<ResolvedAudioStream | null> => {
       const requireWinner = async (
         fn: () => Promise<ResolvedAudioStream | null>,
-        label: string
+        label: string,
+        phaseSignal: AbortSignal
       ): Promise<ResolvedAudioStream> => {
+        if (phaseSignal.aborted || sharedCtrl.signal.aborted) {
+          throw new DOMException('Aborted', 'AbortError');
+        }
         if (isProviderCircuitOpen(label)) {
           throw new Error(`${label} circuit open`);
         }
@@ -3424,11 +3502,17 @@ export async function resolveAudioStreamMultiSource(
         try {
           res = await fn();
         } catch (err) {
-          recordProviderFailure(label);
+          if (isAbortLikeError(err, phaseSignal) || isAbortLikeError(err, sharedCtrl.signal)) {
+            throw err;
+          }
+          recordProviderFailure(label, Date.now(), phaseSignal);
           throw err;
         }
+        if (phaseSignal.aborted || sharedCtrl.signal.aborted) {
+          throw new DOMException('Aborted', 'AbortError');
+        }
         if (!res) {
-          recordProviderFailure(label);
+          recordProviderFailure(label, Date.now(), phaseSignal);
           throw new Error(`${label} returned null`);
         }
         const urls =
@@ -3437,7 +3521,7 @@ export async function resolveAudioStreamMultiSource(
             : [res.primaryUrl || res.url, ...(res.backupUrls || [])];
         const cleanUrls = urls.filter((u) => Boolean(u) && isAudibleStreamCandidate(undefined, u));
         if (cleanUrls.length === 0) {
-          recordProviderFailure(label);
+          recordProviderFailure(label, Date.now(), phaseSignal);
           throw new Error(`${label} had no audible URLs`);
         }
         if (
@@ -3474,6 +3558,11 @@ export async function resolveAudioStreamMultiSource(
 
       // Phase 1: fastest-first multi-provider hedged race (YouTube InnerTube + JioSaavn, plus SoundCloud for DJ/JJ mixes)
       const phase1Ctrl = new AbortController();
+      const onSharedAbortPhase1 = () => phase1Ctrl.abort();
+      if (sharedCtrl.signal.aborted) {
+        return null;
+      }
+      sharedCtrl.signal.addEventListener('abort', onSharedAbortPhase1, { once: true });
       const unregisterPhase1 = registerBackgroundAbortController(phase1Ctrl);
       const phase1Opts: ResolveAudioOptions = {
         ...options,
@@ -3484,11 +3573,22 @@ export async function resolveAudioStreamMultiSource(
         const phase1Racers = [
           requireWinner(
             () => resolveFromYouTubeInnerTube(searchQuery, preferredVideoId, phase1Opts),
-            'youtube_innertube'
+            'youtube_innertube',
+            phase1Ctrl.signal
           ),
-          requireWinner(() => resolveFromJioSaavn(searchQuery, phase1Opts), 'jiosaavn'),
+          requireWinner(
+            () => resolveFromJioSaavn(searchQuery, phase1Opts),
+            'jiosaavn',
+            phase1Ctrl.signal
+          ),
           ...(intent.isDjOrRemix
-            ? [requireWinner(() => resolveFromSoundCloud(searchQuery, phase1Opts), 'soundcloud')]
+            ? [
+                requireWinner(
+                  () => resolveFromSoundCloud(searchQuery, phase1Opts),
+                  'soundcloud',
+                  phase1Ctrl.signal
+                ),
+              ]
             : []),
         ];
         winner = await withTimeout(
@@ -3499,8 +3599,13 @@ export async function resolveAudioStreamMultiSource(
       } catch {
         winner = null;
       } finally {
+        sharedCtrl.signal.removeEventListener('abort', onSharedAbortPhase1);
         unregisterPhase1();
         phase1Ctrl.abort();
+      }
+
+      if (sharedCtrl.signal.aborted) {
+        return null;
       }
 
       if (winner) {
@@ -3517,6 +3622,11 @@ export async function resolveAudioStreamMultiSource(
 
       // Phase 2: fallback providers only if Phase 1 did not yield a full-track stream
       const phase2Ctrl = new AbortController();
+      const onSharedAbortPhase2 = () => phase2Ctrl.abort();
+      if (sharedCtrl.signal.aborted) {
+        return null;
+      }
+      sharedCtrl.signal.addEventListener('abort', onSharedAbortPhase2, { once: true });
       const unregisterPhase2 = registerBackgroundAbortController(phase2Ctrl);
       const phase2Opts: ResolveAudioOptions = {
         ...options,
@@ -3525,22 +3635,33 @@ export async function resolveAudioStreamMultiSource(
       try {
         winner = await withTimeout(
           Promise.any([
-            requireWinner(() => resolveFromSoundCloud(searchQuery, phase2Opts), 'soundcloud'),
-            requireWinner(() => resolveFromNetEase(searchQuery, phase2Opts), 'netease'),
+            requireWinner(
+              () => resolveFromSoundCloud(searchQuery, phase2Opts),
+              'soundcloud',
+              phase2Ctrl.signal
+            ),
+            requireWinner(
+              () => resolveFromNetEase(searchQuery, phase2Opts),
+              'netease',
+              phase2Ctrl.signal
+            ),
             requireWinner(
               () =>
                 Promise.any([
                   requireWinner(
                     () => resolveFromPipedPool(searchQuery, preferredVideoId, phase2Opts),
-                    'piped'
+                    'piped',
+                    phase2Ctrl.signal
                   ),
                   requireWinner(
                     () =>
                       resolveFromInvidiousProxiedPool(searchQuery, preferredVideoId, phase2Opts),
-                    'invidious'
+                    'invidious',
+                    phase2Ctrl.signal
                   ),
                 ]),
-              'piped_invidious'
+              'piped_invidious',
+              phase2Ctrl.signal
             ),
           ]),
           PHASE_2_RACE_TIMEOUT_MS,
@@ -3549,11 +3670,12 @@ export async function resolveAudioStreamMultiSource(
       } catch {
         winner = null;
       } finally {
+        sharedCtrl.signal.removeEventListener('abort', onSharedAbortPhase2);
         unregisterPhase2();
         phase2Ctrl.abort();
       }
 
-      if (!winner) {
+      if (sharedCtrl.signal.aborted || !winner) {
         return null;
       }
 
@@ -3565,13 +3687,18 @@ export async function resolveAudioStreamMultiSource(
       return stampedWinner;
     };
 
-    const sharedPromise = runSharedResolution().finally(() => {
-      if (inFlightStreamRequests.get(dedupKey) === sharedPromise) {
+    const entry: InFlightStreamEntry = {
+      promise: Promise.resolve(null),
+      controller: sharedCtrl,
+      refCount: 0,
+    };
+    entry.promise = runSharedResolution().finally(() => {
+      if (inFlightStreamRequests.get(dedupKey) === entry) {
         inFlightStreamRequests.delete(dedupKey);
       }
     });
-    inFlightStreamRequests.set(dedupKey, sharedPromise);
-    return await raceWithCallerSignal(sharedPromise, options?.signal);
+    inFlightStreamRequests.set(dedupKey, entry);
+    return await raceWithRefCountedCaller(entry, options?.signal);
   } catch {
     return null;
   }

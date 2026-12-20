@@ -7,9 +7,12 @@
 }
 
 :root {
-  --accent: #E4E4EA;
-  --accent-soft: rgba(228, 228, 234, 0.14);
-  --accent-border: rgba(228, 228, 234, 0.28);
+  --accent: #F3EFE6;
+  --accent-soft: rgba(243, 239, 230, 0.14);
+  --accent-border: rgba(243, 239, 230, 0.28);
+  --surface-sheet: #0E0E13;
+  --surface-pill: #15151C;
+  --surface-hover: #1D1D26;
 }
 
 *,
@@ -227,25 +230,25 @@ input[type="range"].soundway-slider {
 input[type="range"].soundway-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
   border-radius: 9999px;
-  background: #F4F4F5;
-  border: 1px solid rgba(0, 0, 0, 0.45);
-  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+  background: #F5F5F7;
+  border: 2px solid #15151C;
+  transition: transform 150ms cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
 input[type="range"].soundway-slider:hover::-webkit-slider-thumb,
 input[type="range"].soundway-slider:active::-webkit-slider-thumb {
-  transform: scale(1.2);
+  transform: scale(1.18);
 }
 
 input[type="range"].soundway-slider::-moz-range-thumb {
-  width: 14px;
-  height: 14px;
-  border: none;
+  width: 16px;
+  height: 16px;
+  border: 2px solid #15151C;
   border-radius: 9999px;
-  background: #F4F4F5;
+  background: #F5F5F7;
 }
 
 @keyframes soundway-marquee {

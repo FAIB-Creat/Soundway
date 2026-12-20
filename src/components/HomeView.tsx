@@ -359,19 +359,12 @@ export const HomeView = memo(function HomeView({
                 role="tab"
                 aria-selected={active}
                 onClick={() => onSelectMood(mood)}
-                className={`relative px-4 py-1.5 rounded-full text-[13px] font-semibold whitespace-nowrap shrink-0 min-h-[34px] transition-colors duration-200 active:scale-[0.96] ${
+                className={`relative px-4 py-1.5 rounded-full text-[13px] font-semibold whitespace-nowrap shrink-0 min-h-[34px] transition-[transform,background-color,color] duration-150 ease-[cubic-bezier(0.34,1.56,0.64,1)] active:scale-[0.94] ${
                   active
-                    ? 'text-[#000000]'
-                    : 'bg-[#141418] text-[#A1A1AA] hover:bg-[#1B1B21] hover:text-[#F4F4F5]'
+                    ? 'bg-[#F5F5F7] text-[#09090B]'
+                    : 'bg-[#15151C] text-[#A1A1AA] hover:bg-[#1D1D26] hover:text-[#F5F5F7]'
                 }`}
               >
-                {active && (
-                  <motion.span
-                    layoutId="home-mood-pill"
-                    transition={{ duration: 0.24, ease: UI_EASE }}
-                    className="absolute inset-0 rounded-full bg-[#FFFFFF] -z-0"
-                  />
-                )}
                 <span className="relative z-10">{mood}</span>
               </button>
             );
@@ -408,14 +401,14 @@ export const HomeView = memo(function HomeView({
                           : `Putar ${track.title} oleh ${track.artist}`
                       }
                       style={{ '--stagger-delay': `${idx * 25}ms` } as CSSProperties}
-                      className={`h-[56px] w-full rounded-lg p-1 pr-2 flex items-center gap-2 text-left animate-stagger-in transition-[transform,background-color] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96] ${
-                        isCurrent ? 'bg-[#18181F]' : 'bg-[#111115] hover:bg-[#17171D]'
+                      className={`h-[58px] w-full rounded-[18px] p-1.5 pr-2.5 flex items-center gap-2.5 text-left animate-stagger-in transition-[transform,background-color] duration-150 ease-[cubic-bezier(0.34,1.56,0.64,1)] active:scale-[0.95] ${
+                        isCurrent ? 'bg-[#1D1D26]' : 'bg-[#14141A] hover:bg-[#1D1D26]'
                       }`}
                     >
                       <InstantCoverImage
                         src={track.artworkUrl}
                         alt={track.title}
-                        className="w-12 h-12 rounded-[6px] shrink-0"
+                        className="w-[46px] h-[46px] rounded-[13px] shrink-0"
                         iconSize={16}
                       />
                       <div className="min-w-0 flex-1">
@@ -462,11 +455,11 @@ export const HomeView = memo(function HomeView({
               {featuredTrack && (
                 <div
                   style={{
-                    backgroundColor: '#0B0B0F',
+                    backgroundColor: '#0E0E13',
                     backgroundImage:
-                      'radial-gradient(85% 130% at 0% 0%, var(--accent-soft) 0%, rgba(11,11,15,0.65) 52%, #000000 100%)',
+                      'radial-gradient(85% 130% at 0% 0%, var(--accent-soft) 0%, rgba(14,14,19,0.72) 56%, #000000 100%)',
                   }}
-                  className="rounded-xl p-3 flex items-center gap-3.5 transition-transform duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.985]"
+                  className="rounded-[26px] p-3.5 flex items-center gap-3.5 transition-transform duration-150 ease-[cubic-bezier(0.34,1.56,0.64,1)] active:scale-[0.97]"
                 >
                   <button
                     type="button"
@@ -478,15 +471,15 @@ export const HomeView = memo(function HomeView({
                       src={featuredTrack.artworkUrl}
                       alt={featuredTrack.title}
                       sizePx={256}
-                      className="w-[72px] h-[72px] rounded-lg shrink-0"
+                      className="w-[76px] h-[76px] rounded-[18px] shrink-0"
                       iconSize={24}
                     />
                     <div className="min-w-0 flex-1 space-y-1">
                       <span
-                        className="inline-block text-[11px] font-semibold tracking-wide"
+                        className="inline-block text-[11px] font-semibold tracking-tight"
                         style={{ color: 'var(--accent)' }}
                       >
-                        {selectedMood === 'Viral TikTok' ? 'Pilihan Utama' : selectedMood}
+                        {selectedMood === 'Viral TikTok' ? 'Pas banget buat sekarang' : selectedMood}
                       </span>
                       <p className="text-[16px] font-bold tracking-[-0.025em] text-[#F4F4F5] truncate leading-snug">
                         {formatHomeDisplayTitle(featuredTrack.title)}
@@ -607,9 +600,9 @@ export const HomeView = memo(function HomeView({
               return (
                 <div
                   key={`top_shelf_${track.id}`}
-                  className="snap-start w-[144px] shrink-0 flex flex-col gap-2 active:scale-[0.96] transition-transform duration-150"
+                  className="snap-start w-[144px] shrink-0 flex flex-col gap-2 active:scale-[0.95] transition-transform duration-150 ease-[cubic-bezier(0.34,1.56,0.64,1)]"
                 >
-                  <div className="relative aspect-square w-full rounded-lg overflow-hidden bg-[#141418]">
+                  <div className="relative aspect-square w-full rounded-[18px] overflow-hidden bg-[#15151C]">
                     <button
                       type="button"
                       onClick={() => handleCardMainTap(track, forYouTracks)}
@@ -889,19 +882,12 @@ export const HomeView = memo(function HomeView({
                   key={era.id}
                   type="button"
                   onClick={() => onSelectEra(era.id)}
-                  className={`relative px-4 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 min-h-[34px] transition-colors duration-200 active:scale-[0.96] ${
+                  className={`relative px-4 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 min-h-[34px] transition-[transform,background-color,color] duration-150 ease-[cubic-bezier(0.34,1.56,0.64,1)] active:scale-[0.94] ${
                     active
-                      ? 'text-[#000000]'
-                      : 'bg-[#141418] text-[#A1A1AA] hover:bg-[#1B1B21] hover:text-[#F4F4F5]'
+                      ? 'bg-[#F5F5F7] text-[#09090B]'
+                      : 'bg-[#15151C] text-[#A1A1AA] hover:bg-[#1D1D26] hover:text-[#F5F5F7]'
                   }`}
                 >
-                  {active && (
-                    <motion.span
-                      layoutId="home-era-pill"
-                      transition={{ duration: 0.24, ease: UI_EASE }}
-                      className="absolute inset-0 rounded-full bg-[#FFFFFF] -z-0"
-                    />
-                  )}
                   <span className="relative z-10">{era.label}</span>
                 </button>
               );

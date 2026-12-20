@@ -80,7 +80,7 @@ export function EffectsModal({
             exit={{ transform: 'translate3d(0, 100%, 0)' }}
             transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
             style={{ willChange: 'transform' }}
-            className="w-full max-w-md max-h-[88dvh] overflow-y-auto no-scrollbar bg-[#0D0D12] border-t sm:border border-white/[0.08] rounded-t-[28px] sm:rounded-[28px] p-5 pt-3 space-y-4"
+            className="w-full max-w-md max-h-[88dvh] overflow-y-auto no-scrollbar bg-[#0E0E13] border-t sm:border border-white/[0.06] rounded-t-[30px] sm:rounded-[30px] p-5 pt-3 space-y-4"
           >
         <div className="flex justify-center pb-1">
           <span className="w-10 h-1 rounded-full bg-white/25" aria-hidden="true" />

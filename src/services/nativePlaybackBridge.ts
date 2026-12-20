@@ -2637,7 +2637,8 @@ export async function setUpNextQueue(
     mood?: string;
     energyLevel?: number;
     smartScore?: number;
-  }>
+  }>,
+  playedKeys?: string[]
 ): Promise<void> {
   if (!isNativeAndroidPlatform() || !hasSyncedTrackInSession || !Array.isArray(entries)) return;
   const items: NativeUpNextQueueItem[] = [];
@@ -2680,10 +2681,19 @@ export async function setUpNextQueue(
         ? { smartScore: Math.max(0, Math.min(100, entry.smartScore)) }
         : {}),
     });
-    if (items.length >= 10) break;
+    if (items.length >= 12) break;
   }
+  const cleanPlayedKeys = Array.isArray(playedKeys)
+    ? playedKeys
+        .map((k) => sanitizeBridgeText(k, '', 240))
+        .filter((k) => k.length > 0)
+        .slice(-400)
+    : [];
   try {
-    await MusicPlayback.setUpNextQueue({ tracks: items });
+    await MusicPlayback.setUpNextQueue({
+      tracks: items,
+      ...(cleanPlayedKeys.length > 0 ? { playedKeys: cleanPlayedKeys } : {}),
+    });
   } catch {
     // ignore plugin queue sync errors
   }

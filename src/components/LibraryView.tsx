@@ -505,18 +505,31 @@ export const LibraryView = memo(function LibraryView({
             type="button"
             onClick={() => setIsCreating((prev) => !prev)}
             aria-label="Buat Playlist Baru"
-            className="h-9 px-3.5 rounded-full bg-[#141418] text-[#F4F4F5] text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[#1C1C22] active:scale-[0.96] transition-[transform,background-color] duration-150"
+            className="h-9 px-3.5 rounded-full bg-[#15151C] text-[#F5F5F7] text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[#1D1D26] active:scale-[0.94] transition-[transform,background-color] duration-150 ease-[cubic-bezier(0.34,1.56,0.64,1)]"
           >
             <Plus size={15} />
-            <span>Playlist</span>
+            <span>Buat</span>
           </button>
         </div>
 
         <div
-          className="relative grid grid-cols-3 border-b border-white/[0.08]"
+          className="relative grid grid-cols-3 border-b border-white/[0.06]"
           role="tablist"
           aria-label="Filter koleksi"
         >
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute -bottom-[1px] left-0 w-1/3 flex justify-center transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]"
+            style={{
+              transform: `translate3d(${Math.max(
+                0,
+                FILTER_TABS.findIndex((t) => t.id === filterTab)
+              ) * 100}%, 0, 0)`,
+              willChange: 'transform',
+            }}
+          >
+            <span className="w-12 h-[2px] rounded-full bg-[#F5F5F7]" />
+          </span>
           {FILTER_TABS.map((tab) => {
             const active = filterTab === tab.id;
             return (
@@ -526,18 +539,11 @@ export const LibraryView = memo(function LibraryView({
                 role="tab"
                 aria-selected={active}
                 onClick={() => setFilterTab(tab.id)}
-                className={`relative pb-2.5 pt-1 text-[13px] font-semibold transition-colors duration-200 active:scale-[0.97] ${
+                className={`relative pb-2.5 pt-1 text-[13px] font-semibold transition-colors duration-200 ${
                   active ? 'text-[#FFFFFF]' : 'text-[#6B6B76] hover:text-[#A1A1AA]'
                 }`}
               >
                 {tab.label}
-                {active && (
-                  <motion.span
-                    layoutId="koleksi-active-tab"
-                    transition={{ duration: 0.24, ease: UI_EASE }}
-                    className="absolute inset-x-4 -bottom-[1px] h-[2px] rounded-full bg-[#FFFFFF]"
-                  />
-                )}
               </button>
             );
           })}
@@ -585,17 +591,17 @@ export const LibraryView = memo(function LibraryView({
       )}
 
       {filterTab !== 'playlist' && (
-        <div className="w-full py-1.5 flex items-center justify-between gap-3">
+        <div className="w-full rounded-[24px] bg-[#0E0E13] p-3 flex items-center justify-between gap-3">
           <button
             type="button"
             onClick={() => setSelectedView('liked')}
-            className="flex items-center gap-3.5 min-w-0 flex-1 text-left active:scale-[0.98] transition-transform duration-150"
+            className="flex items-center gap-3.5 min-w-0 flex-1 text-left active:scale-[0.97] transition-transform duration-150 ease-[cubic-bezier(0.34,1.56,0.64,1)]"
           >
-            <div className="w-[52px] h-[52px] rounded-xl bg-gradient-to-br from-rose-950/95 via-[#251018] to-[#111115] flex items-center justify-center shrink-0">
+            <div className="w-[54px] h-[54px] rounded-[16px] bg-gradient-to-br from-rose-950/95 via-[#251018] to-[#15151C] flex items-center justify-center shrink-0">
               <Heart size={22} fill="currentColor" className="text-rose-400" />
             </div>
             <div className="min-w-0 flex-1">
-              <p className="text-[15px] font-bold tracking-[-0.02em] text-[#F4F4F5] truncate">
+              <p className="text-[15px] font-bold tracking-[-0.02em] text-[#F5F5F7] truncate">
                 Lagu Disukai
               </p>
               <p className="text-xs text-[#71717A] mt-0.5 tabular-nums">
@@ -697,20 +703,20 @@ export const LibraryView = memo(function LibraryView({
 
       {filterTab !== 'disukai' && (
         playlists.length === 0 ? (
-          <div className="py-12 px-4 text-center space-y-3 border-t border-white/[0.06]">
-            <ListMusic size={26} strokeWidth={1.6} className="mx-auto text-[#52525B]" />
+          <div className="py-12 px-4 text-center space-y-3">
+            <ListMusic size={28} strokeWidth={1.6} className="mx-auto text-[#52525B]" />
             <div className="space-y-1">
-              <p className="text-[15px] font-semibold tracking-[-0.02em] text-[#F4F4F5]">
-                Belum ada playlist
+              <p className="text-[15px] font-semibold tracking-[-0.02em] text-[#F5F5F7]">
+                Kosong nih, tambah lagu yuk
               </p>
               <p className="text-xs text-[#71717A] max-w-xs mx-auto">
-                Simpan lagu favorit dengan efek pilihanmu di satu tempat.
+                Kumpulin lagu favorit kamu bareng efek pilihan di satu playlist.
               </p>
             </div>
             <button
               type="button"
               onClick={() => setIsCreating(true)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#141418] text-[#F4F4F5] text-xs font-semibold hover:bg-[#1C1C22] active:scale-[0.96] transition-[transform,background-color] duration-150 min-h-[38px]"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#15151C] text-[#F5F5F7] text-xs font-semibold hover:bg-[#1D1D26] active:scale-[0.94] transition-[transform,background-color] duration-150 ease-[cubic-bezier(0.34,1.56,0.64,1)] min-h-[38px]"
             >
               <Plus size={14} />
               <span>Buat Playlist</span>

@@ -618,10 +618,10 @@ function SmartHookButton({
       type="button"
       onClick={onToggleSmartHook}
       aria-pressed={smartHookActive}
-      className={`h-[38px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-[transform,background-color,color] duration-150 active:scale-[0.96] ${
+      className={`h-[38px] px-3 rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 transition-[transform,background-color,color] duration-150 ease-[cubic-bezier(0.34,1.56,0.64,1)] active:scale-[0.94] ${
         smartHookActive
-          ? 'bg-[#FFFFFF] text-[#000000]'
-          : 'bg-[#141418] text-[#E4E4E7] hover:bg-[#1C1C22]'
+          ? 'bg-[#F5F5F7] text-[#09090B]'
+          : 'bg-[#15151C] text-[#E4E4E7] hover:bg-[#1D1D26]'
       }`}
     >
       <Zap size={13} aria-hidden="true" />
@@ -1296,20 +1296,28 @@ export function FullPlayer({
             type="button"
             onClick={onClose}
             aria-label="Tutup pemutar penuh"
-            className="min-w-[42px] min-h-[42px] rounded-full bg-[#141418] flex items-center justify-center text-[#F4F4F5] hover:bg-[#1C1C22] active:scale-[0.96] transition-[transform,background-color] duration-150 shrink-0"
+            className="w-[38px] h-[38px] rounded-full bg-[#15151C] flex items-center justify-center text-[#F5F5F7] hover:bg-[#1D1D26] active:scale-[0.92] transition-[transform,background-color] duration-150 ease-[cubic-bezier(0.34,1.56,0.64,1)] shrink-0"
           >
-            <ChevronDown size={21} />
+            <ChevronDown size={20} />
           </button>
 
-          <div className="text-center min-w-0 px-1.5 flex-1 flex flex-col items-center justify-center">
-            <div className="flex items-center justify-center gap-1.5 max-w-full">
-              {deviceStatus.twsConnected && (
-                <Headphones size={12} className="text-[#F4F4F5] shrink-0" aria-hidden="true" />
+          <div className="text-center min-w-0 px-1 flex-1 flex flex-col items-center justify-center">
+            <div className="inline-flex items-center justify-center gap-1.5 max-w-full px-2.5 py-1 rounded-full bg-[#15151C]/90">
+              {deviceStatus.twsConnected ? (
+                <Headphones size={11} className="text-[#F5F5F7] shrink-0" aria-hidden="true" />
+              ) : (
+                <span
+                  aria-hidden="true"
+                  className="w-1.5 h-1.5 rounded-full shrink-0"
+                  style={{ backgroundColor: 'var(--accent)' }}
+                />
               )}
-              <p className="text-xs font-medium text-[#A1A1AA] truncate">
+              <p className="text-[11px] font-semibold tracking-tight text-white/85 whitespace-nowrap truncate max-w-[110px]">
                 {deviceStatus.twsConnected
-                  ? `${deviceStatus.deviceLabel}${deviceStatus.eightDActive ? ' · 8D Audio' : ' · Siap 8D'}`
-                  : 'Pemutar Soundway'}
+                  ? deviceStatus.eightDActive
+                    ? '8D Audio'
+                    : deviceStatus.deviceLabel
+                  : 'Diputar'}
               </p>
             </div>
             {sleepTimerLabel && (
@@ -1317,7 +1325,7 @@ export function FullPlayer({
                 type="button"
                 onClick={() => onOpenSettings('sleep')}
                 aria-label="Sleep Timer aktif, ketuk untuk mengatur"
-                className="mt-0.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#141418] text-[10px] font-mono tabular-nums text-[#F4F4F5]"
+                className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#15151C] text-[10px] font-mono tabular-nums text-[#F5F5F7]"
               >
                 <Moon size={10} aria-hidden="true" />
                 <span>{sleepTimerLabel}</span>
@@ -1325,43 +1333,43 @@ export function FullPlayer({
             )}
           </div>
 
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={() => setLyricsOpen((prev) => !prev)}
               aria-label={lyricsOpen ? 'Tutup lirik lagu' : 'Tampilkan lirik lagu'}
               aria-pressed={lyricsOpen}
-              className={`min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center transition-[transform,background-color,color] duration-150 active:scale-[0.96] ${
+              className={`w-[38px] h-[38px] rounded-full flex items-center justify-center transition-[transform,background-color,color] duration-150 ease-[cubic-bezier(0.34,1.56,0.64,1)] active:scale-[0.92] ${
                 lyricsOpen
-                  ? 'bg-[#FFFFFF] text-[#000000]'
-                  : 'bg-[#141418] text-[#F4F4F5] hover:bg-[#1C1C22]'
+                  ? 'bg-[#F5F5F7] text-[#09090B]'
+                  : 'bg-[#15151C] text-[#F5F5F7] hover:bg-[#1D1D26]'
               }`}
             >
-              <Mic2 size={16} />
+              <Mic2 size={15} />
             </button>
             <button
               type="button"
               onClick={() => setQueueOpen(true)}
               aria-label="Buka antrean lagu"
-              className="min-w-[40px] min-h-[40px] rounded-full bg-[#141418] flex items-center justify-center text-[#F4F4F5] hover:bg-[#1C1C22] active:scale-[0.96] transition-[transform,background-color] duration-150"
+              className="w-[38px] h-[38px] rounded-full bg-[#15151C] flex items-center justify-center text-[#F5F5F7] hover:bg-[#1D1D26] active:scale-[0.92] transition-[transform,background-color] duration-150 ease-[cubic-bezier(0.34,1.56,0.64,1)]"
             >
-              <ListMusic size={16} />
+              <ListMusic size={15} />
             </button>
             <button
               type="button"
               onClick={() => onSaveToPlaylist(track)}
               aria-label="Simpan lagu ke playlist"
-              className="min-w-[40px] min-h-[40px] rounded-full bg-[#141418] flex items-center justify-center text-[#F4F4F5] hover:bg-[#1C1C22] active:scale-[0.96] transition-[transform,background-color] duration-150"
+              className="w-[38px] h-[38px] rounded-full bg-[#15151C] flex items-center justify-center text-[#F5F5F7] hover:bg-[#1D1D26] active:scale-[0.92] transition-[transform,background-color] duration-150 ease-[cubic-bezier(0.34,1.56,0.64,1)]"
             >
-              <Plus size={17} />
+              <Plus size={16} />
             </button>
             <button
               type="button"
               onClick={() => onOpenSettings('settings')}
               aria-label="Pengaturan pemutar dan timer tidur"
-              className="min-w-[40px] min-h-[40px] rounded-full bg-[#141418] flex items-center justify-center text-[#F4F4F5] hover:bg-[#1C1C22] active:scale-[0.96] transition-[transform,background-color] duration-150"
+              className="w-[38px] h-[38px] rounded-full bg-[#15151C] flex items-center justify-center text-[#F5F5F7] hover:bg-[#1D1D26] active:scale-[0.92] transition-[transform,background-color] duration-150 ease-[cubic-bezier(0.34,1.56,0.64,1)]"
             >
-              <Settings size={16} />
+              <Settings size={15} />
             </button>
           </div>
         </div>
@@ -1666,7 +1674,7 @@ export function FullPlayer({
             <div
               onMouseMove={handleMouseMove}
               onMouseLeave={handleMouseLeave}
-              className="relative aspect-square w-[min(64vw,29vh)] max-h-[33vh] max-w-[268px] rounded-[20px] overflow-hidden transition-transform duration-240 ease-[cubic-bezier(0.22,1,0.36,1)] cursor-pointer shrink-0"
+              className="relative aspect-square w-[min(64vw,29vh)] max-h-[33vh] max-w-[268px] rounded-[28px] overflow-hidden transition-transform duration-200 ease-[cubic-bezier(0.34,1.56,0.64,1)] cursor-pointer shrink-0 ring-1 ring-white/[0.06]"
               style={{
                 transform: `perspective(800px) rotateX(${tiltStyle.rotateX}deg) rotateY(${tiltStyle.rotateY}deg) scale(${coverPlayingScale})`,
               }}
@@ -1749,10 +1757,10 @@ export function FullPlayer({
                 type="button"
                 onClick={() => onToggleLike(track)}
                 aria-label={isLiked ? 'Hapus dari Lagu Disukai' : 'Sukai lagu ini'}
-                className={`min-w-[42px] min-h-[42px] rounded-full flex items-center justify-center transition-[transform,color,background-color] active:scale-[0.96] ${
+                className={`min-w-[42px] min-h-[42px] rounded-full flex items-center justify-center transition-[transform,color,background-color] duration-150 ease-[cubic-bezier(0.34,1.56,0.64,1)] active:scale-[1.2] ${
                   isLiked
                     ? 'text-rose-400 bg-[#1B1318]'
-                    : 'text-[#A1A1AA] bg-[#141418] hover:text-[#F4F4F5]'
+                    : 'text-[#A1A1AA] bg-[#15151C] hover:text-[#F5F5F7]'
                 }`}
               >
                 <Heart size={19} fill={isLiked ? 'currentColor' : 'none'} />
@@ -1803,7 +1811,7 @@ export function FullPlayer({
             type="button"
             onClick={onTogglePlay}
             aria-label={showLoadingSpinner ? 'Menyiapkan audio' : isPlaying ? 'Jeda lagu' : 'Putar lagu'}
-            className="w-[66px] h-[66px] rounded-full bg-[#FFFFFF] text-[#000000] flex items-center justify-center hover:bg-[#F4F4F5] active:scale-[0.96] transition-transform"
+            className="w-[66px] h-[66px] rounded-full bg-[#F5F5F7] text-[#09090B] flex items-center justify-center hover:bg-white active:scale-[0.92] transition-transform duration-150 ease-[cubic-bezier(0.34,1.56,0.64,1)]"
           >
             {showLoadingSpinner ? (
               <span className="flex items-center justify-center gap-1.5" aria-hidden="true">
@@ -1856,10 +1864,10 @@ export function FullPlayer({
               type="button"
               onClick={onToggleAutoDjMix}
               aria-pressed={autoDjMixActive}
-              className={`h-[38px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-[transform,background-color,color] duration-150 active:scale-[0.96] ${
+              className={`h-[38px] px-3 rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 transition-[transform,background-color,color] duration-150 ease-[cubic-bezier(0.34,1.56,0.64,1)] active:scale-[0.94] ${
                 autoDjMixActive
-                  ? 'bg-[#FFFFFF] text-[#000000]'
-                  : 'bg-[#141418] text-[#E4E4E7] hover:bg-[#1C1C22]'
+                  ? 'bg-[#F5F5F7] text-[#09090B]'
+                  : 'bg-[#15151C] text-[#E4E4E7] hover:bg-[#1D1D26]'
               }`}
             >
               <Disc3
@@ -1880,14 +1888,15 @@ export function FullPlayer({
             />
           </div>
 
-          <div className="relative grid grid-cols-3 bg-[#141418] rounded-xl p-1 h-[40px]">
+          <div className="relative grid grid-cols-3 bg-[#15151C] rounded-full p-1 h-[40px]">
             <span
               aria-hidden="true"
               style={{
                 transform: `translate3d(${Math.max(0, primaryPillIndex) * 100}%, 0, 0)`,
                 opacity: primaryPillIndex >= 0 ? 1 : 0,
+                willChange: 'transform',
               }}
-              className="pointer-events-none absolute top-1 bottom-1 left-1 w-[calc(33.3333%-2.67px)] rounded-lg bg-[#FFFFFF] transition-[transform,opacity] duration-240 ease-[cubic-bezier(0.22,1,0.36,1)]"
+              className="pointer-events-none absolute top-1 bottom-1 left-1 w-[calc(33.3333%-2.67px)] rounded-full bg-[#F5F5F7] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]"
             />
             {(['original', 'sped_up', 'slowed_reverb'] as const).map((modeId) => {
               const card = EFFECT_CARDS.find((c) => c.id === modeId)!;
@@ -1897,10 +1906,10 @@ export function FullPlayer({
                   key={card.id}
                   type="button"
                   onClick={() => onSelectEffect(card.id)}
-                  className={`relative z-10 h-full rounded-lg px-2 flex items-center justify-center text-xs tracking-tight transition-colors duration-200 active:scale-[0.96] ${
+                  className={`relative z-10 h-full rounded-full px-2 flex items-center justify-center text-xs tracking-tight transition-colors duration-200 ${
                     active
-                      ? 'text-[#000000] font-semibold'
-                      : 'text-[#A1A1AA] hover:text-[#F4F4F5] font-medium'
+                      ? 'text-[#09090B] font-semibold'
+                      : 'text-white/65 hover:text-white font-medium'
                   }`}
                 >
                   <span className="whitespace-nowrap">{card.label}</span>
@@ -1913,10 +1922,10 @@ export function FullPlayer({
             type="button"
             onClick={() => onSelectEffect(effect === 'bass_boost' ? 'original' : 'bass_boost')}
             aria-pressed={effect === 'bass_boost'}
-            className={`w-full h-[32px] rounded-xl px-3 flex items-center justify-center text-xs tracking-tight transition-[transform,background-color,color] duration-150 active:scale-[0.97] ${
+            className={`w-full h-[34px] rounded-full px-3 flex items-center justify-center text-xs tracking-tight transition-[transform,background-color,color] duration-150 ease-[cubic-bezier(0.34,1.56,0.64,1)] active:scale-[0.95] ${
               effect === 'bass_boost'
-                ? 'bg-[#FFFFFF] text-[#000000] font-semibold'
-                : 'bg-[#141418] text-[#A1A1AA] hover:text-[#F4F4F5] hover:bg-[#1C1C22] font-medium'
+                ? 'bg-[#F5F5F7] text-[#09090B] font-semibold'
+                : 'bg-[#15151C] text-white/70 hover:text-white hover:bg-[#1D1D26] font-medium'
             }`}
           >
             <span className="whitespace-nowrap">

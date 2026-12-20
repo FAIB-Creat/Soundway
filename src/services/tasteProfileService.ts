@@ -1,5 +1,6 @@
 import type { Track } from '../types/music';
 import {
+  buildTrackFingerprints,
   classifyTrackMusicalProfile,
   extractCoreTitle,
   normalizeArtistKey,
@@ -7,6 +8,7 @@ import {
   type SmartLanguageRegion,
   type SmartMoodTempo,
   type SmartQueueSubGenre,
+  type TrackFingerprints,
 } from './smartQueueService';
 
 export const TASTE_PROFILE_STORAGE_KEY = 'soundway_taste_profile_v1';
@@ -863,4 +865,206 @@ export function isHomePersonalizationEligible(
   likedTracks: Track[] = []
 ): boolean {
   return getQualifiedForYouTracks(profile, likedTracks, 1).length > 0;
+}
+
+export const RECENT_PLAYED_HISTORY_STORAGE_KEY = 'soundway_recent_played_history_v1';
+const MAX_RECENT_PLAYED_HISTORY = 200;
+const RECENT_HISTORY_WRITE_DEBOUNCE_MS = 2500;
+const HARD_BAN_WINDOW_MS = 24 * 60 * 60 * 1000;
+const SOFT_PENALTY_WINDOW_MS = 72 * 60 * 60 * 1000;
+const PLAYED_14D_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
+
+export interface RecentPlayedHistoryEntry {
+  idKey: string;
+  idKeys: string[];
+  canonicalKey: string;
+  collabSortedKey: string;
+  coreTitleKey: string;
+  isSpecificCoreTitle: boolean;
+  title: string;
+  artist: string;
+  playedAt: number;
+}
+
+export interface CrossSessionBanSets {
+  hardBan24h: Set<string>;
+  softPenalty72h: Set<string>;
+  played14d: Set<string>;
+}
+
+let memoryRecentPlayedHistory: RecentPlayedHistoryEntry[] | null = null;
+let pendingRecentHistoryTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingRecentHistoryDirty = false;
+
+function hydrateRecentPlayedHistory(raw: unknown): RecentPlayedHistoryEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const out: RecentPlayedHistoryEntry[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Partial<RecentPlayedHistoryEntry>;
+    const playedAt = typeof obj.playedAt === 'number' && Number.isFinite(obj.playedAt) ? obj.playedAt : 0;
+    const idKey = typeof obj.idKey === 'string' ? obj.idKey.trim() : '';
+    const canonicalKey = typeof obj.canonicalKey === 'string' ? obj.canonicalKey.trim() : '';
+    const collabSortedKey = typeof obj.collabSortedKey === 'string' ? obj.collabSortedKey.trim() : '';
+    const coreTitleKey = typeof obj.coreTitleKey === 'string' ? obj.coreTitleKey.trim() : '';
+    const idKeys = Array.isArray(obj.idKeys)
+      ? obj.idKeys.filter((k): k is string => typeof k === 'string' && k.length > 0)
+      : idKey
+        ? [idKey]
+        : [];
+    if (!idKey && !canonicalKey && !collabSortedKey) continue;
+    out.push({
+      idKey,
+      idKeys,
+      canonicalKey,
+      collabSortedKey,
+      coreTitleKey,
+      isSpecificCoreTitle: Boolean(obj.isSpecificCoreTitle && coreTitleKey),
+      title: typeof obj.title === 'string' ? obj.title : '',
+      artist: typeof obj.artist === 'string' ? obj.artist : '',
+      playedAt,
+    });
+  }
+  if (out.length > MAX_RECENT_PLAYED_HISTORY) {
+    out.sort((a, b) => a.playedAt - b.playedAt);
+    return out.slice(-MAX_RECENT_PLAYED_HISTORY);
+  }
+  return out;
+}
+
+export function readRecentPlayedHistory(): RecentPlayedHistoryEntry[] {
+  if (memoryRecentPlayedHistory !== null) {
+    return memoryRecentPlayedHistory;
+  }
+  if (isLocalStorageAvailable()) {
+    try {
+      const raw = localStorage.getItem(RECENT_PLAYED_HISTORY_STORAGE_KEY);
+      if (raw) {
+        memoryRecentPlayedHistory = hydrateRecentPlayedHistory(JSON.parse(raw));
+        return memoryRecentPlayedHistory;
+      }
+    } catch {
+      // fall through to empty list
+    }
+  }
+  memoryRecentPlayedHistory = [];
+  return memoryRecentPlayedHistory;
+}
+
+export function flushRecentPlayedHistoryWrites(): void {
+  if (pendingRecentHistoryTimer !== null) {
+    clearTimeout(pendingRecentHistoryTimer);
+    pendingRecentHistoryTimer = null;
+  }
+  if (!pendingRecentHistoryDirty || memoryRecentPlayedHistory === null) return;
+  pendingRecentHistoryDirty = false;
+  if (!isLocalStorageAvailable()) return;
+  try {
+    localStorage.setItem(
+      RECENT_PLAYED_HISTORY_STORAGE_KEY,
+      JSON.stringify(memoryRecentPlayedHistory.slice(-MAX_RECENT_PLAYED_HISTORY))
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function scheduleRecentPlayedHistoryWrite(): void {
+  pendingRecentHistoryDirty = true;
+  if (pendingRecentHistoryTimer !== null) return;
+  pendingRecentHistoryTimer = setTimeout(() => {
+    pendingRecentHistoryTimer = null;
+    flushRecentPlayedHistoryWrites();
+  }, RECENT_HISTORY_WRITE_DEBOUNCE_MS);
+}
+
+function entryMatchesFingerprint(entry: RecentPlayedHistoryEntry, fp: TrackFingerprints): boolean {
+  if (entry.canonicalKey && fp.canonicalKey && entry.canonicalKey === fp.canonicalKey) return true;
+  if (entry.collabSortedKey && fp.collabSortedKey && entry.collabSortedKey === fp.collabSortedKey) {
+    return true;
+  }
+  if (entry.isSpecificCoreTitle && fp.isSpecificCoreTitle && entry.coreTitleKey === fp.coreTitleKey) {
+    return true;
+  }
+  for (const id of fp.idKeys) {
+    if (entry.idKeys.includes(id)) return true;
+  }
+  return false;
+}
+
+export function recordRecentPlayedHistory(
+  track: Track | null | undefined,
+  existingFp?: TrackFingerprints,
+  nowMs = Date.now()
+): void {
+  if (!track || (!track.id && !track.title)) return;
+  const fp = existingFp || buildTrackFingerprints(track);
+  if (!fp.idKey && !fp.canonicalKey && !fp.collabSortedKey) return;
+  const list = readRecentPlayedHistory();
+  const nextEntry: RecentPlayedHistoryEntry = {
+    idKey: fp.idKey,
+    idKeys: fp.idKeys.slice(0, 12),
+    canonicalKey: fp.canonicalKey,
+    collabSortedKey: fp.collabSortedKey,
+    coreTitleKey: fp.coreTitleKey,
+    isSpecificCoreTitle: fp.isSpecificCoreTitle,
+    title: track.title || '',
+    artist: track.artist || '',
+    playedAt: nowMs,
+  };
+  const filtered = list.filter((item) => !entryMatchesFingerprint(item, fp));
+  filtered.push(nextEntry);
+  memoryRecentPlayedHistory =
+    filtered.length > MAX_RECENT_PLAYED_HISTORY
+      ? filtered.slice(-MAX_RECENT_PLAYED_HISTORY)
+      : filtered;
+  scheduleRecentPlayedHistoryWrite();
+}
+
+function addHistoryEntryKeysToSet(entry: RecentPlayedHistoryEntry, target: Set<string>): void {
+  for (const id of entry.idKeys) {
+    if (id) target.add(`id:${id}`);
+  }
+  if (entry.idKey) target.add(`id:${entry.idKey}`);
+  if (entry.canonicalKey) target.add(`can:${entry.canonicalKey}`);
+  if (entry.collabSortedKey) target.add(`col:${entry.collabSortedKey}`);
+  if (entry.isSpecificCoreTitle && entry.coreTitleKey) target.add(`core:${entry.coreTitleKey}`);
+}
+
+export function getCrossSessionBanSets(nowMs = Date.now()): CrossSessionBanSets {
+  const hardBan24h = new Set<string>();
+  const softPenalty72h = new Set<string>();
+  const played14d = new Set<string>();
+  const list = readRecentPlayedHistory();
+  for (const entry of list) {
+    if (!entry || entry.playedAt <= 0) continue;
+    const ageMs = nowMs - entry.playedAt;
+    if (ageMs < 0) continue;
+    if (ageMs <= PLAYED_14D_WINDOW_MS) {
+      addHistoryEntryKeysToSet(entry, played14d);
+    }
+    if (ageMs <= SOFT_PENALTY_WINDOW_MS) {
+      addHistoryEntryKeysToSet(entry, softPenalty72h);
+    }
+    if (ageMs <= HARD_BAN_WINDOW_MS) {
+      addHistoryEntryKeysToSet(entry, hardBan24h);
+    }
+  }
+  return { hardBan24h, softPenalty72h, played14d };
+}
+
+export function clearRecentPlayedHistoryForTest(): void {
+  if (pendingRecentHistoryTimer !== null) {
+    clearTimeout(pendingRecentHistoryTimer);
+    pendingRecentHistoryTimer = null;
+  }
+  pendingRecentHistoryDirty = false;
+  memoryRecentPlayedHistory = [];
+  if (isLocalStorageAvailable()) {
+    try {
+      localStorage.removeItem(RECENT_PLAYED_HISTORY_STORAGE_KEY);
+    } catch {
+      // ignore storage errors
+    }
+  }
 }

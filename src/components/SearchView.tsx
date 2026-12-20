@@ -169,13 +169,13 @@ export const SearchView = memo(function SearchView({
             }}
             onFocus={() => setFocused(true)}
             onBlur={() => setFocused(false)}
-            placeholder="Cari judul lagu, artis, atau lirik..."
-            aria-label="Cari judul lagu, artis, atau lirik"
+            placeholder="Yuk cari lagu atau artis..."
+            aria-label="Yuk cari lagu atau artis"
             style={{
               borderColor: focused ? 'var(--accent-border)' : 'transparent',
             }}
-            className={`w-full h-12 pl-11 pr-12 rounded-full text-sm text-[#F4F4F5] placeholder:text-[#71717A] border transition-colors duration-200 focus:outline-none ${
-              focused ? 'bg-[#191920]' : 'bg-[#141418]'
+            className={`w-full h-12 pl-11 pr-12 rounded-full text-sm text-[#F5F5F7] placeholder:text-[#71717A] border transition-colors duration-200 focus:outline-none ${
+              focused ? 'bg-[#1D1D26]' : 'bg-[#15151C]'
             }`}
           />
           {query && (
@@ -222,11 +222,11 @@ export const SearchView = memo(function SearchView({
             return (
               <div
                 style={{
-                  backgroundColor: '#0D0D11',
+                  backgroundColor: '#0E0E13',
                   backgroundImage:
-                    'radial-gradient(85% 130% at 0% 0%, var(--accent-soft) 0%, rgba(13,13,17,0.6) 52%, #000000 100%)',
+                    'radial-gradient(85% 130% at 0% 0%, var(--accent-soft) 0%, rgba(14,14,19,0.7) 56%, #000000 100%)',
                 }}
-                className="rounded-xl p-3 flex items-center gap-3 transition-colors duration-200"
+                className="rounded-[24px] p-3.5 flex items-center gap-3 transition-colors duration-200"
               >
                 <button
                   type="button"
@@ -241,7 +241,7 @@ export const SearchView = memo(function SearchView({
                   <TrackArtwork
                     src={topMatch.artworkUrl}
                     alt={topMatch.title}
-                    className="w-14 h-14 rounded-lg shrink-0"
+                    className="w-16 h-16 rounded-[16px] shrink-0"
                     iconSize={20}
                     sizePx={256}
                   />
@@ -441,7 +441,7 @@ export const SearchView = memo(function SearchView({
                 onClick={() =>
                   setVisibleCount((prev) => Math.min(results.length, prev + VISIBLE_STEP))
                 }
-                className="w-full min-h-[44px] rounded-xl bg-[#141418] hover:bg-[#1C1C22] text-xs font-semibold text-[#E4E4E7] active:scale-[0.98] transition-[transform,background-color] duration-150 tabular-nums"
+                className="w-full min-h-[44px] rounded-full bg-[#15151C] hover:bg-[#1D1D26] text-xs font-semibold text-[#F5F5F7] active:scale-[0.96] transition-[transform,background-color] duration-150 ease-[cubic-bezier(0.34,1.56,0.64,1)] tabular-nums"
               >
                 Muat lebih banyak ({remainingCount} lagu lagi)
               </button>
@@ -509,14 +509,18 @@ export const SearchView = memo(function SearchView({
                     backgroundImage: DUOTONE_GENRE_STYLES[idx % DUOTONE_GENRE_STYLES.length],
                     ...(idx < 6 ? { '--stagger-delay': `${idx * 25}ms` } : {}),
                   } as CSSProperties}
-                  className={`rounded-xl p-3.5 text-left min-h-[88px] flex flex-col justify-between active:scale-[0.96] transition-transform duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] perf-dial-card ${
+                  className={`relative overflow-hidden rounded-[22px] p-3.5 text-left min-h-[92px] flex flex-col justify-between active:scale-[0.94] transition-transform duration-150 ease-[cubic-bezier(0.34,1.56,0.64,1)] perf-dial-card ${
                     idx < 6 ? 'animate-stagger-in' : ''
                   }`}
                 >
-                  <p className="text-sm font-bold tracking-[-0.02em] text-[#F4F4F5] leading-snug">
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -right-4 -bottom-4 w-16 h-16 rounded-full bg-white/[0.05]"
+                  />
+                  <p className="relative z-10 text-sm font-bold tracking-[-0.02em] text-[#F5F5F7] leading-snug">
                     {genre.title}
                   </p>
-                  <p className="text-[11px] text-[#A1A1AA] line-clamp-2 leading-relaxed mt-1">
+                  <p className="relative z-10 text-[11px] text-[#A1A1AA] line-clamp-2 leading-relaxed mt-1">
                     {genre.subtitle}
                   </p>
                 </button>

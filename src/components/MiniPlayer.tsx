@@ -23,6 +23,8 @@ interface MiniPlayerProps {
   track: Track;
   isPlaying: boolean;
   isLoading: boolean;
+  isPrepared?: boolean;
+  isBuffering?: boolean;
   currentTime?: number;
   effect: SoundEffectMode;
   eightDActive?: boolean;
@@ -228,6 +230,8 @@ export const MiniPlayer = memo(function MiniPlayer({
   track,
   isPlaying,
   isLoading,
+  isPrepared,
+  isBuffering,
   currentTime = 0,
   effect,
   eightDActive = false,
@@ -244,7 +248,8 @@ export const MiniPlayer = memo(function MiniPlayer({
     prevTrackIdRef.current = track.id;
   }, [track.id]);
 
-  const showLoadingSpinner = isLoading;
+  const showLoadingSpinner =
+    isLoading || (isPlaying && (isPrepared === false || Boolean(isBuffering)));
   const modeLabel = getSonicModeLabel(effect, eightDActive);
   const rawSafeCurrentTime =
     typeof currentTime === 'number' && Number.isFinite(currentTime) && currentTime > 0
@@ -418,9 +423,9 @@ export const MiniPlayer = memo(function MiniPlayer({
         style={{
           x: dragX,
           border: '1px solid var(--accent-border)',
-          backgroundColor: '#121216',
+          backgroundColor: '#14141B',
         }}
-        className={`relative rounded-full overflow-hidden touch-pan-y select-none cursor-grab active:cursor-grabbing transition-[opacity,transform] duration-220 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+        className={`relative rounded-[22px] overflow-hidden touch-pan-y select-none cursor-grab active:cursor-grabbing transition-[opacity,transform] duration-220 ease-[cubic-bezier(0.22,1,0.36,1)] ${
           isDraggingCapsule ? 'will-change-transform' : ''
         }`}
       >
@@ -429,7 +434,7 @@ export const MiniPlayer = memo(function MiniPlayer({
             type="button"
             onClick={handleExpandClick}
             aria-label={`Buka pemutar penuh untuk ${track.title}. Geser kiri untuk lagu berikutnya, kanan untuk sebelumnya.`}
-            className="flex items-center gap-2.5 flex-1 min-w-0 text-left min-h-[44px] rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/35"
+            className="flex items-center gap-2.5 flex-1 min-w-0 text-left min-h-[44px] rounded-[16px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/35 active:scale-[0.98] transition-transform duration-150"
           >
             <div className="relative w-[42px] h-[42px] rounded-full shrink-0 border border-white/[0.12] overflow-hidden bg-[#000000]">
               <div
@@ -453,7 +458,7 @@ export const MiniPlayer = memo(function MiniPlayer({
                     <InstantCoverImage
                       src={track.artworkUrl}
                       alt={track.title}
-                      className="w-full h-full rounded-full"
+                      className="w-full h-full rounded-full object-cover"
                       iconSize={16}
                     />
                   </motion.div>

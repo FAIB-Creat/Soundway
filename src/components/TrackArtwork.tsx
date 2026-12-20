@@ -56,17 +56,17 @@ export function TrackArtwork({
   );
 }
 
-const DEFAULT_ACCENT_HEX = '#E4E4EA';
+const DEFAULT_ACCENT_HEX = '#F3EFE6';
 const accentExtractionCache = new Map<string, string>();
 
 export function hexToRgbTuple(hex: string): [number, number, number] {
   const clean = hex.replace('#', '');
-  if (clean.length !== 6) return [228, 228, 234];
+  if (clean.length !== 6) return [243, 239, 230];
   const r = parseInt(clean.slice(0, 2), 16);
   const g = parseInt(clean.slice(2, 4), 16);
   const b = parseInt(clean.slice(4, 6), 16);
   if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) {
-    return [228, 228, 234];
+    return [243, 239, 230];
   }
   return [r, g, b];
 }
@@ -143,9 +143,15 @@ export function useAdaptiveGlowColor(
           }
         }
         if (weightSum > 0) {
+          const avgR = r / weightSum;
+          const avgG = g / weightSum;
+          const avgB = b / weightSum;
+          const softR = avgR * 0.72 + 243 * 0.28;
+          const softG = avgG * 0.72 + 239 * 0.28;
+          const softB = avgB * 0.72 + 230 * 0.28;
           const toHex = (n: number) =>
-            Math.min(238, Math.max(96, Math.round(n))).toString(16).padStart(2, '0');
-          const hex = `#${toHex(r / weightSum)}${toHex(g / weightSum)}${toHex(b / weightSum)}`;
+            Math.min(238, Math.max(122, Math.round(n))).toString(16).padStart(2, '0');
+          const hex = `#${toHex(softR)}${toHex(softG)}${toHex(softB)}`;
           if (cacheKey) {
             if (accentExtractionCache.size > 40) {
               const oldest = accentExtractionCache.keys().next().value;

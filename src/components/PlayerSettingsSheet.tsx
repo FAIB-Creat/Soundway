@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion, useDragControls } from 'motion/react';
 import {
   AudioLines,
@@ -72,11 +72,12 @@ interface PlayerSettingsSheetProps {
 }
 
 const SLEEP_PRESETS: Array<{ value: SleepTimerPreset; label: string }> = [
-  { value: 15, label: '15 Menit' },
-  { value: 30, label: '30 Menit' },
-  { value: 45, label: '45 Menit' },
-  { value: 60, label: '60 Menit' },
-  { value: 'end_of_track', label: 'Akhir Lagu Ini' },
+  { value: 5, label: '5 mnt' },
+  { value: 15, label: '15 mnt' },
+  { value: 30, label: '30 mnt' },
+  { value: 45, label: '45 mnt' },
+  { value: 60, label: '60 mnt' },
+  { value: 'end_of_track', label: 'Akhir Lagu' },
 ];
 
 const LYRIC_SIZE_OPTIONS: Array<{ value: LyricsTextSize; label: string }> = [
@@ -116,7 +117,7 @@ function formatTimerClock(ms: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
-export function PlayerSettingsSheet({
+export const PlayerSettingsSheet = memo(function PlayerSettingsSheet({
   open,
   initialTab = 'settings',
   onClose,
@@ -153,6 +154,7 @@ export function PlayerSettingsSheet({
   );
   const [isTogglingIsland, setIsTogglingIsland] = useState(false);
   const [cacheCleared, setCacheCleared] = useState(false);
+  const [draftVolumePct, setDraftVolumePct] = useState<number | null>(null);
   const dragControls = useDragControls();
 
   useEffect(() => {
@@ -211,7 +213,8 @@ export function PlayerSettingsSheet({
   }, [open, onClose]);
 
   const safeDuration = duration > 0 ? duration : track && track.duration > 0 ? track.duration : 210;
-  const volumePercent = Math.round(Math.max(0, Math.min(1, masterVolume)) * 100);
+  const committedVolumePercent = Math.round(Math.max(0, Math.min(1, masterVolume)) * 100);
+  const volumePercent = draftVolumePct !== null ? draftVolumePct : committedVolumePercent;
   const estimatedBpm = useMemo(() => (track ? estimateTrackBpm(track) : 0), [track]);
   const releaseYear = useMemo(() => {
     if (!track?.releaseDate) return 'Terbaru';
@@ -306,11 +309,11 @@ export function PlayerSettingsSheet({
               }
             }}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md max-h-[88dvh] rounded-t-[28px] sm:rounded-[28px] bg-[#0D0D12] border-t sm:border border-white/[0.08] flex flex-col overflow-hidden"
+            className="w-full max-w-md max-h-[88dvh] rounded-t-[30px] sm:rounded-[30px] bg-[#0E0E13] border-t sm:border border-white/[0.06] flex flex-col overflow-hidden"
           >
             <div
               onPointerDown={(e) => dragControls.start(e)}
-              className="pt-3 pb-3.5 px-5 shrink-0 touch-none select-none cursor-grab active:cursor-grabbing border-b border-white/[0.08]"
+              className="pt-3 pb-3.5 px-5 shrink-0 touch-none select-none cursor-grab active:cursor-grabbing border-b border-white/[0.06]"
             >
               <button
                 type="button"
@@ -318,48 +321,50 @@ export function PlayerSettingsSheet({
                 aria-label="Geser ke bawah atau ketuk untuk menutup panel"
                 className="w-full flex items-center justify-center pb-3 -mt-1 focus:outline-none"
               >
-                <span className="w-10 h-1 rounded-full bg-white/25" />
+                <span className="w-10 h-1 rounded-full bg-white/20" />
               </button>
 
               <div className="flex items-center gap-3 min-w-0">
-                <div className="w-9 h-9 rounded-lg bg-[#15151B] flex items-center justify-center text-[#F4F4F5] shrink-0">
-                  {activeTab === 'sleep' ? <Moon size={17} /> : <SlidersHorizontal size={17} />}
+                <div className="w-10 h-10 rounded-[14px] bg-[#15151C] flex items-center justify-center text-[#F5F5F7] shrink-0">
+                  {activeTab === 'sleep' ? <Moon size={18} /> : <SlidersHorizontal size={18} />}
                 </div>
                 <div className="min-w-0 flex-1">
-                  <h3 className="text-sm font-semibold tracking-[-0.02em] text-[#F4F4F5] truncate">
+                  <h3 className="text-[15px] font-semibold tracking-[-0.02em] text-[#F5F5F7] truncate">
                     {activeTab === 'sleep' ? 'Sleep Timer' : 'Pengaturan Pemutar'}
                   </h3>
-                  <p className="text-[11px] text-[#A1A1AA] truncate">
+                  <p className="text-[12px] text-[#A1A1AA] truncate">
                     {track ? `${track.title} · ${track.artist}` : `Soundway · v${APP_VERSION}`}
                   </p>
                 </div>
               </div>
 
               <div
-                className="relative grid grid-cols-2 bg-[#15151B] rounded-xl p-1 mt-3.5"
+                className="grid grid-cols-2 relative p-1 rounded-full bg-[#15151C] mt-3.5"
                 role="tablist"
                 aria-label="Pilih bagian menu pemutar"
               >
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute top-1 bottom-1 left-1 w-[calc(50%-4px)] rounded-full bg-[#F5F5F7] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]"
+                  style={{
+                    transform:
+                      activeTab === 'sleep' ? 'translate3d(100%, 0, 0)' : 'translate3d(0, 0, 0)',
+                    willChange: 'transform',
+                  }}
+                />
                 <button
                   type="button"
                   role="tab"
                   aria-selected={activeTab === 'settings'}
                   onClick={() => setActiveTab('settings')}
-                  className={`relative z-10 min-h-[42px] rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                  className={`relative z-10 min-h-[40px] rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors duration-200 ${
                     activeTab === 'settings'
-                      ? 'text-[#000000]'
-                      : 'text-[#A1A1AA] hover:text-[#F4F4F5]'
+                      ? 'text-[#09090B]'
+                      : 'text-white/65 hover:text-white'
                   }`}
                 >
-                  {activeTab === 'settings' && (
-                    <motion.span
-                      layoutId="player-settings-active-tab"
-                      transition={{ duration: 0.24, ease: SHEET_EASE }}
-                      className="absolute inset-0 rounded-xl bg-[#F4F4F5] -z-10"
-                    />
-                  )}
                   <SlidersHorizontal size={14} aria-hidden="true" />
-                  <span>Pengaturan</span>
+                  <span className="whitespace-nowrap">Pengaturan</span>
                 </button>
 
                 <button
@@ -367,25 +372,18 @@ export function PlayerSettingsSheet({
                   role="tab"
                   aria-selected={activeTab === 'sleep'}
                   onClick={() => setActiveTab('sleep')}
-                  className={`relative z-10 min-h-[42px] rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                  className={`relative z-10 min-h-[40px] rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors duration-200 ${
                     activeTab === 'sleep'
-                      ? 'text-[#000000]'
-                      : 'text-[#A1A1AA] hover:text-[#F4F4F5]'
+                      ? 'text-[#09090B]'
+                      : 'text-white/65 hover:text-white'
                   }`}
                 >
-                  {activeTab === 'sleep' && (
-                    <motion.span
-                      layoutId="player-settings-active-tab"
-                      transition={{ duration: 0.24, ease: SHEET_EASE }}
-                      className="absolute inset-0 rounded-xl bg-[#F4F4F5] -z-10"
-                    />
-                  )}
                   <Moon size={14} aria-hidden="true" />
-                  <span>Sleep Timer</span>
+                  <span className="whitespace-nowrap">Sleep Timer</span>
                   {sleepTimer && (
                     <span
-                      className={`text-[10px] font-mono tabular-nums ${
-                        activeTab === 'sleep' ? 'text-[#000000]/75' : 'text-[#E4E4E7]'
+                      className={`text-[10px] font-mono tabular-nums shrink-0 whitespace-nowrap ${
+                        activeTab === 'sleep' ? 'text-[#09090B]/70' : 'text-white/80'
                       }`}
                     >
                       ·{' '}
@@ -398,20 +396,20 @@ export function PlayerSettingsSheet({
               </div>
             </div>
 
-            <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4 no-scrollbar pb-[max(1.25rem,env(safe-area-inset-bottom))]">
+            <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4 no-scrollbar pb-[max(1.5rem,env(safe-area-inset-bottom))]">
               {activeTab === 'settings' ? (
                 <>
-                  <section className="rounded-xl bg-[#15151B] p-4 space-y-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 text-xs font-semibold text-[#F4F4F5]">
+                  <section className="rounded-[22px] bg-[#15151C] p-4 space-y-3.5">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-2 text-xs font-semibold text-[#F5F5F7] min-w-0">
                         {volumePercent === 0 ? (
-                          <VolumeX size={15} className="text-[#A1A1AA]" />
+                          <VolumeX size={15} className="text-[#A1A1AA] shrink-0" />
                         ) : (
-                          <Volume2 size={15} className="text-[#F4F4F5]" />
+                          <Volume2 size={15} className="text-[#F5F5F7] shrink-0" />
                         )}
-                        <span>Pengatur Volume Presisi</span>
+                        <span className="truncate">Pengatur Volume Presisi</span>
                       </div>
-                      <span className="text-xs font-mono font-semibold tabular-nums text-[#F4F4F5]">
+                      <span className="tabular-nums font-semibold text-sm text-white shrink-0 whitespace-nowrap">
                         {volumePercent}%
                       </span>
                     </div>
@@ -422,22 +420,37 @@ export function PlayerSettingsSheet({
                       max={100}
                       step={1}
                       value={volumePercent}
-                      onChange={(e) => onChangeMasterVolume(Number(e.target.value) / 100)}
+                      onInput={(e) => {
+                        const pct = Number((e.target as HTMLInputElement).value);
+                        setDraftVolumePct(pct);
+                        onChangeMasterVolume(pct / 100);
+                      }}
+                      onChange={(e) => {
+                        const pct = Number(e.target.value);
+                        setDraftVolumePct(pct);
+                        onChangeMasterVolume(pct / 100);
+                      }}
+                      onPointerUp={() => setDraftVolumePct(null)}
+                      onPointerCancel={() => setDraftVolumePct(null)}
+                      onBlur={() => setDraftVolumePct(null)}
                       aria-label="Volume utama pemutar"
                       style={{
-                        background: `linear-gradient(to right, #F4F4F5 ${volumePercent}%, rgba(255,255,255,0.12) ${volumePercent}%)`,
+                        background: `linear-gradient(to right, var(--accent) ${volumePercent}%, rgba(255,255,255,0.12) ${volumePercent}%)`,
                       }}
                       className="w-full h-1.5 rounded-full soundway-slider"
                     />
 
-                    <div className="grid grid-cols-2 gap-1.5 bg-[#0D0D12] rounded-lg p-1">
+                    <div className="grid grid-cols-2 gap-2 pt-0.5">
                       <button
                         type="button"
-                        onClick={() => onChangeMasterVolume(0)}
-                        className={`min-h-[40px] rounded-md text-xs font-medium flex items-center justify-center gap-1.5 transition-colors duration-200 active:scale-[0.96] ${
+                        onClick={() => {
+                          setDraftVolumePct(null);
+                          onChangeMasterVolume(0);
+                        }}
+                        className={`min-h-[38px] rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 transition-transform duration-150 ease-[cubic-bezier(0.34,1.56,0.64,1)] active:scale-[0.94] ${
                           volumePercent === 0
-                            ? 'bg-[#1C1C24] text-[#F4F4F5]'
-                            : 'text-[#A1A1AA] hover:text-[#F4F4F5]'
+                            ? 'bg-[#F5F5F7] text-[#09090B]'
+                            : 'bg-[#1D1D26] text-white/80 hover:text-white'
                         }`}
                       >
                         <VolumeX size={14} />
@@ -445,11 +458,14 @@ export function PlayerSettingsSheet({
                       </button>
                       <button
                         type="button"
-                        onClick={() => onChangeMasterVolume(1)}
-                        className={`min-h-[40px] rounded-md text-xs font-medium flex items-center justify-center gap-1.5 transition-colors duration-200 active:scale-[0.96] ${
+                        onClick={() => {
+                          setDraftVolumePct(null);
+                          onChangeMasterVolume(1);
+                        }}
+                        className={`min-h-[38px] rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 transition-transform duration-150 ease-[cubic-bezier(0.34,1.56,0.64,1)] active:scale-[0.94] ${
                           volumePercent === 100
-                            ? 'bg-[#1C1C24] text-[#F4F4F5]'
-                            : 'text-[#A1A1AA] hover:text-[#F4F4F5]'
+                            ? 'bg-[#F5F5F7] text-[#09090B]'
+                            : 'bg-[#1D1D26] text-white/80 hover:text-white'
                         }`}
                       >
                         <Volume2 size={14} />
@@ -460,22 +476,42 @@ export function PlayerSettingsSheet({
 
                   <section className="divide-y divide-white/[0.06]">
                     <div className="py-3.5 space-y-2.5">
-                      <div className="flex items-center gap-2 text-xs font-semibold text-[#F4F4F5]">
+                      <div className="flex items-center gap-2 text-xs font-semibold text-[#F5F5F7]">
                         <Type size={14} className="text-[#A1A1AA]" />
                         <span>Ukuran Teks Lirik</span>
                       </div>
-                      <div className="grid grid-cols-3 gap-1 bg-[#15151B] rounded-lg p-1">
+                      <div
+                        className="grid grid-cols-3 relative p-1 rounded-full bg-[#15151C]"
+                        role="radiogroup"
+                        aria-label="Pilih ukuran teks lirik"
+                      >
+                        <div
+                          aria-hidden="true"
+                          className="pointer-events-none absolute top-1 bottom-1 left-1 w-[calc(33.3333%-2.67px)] rounded-full bg-[#F5F5F7] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]"
+                          style={{
+                            transform: `translate3d(${
+                              lyricsTextSize === 'large'
+                                ? 200
+                                : lyricsTextSize === 'medium'
+                                ? 100
+                                : 0
+                            }%, 0, 0)`,
+                            willChange: 'transform',
+                          }}
+                        />
                         {LYRIC_SIZE_OPTIONS.map((opt) => {
                           const active = lyricsTextSize === opt.value;
                           return (
                             <button
                               key={opt.value}
                               type="button"
+                              role="radio"
+                              aria-checked={active}
                               onClick={() => onChangeLyricsTextSize(opt.value)}
-                              className={`min-h-[38px] rounded-md text-xs font-semibold transition-colors duration-200 active:scale-[0.96] ${
+                              className={`relative z-10 min-h-[38px] rounded-full text-xs font-semibold transition-colors duration-200 ${
                                 active
-                                  ? 'bg-[#FFFFFF] text-[#000000]'
-                                  : 'text-[#A1A1AA] hover:text-[#F4F4F5]'
+                                  ? 'text-[#09090B]'
+                                  : 'text-white/65 hover:text-white'
                               }`}
                             >
                               {opt.label}
@@ -487,12 +523,12 @@ export function PlayerSettingsSheet({
 
                     <div className="py-3.5 flex items-center justify-between gap-3">
                       <div className="min-w-0">
-                        <div className="flex items-center gap-2 text-xs font-semibold text-[#F4F4F5]">
+                        <div className="flex items-center gap-2 text-xs font-semibold text-[#F5F5F7]">
                           <Moon size={14} className="text-[#A1A1AA] shrink-0" />
                           <span>Night Comfort Mode</span>
                         </div>
                         <p className="text-[11px] text-[#A1A1AA] mt-0.5 leading-snug">
-                          Redam frekuensi tinggi saat malam
+                          Suara lebih adem buat dengerin malam hari
                         </p>
                       </div>
                       <button
@@ -501,18 +537,22 @@ export function PlayerSettingsSheet({
                         aria-checked={nightComfortActive}
                         aria-label="Night Comfort Mode"
                         onClick={() => onToggleNightComfort(!nightComfortActive)}
-                        className="min-w-[48px] min-h-[44px] flex items-center justify-end shrink-0"
+                        className="min-w-[48px] min-h-[44px] flex items-center justify-end shrink-0 active:scale-[0.94] transition-transform duration-150"
                       >
                         <span
                           className={`relative block w-12 h-7 rounded-full transition-colors duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                            nightComfortActive ? 'bg-[#F4F4F5]' : 'bg-white/[0.12]'
+                            nightComfortActive ? 'bg-[#F5F5F7]' : 'bg-white/[0.14]'
                           }`}
                         >
                           <span
+                            style={{
+                              transform: nightComfortActive
+                                ? 'translate3d(20px, 0, 0)'
+                                : 'translate3d(0, 0, 0)',
+                              willChange: 'transform',
+                            }}
                             className={`absolute top-1 left-1 block w-5 h-5 rounded-full transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                              nightComfortActive
-                                ? 'translate-x-5 bg-[#000000]'
-                                : 'translate-x-0 bg-[#F4F4F5]'
+                              nightComfortActive ? 'bg-[#09090B]' : 'bg-[#F5F5F7]'
                             }`}
                           />
                         </span>
@@ -521,12 +561,12 @@ export function PlayerSettingsSheet({
 
                     <div className="py-3.5 flex items-center justify-between gap-3">
                       <div className="min-w-0">
-                        <div className="flex items-center gap-2 text-xs font-semibold text-[#F4F4F5]">
+                        <div className="flex items-center gap-2 text-xs font-semibold text-[#F5F5F7]">
                           <FastForward size={14} className="text-[#A1A1AA] shrink-0" />
                           <span>Auto-Skip Intro &amp; Hening</span>
                         </div>
                         <p className="text-[11px] text-[#A1A1AA] mt-0.5 leading-snug">
-                          Lewati hening panjang awal dan akhir
+                          Lewati jeda hening panjang awal dan akhir
                         </p>
                       </div>
                       <button
@@ -535,18 +575,22 @@ export function PlayerSettingsSheet({
                         aria-checked={autoSkipIntroOutro}
                         aria-label="Auto-Skip Intro dan Hening"
                         onClick={() => onToggleAutoSkipIntroOutro(!autoSkipIntroOutro)}
-                        className="min-w-[48px] min-h-[44px] flex items-center justify-end shrink-0"
+                        className="min-w-[48px] min-h-[44px] flex items-center justify-end shrink-0 active:scale-[0.94] transition-transform duration-150"
                       >
                         <span
                           className={`relative block w-12 h-7 rounded-full transition-colors duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                            autoSkipIntroOutro ? 'bg-[#F4F4F5]' : 'bg-white/[0.12]'
+                            autoSkipIntroOutro ? 'bg-[#F5F5F7]' : 'bg-white/[0.14]'
                           }`}
                         >
                           <span
+                            style={{
+                              transform: autoSkipIntroOutro
+                                ? 'translate3d(20px, 0, 0)'
+                                : 'translate3d(0, 0, 0)',
+                              willChange: 'transform',
+                            }}
                             className={`absolute top-1 left-1 block w-5 h-5 rounded-full transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                              autoSkipIntroOutro
-                                ? 'translate-x-5 bg-[#000000]'
-                                : 'translate-x-0 bg-[#F4F4F5]'
+                              autoSkipIntroOutro ? 'bg-[#09090B]' : 'bg-[#F5F5F7]'
                             }`}
                           />
                         </span>
@@ -585,24 +629,24 @@ export function PlayerSettingsSheet({
                             role="radio"
                             aria-checked={active}
                             onClick={() => onChangeCapsuleDisplayMode(opt.value)}
-                            className={`w-full min-h-[54px] text-left px-2 py-2.5 rounded-lg flex items-center gap-3 transition-colors duration-150 ${
+                            className={`w-full min-h-[54px] text-left px-2.5 py-2.5 rounded-[18px] flex items-center gap-3 transition-colors duration-150 ${
                               active
-                                ? 'bg-[#15151B] text-[#F4F4F5]'
-                                : 'text-[#D4D4D8] hover:bg-[#15151B]/60'
+                                ? 'bg-[#15151C] text-[#F5F5F7]'
+                                : 'text-[#D4D4D8] hover:bg-[#15151C]/60'
                             }`}
                           >
                             <span
-                              className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-colors duration-200 ${
+                              className={`w-9 h-9 rounded-[14px] flex items-center justify-center shrink-0 transition-colors duration-200 ${
                                 active
-                                  ? 'bg-[#FFFFFF] text-[#000000]'
-                                  : 'bg-[#15151B] text-[#71717A]'
+                                  ? 'bg-[#F5F5F7] text-[#09090B]'
+                                  : 'bg-[#15151C] text-[#71717A]'
                               }`}
                             >
                               <ModeIcon size={15} aria-hidden="true" />
                             </span>
 
                             <span className="min-w-0 flex-1">
-                              <span className="block text-xs font-semibold leading-snug text-[#F4F4F5]">
+                              <span className="block text-xs font-semibold leading-snug text-[#F5F5F7]">
                                 {opt.title}
                               </span>
                               <span className="block text-[11px] text-[#A1A1AA] mt-0.5 leading-snug truncate">
@@ -617,7 +661,7 @@ export function PlayerSettingsSheet({
                               <span
                                 className={`w-2 h-2 rounded-full transition-[transform,opacity] duration-200 ${
                                   active
-                                    ? 'bg-[#F4F4F5] scale-100 opacity-100'
+                                    ? 'bg-[#F5F5F7] scale-100 opacity-100'
                                     : 'bg-white/20 scale-75 opacity-0'
                                 }`}
                               />
@@ -627,9 +671,9 @@ export function PlayerSettingsSheet({
                       })}
                     </div>
 
-                    <div className="rounded-xl bg-[#15151B] px-3.5 py-3 flex items-center justify-between gap-3">
+                    <div className="rounded-[22px] bg-[#15151C] px-4 py-3 flex items-center justify-between gap-3">
                       <div className="min-w-0 flex-1">
-                        <p className="text-xs font-semibold text-[#F4F4F5]">
+                        <p className="text-xs font-semibold text-[#F5F5F7]">
                           Dynamic Island
                         </p>
                         {effectiveUserEnabled && !effectiveCanDrawOverlays ? (
@@ -684,7 +728,7 @@ export function PlayerSettingsSheet({
                     </div>
 
                     {onChangeIslandOffsetDp && (
-                      <div className="rounded-xl bg-[#15151B] px-3.5 py-3.5 space-y-2.5">
+                      <div className="rounded-[22px] bg-[#15151C] px-4 py-3.5 space-y-2.5">
                         <div className="flex items-center justify-between gap-2">
                           <div className="min-w-0">
                             <p className="text-xs font-semibold text-[#F4F4F5]">
@@ -740,7 +784,7 @@ export function PlayerSettingsSheet({
                       <button
                         type="button"
                         onClick={onRestoreCapsule}
-                        className="w-full min-h-[44px] rounded-xl bg-[#15151B] text-xs font-semibold text-[#F4F4F5] hover:bg-[#1C1C24] flex items-center justify-center gap-2 transition-colors active:scale-[0.97]"
+                        className="w-full min-h-[44px] rounded-full bg-[#15151C] text-xs font-semibold text-[#F5F5F7] hover:bg-[#1D1D26] flex items-center justify-center gap-2 transition-transform duration-150 ease-[cubic-bezier(0.34,1.56,0.64,1)] active:scale-[0.95]"
                       >
                         <RotateCcw size={14} aria-hidden="true" />
                         <span>Tampilkan Kembali Kapsul Melayang</span>
@@ -805,7 +849,7 @@ export function PlayerSettingsSheet({
                           setCacheCleared(true);
                           window.setTimeout(() => setCacheCleared(false), 2600);
                         }}
-                        className="w-full min-h-[46px] rounded-xl bg-[#15151B] hover:bg-[#1C1C24] px-3.5 py-2.5 flex items-center justify-between gap-3 text-left transition-colors active:scale-[0.98]"
+                        className="w-full min-h-[48px] rounded-[20px] bg-[#15151C] hover:bg-[#1D1D26] px-4 py-3 flex items-center justify-between gap-3 text-left transition-transform duration-150 ease-[cubic-bezier(0.34,1.56,0.64,1)] active:scale-[0.97]"
                       >
                         <div className="min-w-0">
                           <p className="text-xs font-semibold text-[#F4F4F5]">
@@ -835,7 +879,7 @@ export function PlayerSettingsSheet({
                 </>
               ) : (
                 <div className="space-y-4">
-                  <div className="rounded-xl bg-[#15151B] py-5 px-4 flex flex-col items-center justify-center">
+                  <div className="rounded-[24px] bg-[#15151C] py-5 px-4 flex flex-col items-center justify-center">
                     <div className="relative w-44 h-44 flex items-center justify-center">
                       <svg
                         viewBox="0 0 180 180"
@@ -899,21 +943,18 @@ export function PlayerSettingsSheet({
                     </p>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-2 gap-2.5">
                     {SLEEP_PRESETS.map((preset) => {
                       const active = sleepTimer?.preset === preset.value;
-                      const isEndOfTrack = preset.value === 'end_of_track';
                       return (
                         <button
                           key={String(preset.value)}
                           type="button"
                           onClick={() => onSelectSleepTimer(preset.value)}
-                          className={`min-h-[46px] px-3 rounded-xl text-xs font-semibold transition-colors duration-150 active:scale-[0.96] ${
-                            isEndOfTrack ? 'col-span-2' : ''
-                          } ${
+                          className={`min-h-[46px] px-3 rounded-full text-xs font-semibold transition-transform duration-150 ease-[cubic-bezier(0.34,1.56,0.64,1)] active:scale-[0.94] ${
                             active
-                              ? 'bg-[#FFFFFF] text-[#000000]'
-                              : 'bg-[#15151B] text-[#F4F4F5] hover:bg-[#1C1C24]'
+                              ? 'bg-[#F5F5F7] text-[#09090B]'
+                              : 'bg-[#15151C] text-[#F5F5F7] hover:bg-[#1D1D26]'
                           }`}
                         >
                           {preset.label}
@@ -926,7 +967,7 @@ export function PlayerSettingsSheet({
                     <button
                       type="button"
                       onClick={onCancelSleepTimer}
-                      className="w-full min-h-[44px] rounded-xl bg-[#15151B] text-xs font-semibold text-[#E4E4E7] hover:bg-[#1C1C24] transition-colors active:scale-[0.97]"
+                      className="w-full min-h-[44px] rounded-full bg-[#15151C] text-xs font-semibold text-white/85 hover:bg-[#1D1D26] transition-transform duration-150 ease-[cubic-bezier(0.34,1.56,0.64,1)] active:scale-[0.95]"
                     >
                       Matikan Sleep Timer
                     </button>
@@ -939,4 +980,4 @@ export function PlayerSettingsSheet({
       )}
     </AnimatePresence>
   );
-}
+});
