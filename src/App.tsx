@@ -165,6 +165,7 @@ import {
   type NativeUpNextQueueItem,
 } from './services/nativePlaybackBridge';
 import {
+  abortAllBackgroundNetworkRequests,
   DEFAULT_STREAM_MAX_AGE_MS,
   evictStreamCacheUrl,
   extractIntroSkipSec,
@@ -176,6 +177,12 @@ import {
   resolveAudioStream,
   setAppPlaybackNetworkState,
 } from './services/audioResolver';
+import {
+  classifyPlaybackErrorCode,
+  startSafetyWatchdogTimers,
+  type PlaybackErrorState,
+  type SafetyWatchdogHandle,
+} from './utils/playbackStatus';
 import type {
   ActiveTab,
   CapsuleCornerPosition,
@@ -1448,10 +1455,46 @@ export default function App() {
   const priorityAudioConfirmTimerRef = useRef<number | null>(null);
   const isPriorityAudioLoadingRef = useRef<boolean>(false);
   const [isPriorityAudioLoading, setIsPriorityAudioLoading] = useState<boolean>(false);
+  const [playbackError, setPlaybackError] = useState<PlaybackErrorState | null>(null);
+  const playbackErrorRef = useRef<PlaybackErrorState | null>(null);
+  const safetyWatchdogRef = useRef<SafetyWatchdogHandle | null>(null);
+  const failedUrlsForTrackRef = useRef<{ trackId: string; urls: Set<string> }>({
+    trackId: '',
+    urls: new Set<string>(),
+  });
+  const startLockedTrackPlaybackRef = useRef<
+    | ((
+        track: Track,
+        effectOverride?: SoundEffectMode,
+        debounceMs?: number,
+        options?: {
+          transitionMode?: 'manual' | 'auto_crossfade';
+          direction?: 1 | -1;
+          bypassCache?: boolean;
+          skipPrewarm?: boolean;
+          excludeUrls?: string[];
+          isWatchdogRetry?: boolean;
+        }
+      ) => void)
+    | null
+  >(null);
   const lastTrackDispatchAtRef = useRef(0);
   const prewarmedVisibleIdsRef = useRef<Set<string>>(new Set());
 
+  const clearSafetyWatchdog = useCallback(() => {
+    if (safetyWatchdogRef.current) {
+      safetyWatchdogRef.current.cancel();
+      safetyWatchdogRef.current = null;
+    }
+  }, []);
+
+  const updatePlaybackError = useCallback((next: PlaybackErrorState | null) => {
+    playbackErrorRef.current = next;
+    setPlaybackError(next);
+  }, []);
+
   const beginPriorityAudioLoading = useCallback(() => {
+    abortAllBackgroundNetworkRequests();
     isPriorityAudioLoadingRef.current = true;
     setIsPriorityAudioLoading(true);
     if (priorityAudioConfirmTimerRef.current !== null) {
@@ -1682,6 +1725,41 @@ export default function App() {
           ? 0.85
           : 1;
 
+      if (event.state === 'ERROR') {
+        clearSafetyWatchdog();
+        endPriorityAudioLoading();
+        userIntentPlayRef.current = false;
+        shouldAutoPlayRef.current = false;
+        userActionIntentRef.current = null;
+        engineIsLoadingRef.current = false;
+        engineIsPlayingRef.current = false;
+        setNativePlaybackFlags({ isPrepared: false, isBuffering: false });
+        updateClockAnchor({
+          trackId: activeTrackId || '',
+          posSec: 0,
+          durationSec: evtDurSec > 0 ? evtDurSec : engineDurationRef.current,
+          isPlaying: false,
+          isAudioFlowing: false,
+          playbackRate: effRate,
+        });
+        setEngineState((prev) => ({
+          ...prev,
+          isLoading: false,
+          isPlaying: false,
+          ...(evtDurSec > 0 ? { duration: evtDurSec } : {}),
+        }));
+        const rawErr = (event as { error?: string }).error || 'TIMEOUT_PREPARE';
+        const code = classifyPlaybackErrorCode(rawErr);
+        if (activeTrackId) {
+          updatePlaybackError({
+            trackId: activeTrackId,
+            code,
+            message: rawErr,
+          });
+        }
+        return;
+      }
+
       const isBufferingEvt = event.state === 'BUFFERING' || event.isBuffering === true;
       if (event.state === 'LOADING' || event.isPrepared === false) {
         if (rawPosSec <= 0.1) {
@@ -1752,6 +1830,10 @@ export default function App() {
         event.isBuffering !== true;
 
       if (isPlayingReady) {
+        clearSafetyWatchdog();
+        if (playbackErrorRef.current) {
+          updatePlaybackError(null);
+        }
         engineIsLoadingRef.current = false;
         engineIsPlayingRef.current = true;
         const posDidAdvance = posSec > lastEngineTimePushValRef.current + 0.02 || Boolean(guardLocked);
@@ -1789,6 +1871,7 @@ export default function App() {
           };
         });
       } else if (event.state === 'PAUSED') {
+        clearSafetyWatchdog();
         engineIsLoadingRef.current = false;
         engineIsPlayingRef.current = false;
         setNativePlaybackFlags({ isPrepared: true, isBuffering: false });
@@ -1819,19 +1902,37 @@ export default function App() {
       showAudioToast(msg);
     });
     const unsubPlaybackError = soundclubEngine.subscribePlaybackError((msg) => {
+      clearSafetyWatchdog();
+      endPriorityAudioLoading();
       userIntentPlayRef.current = false;
       shouldAutoPlayRef.current = false;
       userActionIntentRef.current = null;
+      engineIsLoadingRef.current = false;
+      engineIsPlayingRef.current = false;
+      setEngineState((prev) => ({
+        ...prev,
+        isLoading: false,
+        isPlaying: false,
+      }));
+      const activeId = currentTrackRef.current?.id;
+      if (activeId) {
+        updatePlaybackError({
+          trackId: activeId,
+          code: classifyPlaybackErrorCode(msg),
+          message: msg,
+        });
+      }
       showAudioToast(msg, 5200);
     });
     return () => {
+      clearSafetyWatchdog();
       soundclubEngine.setBackupStreamResolver(null);
       unsubEngine();
       unsubNativeState();
       unsubAutoDisable();
       unsubPlaybackError();
     };
-  }, [applySeekGuard, showAudioToast, updateClockAnchor]);
+  }, [applySeekGuard, clearSafetyWatchdog, endPriorityAudioLoading, showAudioToast, updateClockAnchor, updatePlaybackError]);
 
   useEffect(() => {
     const isHidden = typeof document !== 'undefined' && document.hidden;
@@ -2464,6 +2565,10 @@ export default function App() {
       options?: {
         transitionMode?: 'manual' | 'auto_crossfade';
         direction?: 1 | -1;
+        bypassCache?: boolean;
+        skipPrewarm?: boolean;
+        excludeUrls?: string[];
+        isWatchdogRetry?: boolean;
       }
     ) => {
       // Evaluate early-skip penalty (<20s elapsed) and legacy quick-skip (<15s) only if track started playing
@@ -2618,6 +2723,23 @@ export default function App() {
         window.clearTimeout(lyricsDebounceTimerRef.current);
         lyricsDebounceTimerRef.current = null;
       }
+      if (!options?.isWatchdogRetry) {
+        clearSafetyWatchdog();
+      }
+      updatePlaybackError(null);
+      if (!options?.isWatchdogRetry) {
+        failedUrlsForTrackRef.current = {
+          trackId: track.id,
+          urls: new Set<string>(options?.excludeUrls || []),
+        };
+      } else if (options?.excludeUrls?.length) {
+        if (failedUrlsForTrackRef.current.trackId !== track.id) {
+          failedUrlsForTrackRef.current = { trackId: track.id, urls: new Set<string>() };
+        }
+        options.excludeUrls.forEach((u) => {
+          if (u) failedUrlsForTrackRef.current.urls.add(u);
+        });
+      }
       beginPriorityAudioLoading();
       const prevClientReqId = clientRequestIdRef.current;
       const clientReqId = ++clientRequestIdRef.current;
@@ -2632,6 +2754,73 @@ export default function App() {
       playAbortControllerRef.current = controller;
       const lyricsController = new AbortController();
       lyricsAbortControllerRef.current = lyricsController;
+
+      if (!options?.isWatchdogRetry) {
+        const watchedSessionRoot = sessionId;
+        const watchedGenRoot = requestGen;
+        safetyWatchdogRef.current = startSafetyWatchdogTimers({
+          isCurrent: () =>
+            currentTrackRef.current?.id === track.id &&
+            userIntentPlayRef.current &&
+            (engineIsLoadingRef.current || isPriorityAudioLoadingRef.current) &&
+            (playSessionIdRef.current === watchedSessionRoot ||
+              playGenerationRef.current === watchedGenRoot + 1),
+          onFirstTimeout: () => {
+            const badUrl = (currentTrackRef.current?.streamUrl || '').trim();
+            if (badUrl) {
+              if (failedUrlsForTrackRef.current.trackId !== track.id) {
+                failedUrlsForTrackRef.current = { trackId: track.id, urls: new Set<string>() };
+              }
+              failedUrlsForTrackRef.current.urls.add(badUrl);
+              evictStreamCacheUrl(badUrl, track);
+              evictCatalogStreamCacheUrl(badUrl, track);
+            }
+            const excludeUrls = Array.from(failedUrlsForTrackRef.current.urls);
+            if (isNativeAndroidPlatform()) {
+              cancelPendingNativeLoad(clientRequestIdRef.current);
+            }
+            startLockedTrackPlaybackRef.current?.(track, effectOverride, 0, {
+              transitionMode: options?.transitionMode ?? 'manual',
+              direction: options?.direction ?? 1,
+              bypassCache: true,
+              skipPrewarm: true,
+              excludeUrls,
+              isWatchdogRetry: true,
+            });
+          },
+          onFinalTimeout: () => {
+            const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+            const code = isOffline
+              ? 'OFFLINE'
+              : currentTrackRef.current?.streamUrl
+              ? 'TIMEOUT_PREPARE'
+              : 'TIMEOUT_RESOLVE';
+            playGenerationRef.current += 1;
+            playAbortControllerRef.current?.abort();
+            if (isNativeAndroidPlatform()) {
+              cancelPendingNativeLoad(clientRequestIdRef.current);
+            }
+            endPriorityAudioLoading();
+            userIntentPlayRef.current = false;
+            shouldAutoPlayRef.current = false;
+            userActionIntentRef.current = null;
+            soundclubEngine.setUserIntentPlay(false);
+            engineIsLoadingRef.current = false;
+            engineIsPlayingRef.current = false;
+            setNativePlaybackFlags({ isPrepared: false, isBuffering: false });
+            setEngineState((prev) => ({
+              ...prev,
+              isLoading: false,
+              isPlaying: false,
+            }));
+            updatePlaybackError({
+              trackId: track.id,
+              code,
+              message: `Gagal memutar "${track.title}" (${code})`,
+            });
+          },
+        });
+      }
 
       const resolvedEffect = effectOverride ?? track.preferredEffect;
       playSessionRef.current = {
@@ -2883,7 +3072,7 @@ export default function App() {
           const durationLockedInitial: Track = effectiveOfficialInitial
             ? { ...track, duration: effectiveOfficialInitial, officialDuration: effectiveOfficialInitial }
             : track;
-          const cachedReady = getCachedPlayableTrack(durationLockedInitial);
+          const cachedReady = options?.bypassCache ? null : getCachedPlayableTrack(durationLockedInitial);
           if (cachedReady) {
             if (
               requestGen !== playGenerationRef.current ||
@@ -2931,7 +3120,11 @@ export default function App() {
           const durationLockedTrack: Track = effectiveOfficialDur
             ? { ...track, duration: effectiveOfficialDur, officialDuration: effectiveOfficialDur }
             : track;
-          const resolved = await resolveTrackPlayable(durationLockedTrack, controller.signal);
+          const resolved = await resolveTrackPlayable(durationLockedTrack, controller.signal, {
+            bypassCache: options?.bypassCache,
+            skipPrewarm: options?.skipPrewarm,
+            excludeUrls: options?.excludeUrls,
+          });
           if (
             requestGen !== playGenerationRef.current ||
             controller.signal.aborted ||
@@ -2974,6 +3167,7 @@ export default function App() {
           }
           await soundclubEngine.playTrack(finalTrack, resolvedEffect, sessionId, clientReqId);
         } catch (err) {
+          endPriorityAudioLoading();
           if (
             requestGen !== playGenerationRef.current ||
             controller.signal.aborted ||
@@ -2987,7 +3181,8 @@ export default function App() {
           const isUsableTrackUrl =
             /^https?:\/\//i.test(fallbackUrl) &&
             !fallbackUrl.includes('itunes.apple.com') &&
-            !fallbackUrl.includes('dzcdn.net');
+            !fallbackUrl.includes('dzcdn.net') &&
+            !(options?.excludeUrls || []).includes(fallbackUrl);
           if (isUsableTrackUrl) {
             try {
               soundclubEngine.lockMasterVolume(masterVolumeRef.current);
@@ -3001,6 +3196,7 @@ export default function App() {
               await soundclubEngine.playTrack(track, resolvedEffect, sessionId, clientReqId);
               return;
             } catch (playErr) {
+              endPriorityAudioLoading();
               if (
                 requestGen !== playGenerationRef.current ||
                 controller.signal.aborted ||
@@ -3019,12 +3215,14 @@ export default function App() {
           ) {
             return;
           }
+          clearSafetyWatchdog();
           userIntentPlayRef.current = false;
           shouldAutoPlayRef.current = false;
           userActionIntentRef.current = null;
           soundclubEngine.setUserIntentPlay(false);
           engineIsLoadingRef.current = false;
           engineIsPlayingRef.current = false;
+          setNativePlaybackFlags({ isPrepared: false, isBuffering: false });
           setEngineState((prev) => ({
             ...prev,
             isLoading: false,
@@ -3035,11 +3233,17 @@ export default function App() {
             finalError instanceof Error
               ? finalError.message
               : String(finalError || `Gagal memutar "${track.title}"`);
+          const code = classifyPlaybackErrorCode(reason);
+          updatePlaybackError({
+            trackId: track.id,
+            code,
+            message: reason,
+          });
           showAudioToast(reason, 5200);
         }
       };
 
-      const hasImmediateCache = Boolean(getCachedPlayableTrack(track));
+      const hasImmediateCache = !options?.bypassCache && Boolean(getCachedPlayableTrack(track));
       const effectiveDebounceMs = hasImmediateCache ? 0 : debounceMs;
       if (effectiveDebounceMs > 0) {
         skipDebounceTimerRef.current = window.setTimeout(() => {
@@ -3050,8 +3254,26 @@ export default function App() {
         void executeResolveAndPlay();
       }
     },
-    [showAudioToast, updateClockAnchor]
+    [beginPriorityAudioLoading, clearSafetyWatchdog, endPriorityAudioLoading, showAudioToast, updateClockAnchor, updatePlaybackError]
   );
+
+  startLockedTrackPlaybackRef.current = startLockedTrackPlayback;
+
+  const handleRetryCurrentTrack = useCallback(() => {
+    const target = currentTrackRef.current;
+    if (!target) return;
+    const failedUrls =
+      failedUrlsForTrackRef.current.trackId === target.id
+        ? Array.from(failedUrlsForTrackRef.current.urls)
+        : [];
+    startLockedTrackPlayback(target, target.preferredEffect, 0, {
+      transitionMode: 'manual',
+      direction: 1,
+      bypassCache: true,
+      skipPrewarm: true,
+      excludeUrls: failedUrls,
+    });
+  }, [startLockedTrackPlayback]);
 
   const handlePlayTrack = useCallback(
     async (
@@ -5593,6 +5815,8 @@ export default function App() {
                   onTogglePlay={handleTogglePlay}
                   onNext={() => handleNextTrack(false)}
                   onPrev={handlePrevTrack}
+                  playbackError={playbackError}
+                  onRetry={handleRetryCurrentTrack}
                 />
               </motion.div>
             )}
@@ -5706,6 +5930,8 @@ export default function App() {
                 onPlayQueueTrack={(track) => void handlePlayTrack(track, queueRef.current)}
                 onRemoveQueueTrack={handleRemoveQueueTrack}
                 onMoveQueueTrack={handleMoveQueueTrack}
+                playbackError={playbackError}
+                onRetry={handleRetryCurrentTrack}
               />
             )}
           </AnimatePresence>

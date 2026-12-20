@@ -18,6 +18,7 @@ import {
 import { resolveCoverDisplayUrl, subscribeCoverBlobReady } from '../services/musicCatalog';
 import type { SoundEffectMode, Track } from '../types/music';
 import { getEffectLabel } from '../utils/musicHelpers';
+import type { PlaybackErrorState } from '../utils/playbackStatus';
 
 interface MiniPlayerProps {
   track: Track;
@@ -35,6 +36,8 @@ interface MiniPlayerProps {
   onTogglePlay: () => void;
   onNext: () => void;
   onPrev: () => void;
+  playbackError?: PlaybackErrorState | null;
+  onRetry?: () => void;
 }
 
 function InstantCoverImage({
@@ -241,6 +244,8 @@ export const MiniPlayer = memo(function MiniPlayer({
   onTogglePlay,
   onNext,
   onPrev,
+  playbackError = null,
+  onRetry,
 }: MiniPlayerProps) {
   const prevTrackIdRef = useRef<string>(track.id);
   const isTrackTransitionFrame = prevTrackIdRef.current !== track.id;
@@ -248,8 +253,9 @@ export const MiniPlayer = memo(function MiniPlayer({
     prevTrackIdRef.current = track.id;
   }, [track.id]);
 
+  const hasPlaybackError = Boolean(playbackError && playbackError.trackId === track.id);
   const showLoadingSpinner =
-    isLoading || (isPlaying && (isPrepared === false || Boolean(isBuffering)));
+    !hasPlaybackError && (isLoading || (isPlaying && (isPrepared === false || Boolean(isBuffering))));
   const modeLabel = getSonicModeLabel(effect, eightDActive);
   const rawSafeCurrentTime =
     typeof currentTime === 'number' && Number.isFinite(currentTime) && currentTime > 0
@@ -494,7 +500,9 @@ export const MiniPlayer = memo(function MiniPlayer({
                         displayingLyric ? 'text-[#F4F4F5] font-medium' : 'text-[#A1A1AA]'
                       }`}
                     >
-                      {showLoadingSpinner
+                      {hasPlaybackError && playbackError
+                        ? `Gagal (${playbackError.code}) · Coba Lagi`
+                        : showLoadingSpinner
                         ? 'Menyiapkan audio...'
                         : displayingLyric
                         ? activeLyricLine
@@ -509,8 +517,16 @@ export const MiniPlayer = memo(function MiniPlayer({
           <button
             type="button"
             onPointerDown={(e) => e.stopPropagation()}
-            onClick={onTogglePlay}
-            aria-label={showLoadingSpinner ? 'Menyiapkan audio' : isPlaying ? 'Jeda lagu' : 'Putar lagu'}
+            onClick={hasPlaybackError && onRetry ? onRetry : onTogglePlay}
+            aria-label={
+              hasPlaybackError
+                ? 'Coba lagi putar lagu'
+                : showLoadingSpinner
+                ? 'Menyiapkan audio'
+                : isPlaying
+                ? 'Jeda lagu'
+                : 'Putar lagu'
+            }
             className="relative w-[42px] h-[42px] rounded-full flex items-center justify-center text-[#F4F4F5] hover:bg-[#1A1A22] active:scale-[0.95] transition-transform shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
           >
             <MiniPlayerProgressRing progress={progress} />

@@ -61,6 +61,10 @@ import type {
   Track,
 } from '../types/music';
 import { formatDuration } from '../utils/musicHelpers';
+import {
+  resolvePlayerStatusPill,
+  type PlaybackErrorState,
+} from '../utils/playbackStatus';
 
 function InstantCoverImage({
   src,
@@ -145,6 +149,8 @@ interface FullPlayerProps {
   onPlayQueueTrack?: (track: Track) => void;
   onRemoveQueueTrack?: (trackId: string) => void;
   onMoveQueueTrack?: (fromIndex: number, toIndex: number) => void;
+  playbackError?: PlaybackErrorState | null;
+  onRetry?: () => void;
 }
 
 const COVER_TRANSITION_VARIANTS = {
@@ -673,8 +679,21 @@ export function FullPlayer({
   onPlayQueueTrack,
   onRemoveQueueTrack,
   onMoveQueueTrack,
+  playbackError = null,
+  onRetry,
 }: FullPlayerProps) {
-  const showLoadingSpinner = isLoading || (isPlaying && (!isPrepared || isBuffering));
+  const hasPlaybackError = Boolean(playbackError && playbackError.trackId === track.id);
+  const showLoadingSpinner = !hasPlaybackError && (isLoading || (isPlaying && (!isPrepared || isBuffering)));
+  const statusPill = resolvePlayerStatusPill({
+    hasError: hasPlaybackError,
+    isLoading,
+    isBuffering,
+    isPrepared,
+    isPlaying,
+    twsConnected: deviceStatus.twsConnected,
+    eightDActive: deviceStatus.eightDActive,
+    deviceLabel: deviceStatus.deviceLabel,
+  });
   const normPropDuration = normalizeFullPlayerDurationSec(duration);
   const normTrackDuration =
     normalizeFullPlayerDurationSec((track as Track & { durationSec?: number }).durationSec) ||
@@ -1324,21 +1343,25 @@ export function FullPlayer({
 
           <div className="text-center min-w-0 px-1 flex-1 flex flex-col items-center justify-center">
             <div className="inline-flex items-center justify-center gap-1.5 max-w-full px-2.5 py-1 rounded-full bg-[#15151C]/90">
-              {deviceStatus.twsConnected ? (
+              {statusPill.tone === 'playing' && deviceStatus.twsConnected ? (
                 <Headphones size={11} className="text-[#F5F5F7] shrink-0" aria-hidden="true" />
               ) : (
                 <span
                   aria-hidden="true"
-                  className="w-1.5 h-1.5 rounded-full shrink-0"
-                  style={{ backgroundColor: 'var(--accent)' }}
+                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                    statusPill.tone === 'error'
+                      ? 'bg-[#EF4444]'
+                      : statusPill.tone === 'loading'
+                      ? 'bg-[#A1A1AA]'
+                      : statusPill.tone === 'paused'
+                      ? 'bg-[#71717A]'
+                      : ''
+                  }`}
+                  style={statusPill.isActiveDot ? { backgroundColor: 'var(--accent)' } : undefined}
                 />
               )}
-              <p className="text-[11px] font-semibold tracking-tight text-white/85 whitespace-nowrap truncate max-w-[110px]">
-                {deviceStatus.twsConnected
-                  ? deviceStatus.eightDActive
-                    ? '8D Audio'
-                    : deviceStatus.deviceLabel
-                  : 'Diputar'}
+              <p className="text-[11px] font-semibold tracking-tight text-white/85 whitespace-nowrap truncate max-w-[120px]">
+                {statusPill.label}
               </p>
             </div>
             {sleepTimerLabel && (
@@ -1793,10 +1816,28 @@ export function FullPlayer({
             trackId={track.id}
             fallbackDuration={safeDuration}
             initialCurrentTime={displayCurrentTime}
-            isLoading={isLoading || isPrepared === false}
+            isLoading={!hasPlaybackError && (isLoading || isPrepared === false)}
             onScrubbingChange={setIsScrubbingClock}
             onSeek={onSeek}
           />
+          {hasPlaybackError && playbackError && (
+            <div className="mt-1.5 flex items-center justify-between gap-2 rounded-xl bg-[#15151C] px-3 py-2 border border-white/[0.08]">
+              <div className="min-w-0 flex-1">
+                <p className="text-[11px] font-semibold text-[#F5F5F7] truncate">
+                  Gagal memutar ({playbackError.code})
+                </p>
+              </div>
+              {onRetry && (
+                <button
+                  type="button"
+                  onClick={onRetry}
+                  className="shrink-0 px-3 py-1 rounded-full bg-[#F5F5F7] text-[#09090B] text-[11px] font-semibold active:scale-[0.94] transition-transform"
+                >
+                  Coba Lagi
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="grid grid-cols-5 items-center justify-items-center max-w-[320px] w-full mx-auto shrink-0">

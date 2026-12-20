@@ -1,14 +1,21 @@
 package com.sounway.app;
 
 import android.Manifest;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.ServiceConnection;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
+import android.util.Log;
 import android.webkit.WebView;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
@@ -45,12 +52,61 @@ public class MusicPlaybackPlugin extends Plugin {
 
     private static final int REQUEST_POST_NOTIFICATIONS_CODE = 46601;
     private static final int HTTP_GET_TEXT_TIMEOUT_MS = 4500;
+    private static final long BIND_TIMEOUT_MS = 2500L;
     private volatile boolean requestedNotificationPermission = false;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private volatile MusicPlaybackService boundService = null;
+    private volatile boolean serviceBound = false;
+    private volatile boolean bindingInProgress = false;
+    private volatile Runnable pendingBindCommand = null;
+    private volatile Runnable bindTimeoutRunnable = null;
+    private volatile long bindStartedElapsedMs = 0L;
+    private volatile String pendingBindTrackId = "";
+    private volatile long pendingBindSessionId = 0L;
     private final ExecutorService httpFetchExecutor = Executors.newCachedThreadPool(r -> {
         Thread t = new Thread(r, "Soundway-LyricsHttp");
         t.setDaemon(true);
         return t;
     });
+
+    private final ServiceConnection serviceConnection = new ServiceConnection() {
+        @Override
+        public void onServiceConnected(ComponentName name, IBinder binder) {
+            cancelBindTimeout();
+            bindingInProgress = false;
+            serviceBound = true;
+            if (binder instanceof MusicPlaybackService.NativeBinder) {
+                boundService = ((MusicPlaybackService.NativeBinder) binder).getService();
+            }
+            long elapsedMs = bindStartedElapsedMs > 0L
+                ? Math.max(0L, SystemClock.elapsedRealtime() - bindStartedElapsedMs)
+                : 0L;
+            Log.w("SoundwayAudio", "BIND_READY track=" + pendingBindTrackId + " elapsedMs=" + elapsedMs);
+            Runnable queued = pendingBindCommand;
+            pendingBindCommand = null;
+            if (queued != null) {
+                try {
+                    queued.run();
+                } catch (Throwable ignored) {}
+            }
+        }
+
+        @Override
+        public void onServiceDisconnected(ComponentName name) {
+            boundService = null;
+            serviceBound = false;
+            bindingInProgress = false;
+            cancelBindTimeout();
+        }
+
+        @Override
+        public void onBindingDied(ComponentName name) {
+            boundService = null;
+            serviceBound = false;
+            bindingInProgress = false;
+            cancelBindTimeout();
+        }
+    };
 
     private final MusicPlaybackService.StateListener serviceStateListener =
         (sessionId, requestId, nativeSeq, trackId, stateName, isPlaying, isPrepared, isBuffering, positionMs, durationMs, emittedAtMs, playbackRate, audioMode, streamUrl, errorMsg) -> {
@@ -240,14 +296,21 @@ public class MusicPlaybackPlugin extends Plugin {
             MusicPlaybackService.setFreshStreamRequestListener(freshStreamRequestListener);
             MusicPlaybackService.setScreenStateListener(screenStateListener);
             MusicPlaybackService.addActionListener(remoteActionListener);
+            Context context = getContext();
+            if (context != null) {
+                bindServiceSilently(context);
+            }
         } catch (Throwable t) {
-            android.util.Log.e("SoundwayPlugin", "Load guard", t);
+            Log.e("SoundwayPlugin", "Load guard", t);
         }
     }
 
     @Override
     protected void handleOnDestroy() {
         try {
+            cancelBindTimeout();
+            pendingBindCommand = null;
+            unbindServiceSafely();
             MusicPlaybackService.setStateListener(null);
             MusicPlaybackService.setTrackChangedListener(null);
             MusicPlaybackService.setQueueRefillRequestListener(null);
@@ -628,7 +691,8 @@ public class MusicPlaybackPlugin extends Plugin {
             intent.putExtra(MusicPlaybackService.EXTRA_TAP_PROVIDER, sanitizeText(call.getString("tapProvider", ""), "", 48));
             intent.putExtra(MusicPlaybackService.EXTRA_TAP_BRIDGE_MS, getLongArg(call, "tapBridgeMs", 0L));
 
-            startServiceSafely(context, intent);
+            final String trackIdForBind = sanitizeText(call.getString("trackId", ""), "", 200);
+            dispatchPlayWithBind(context, intent, trackIdForBind, playSessionId);
             call.resolve();
         } catch (Throwable e) {
             try {
@@ -1392,6 +1456,114 @@ public class MusicPlaybackPlugin extends Plugin {
                 call.reject(e.getMessage() != null ? e.getMessage() : "Plugin error");
             } catch (Throwable ignored) {}
         }
+    }
+
+    private void cancelBindTimeout() {
+        Runnable r = bindTimeoutRunnable;
+        if (r != null) {
+            mainHandler.removeCallbacks(r);
+            bindTimeoutRunnable = null;
+        }
+    }
+
+    private void bindServiceSilently(Context context) {
+        if (serviceBound || bindingInProgress) return;
+        try {
+            Context appCtx = context.getApplicationContext();
+            Intent bindIntent = new Intent(appCtx, MusicPlaybackService.class);
+            bindStartedElapsedMs = SystemClock.elapsedRealtime();
+            boolean ok = appCtx.bindService(bindIntent, serviceConnection, Context.BIND_AUTO_CREATE);
+            if (ok) {
+                bindingInProgress = true;
+                Log.w("SoundwayAudio", "BIND_START mode=silent");
+            }
+        } catch (Throwable ignored) {
+            bindingInProgress = false;
+        }
+    }
+
+    private void unbindServiceSafely() {
+        if (!serviceBound && !bindingInProgress) return;
+        try {
+            Context ctx = getContext();
+            if (ctx != null) {
+                ctx.getApplicationContext().unbindService(serviceConnection);
+            }
+        } catch (Throwable ignored) {}
+        boundService = null;
+        serviceBound = false;
+        bindingInProgress = false;
+    }
+
+    private void emitBindTimeoutError(String trackId, long sessionId) {
+        try {
+            long elapsedMs = bindStartedElapsedMs > 0L
+                ? Math.max(0L, SystemClock.elapsedRealtime() - bindStartedElapsedMs)
+                : BIND_TIMEOUT_MS;
+            Log.w("SoundwayAudio", "ERROR_CODE BIND_TIMEOUT track=" + trackId + " elapsedMs=" + elapsedMs);
+            JSObject payload = new JSObject();
+            payload.put("sessionId", sessionId);
+            payload.put("playSessionId", sessionId);
+            payload.put("trackId", trackId != null ? trackId : "");
+            payload.put("state", "ERROR");
+            payload.put("isPlaying", false);
+            payload.put("isPrepared", false);
+            payload.put("isBuffering", false);
+            payload.put("positionMs", 0L);
+            payload.put("durationMs", 0L);
+            payload.put("durationSec", 0.0d);
+            payload.put("emittedAtMs", SystemClock.elapsedRealtime());
+            payload.put("emittedAtElapsedMs", SystemClock.elapsedRealtime());
+            payload.put("error", "BIND_TIMEOUT");
+            notifyListeners("playbackStateChanged", payload);
+            notifyListeners("playbackState", payload);
+        } catch (Throwable ignored) {}
+    }
+
+    private void dispatchPlayWithBind(Context context, Intent intent, String trackId, long sessionId) {
+        pendingBindTrackId = trackId != null ? trackId : "";
+        pendingBindSessionId = sessionId;
+        if (serviceBound && boundService != null) {
+            cancelBindTimeout();
+            pendingBindCommand = null;
+            startServiceSafely(context, intent);
+            return;
+        }
+        final Context appCtx = context.getApplicationContext();
+        pendingBindCommand = () -> startServiceSafely(appCtx, intent);
+        if (!bindingInProgress) {
+            try {
+                Intent bindIntent = new Intent(appCtx, MusicPlaybackService.class);
+                bindStartedElapsedMs = SystemClock.elapsedRealtime();
+                boolean ok = appCtx.bindService(bindIntent, serviceConnection, Context.BIND_AUTO_CREATE);
+                bindingInProgress = ok;
+                Log.w("SoundwayAudio", "BIND_START track=" + pendingBindTrackId + " ok=" + ok);
+                if (!ok) {
+                    Runnable cmd = pendingBindCommand;
+                    pendingBindCommand = null;
+                    if (cmd != null) cmd.run();
+                    return;
+                }
+            } catch (Throwable ignored) {
+                bindingInProgress = false;
+                Runnable cmd = pendingBindCommand;
+                pendingBindCommand = null;
+                if (cmd != null) cmd.run();
+                return;
+            }
+        }
+        cancelBindTimeout();
+        final String timeoutTrack = pendingBindTrackId;
+        final long timeoutSession = pendingBindSessionId;
+        bindTimeoutRunnable = () -> {
+            bindTimeoutRunnable = null;
+            if (!serviceBound) {
+                bindingInProgress = false;
+                pendingBindCommand = null;
+                emitBindTimeoutError(timeoutTrack, timeoutSession);
+            }
+        };
+        mainHandler.postDelayed(bindTimeoutRunnable, BIND_TIMEOUT_MS);
     }
 
     private static void startServiceSafely(Context context, Intent intent) {

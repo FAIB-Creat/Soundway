@@ -493,10 +493,15 @@ export function deduplicateBestStudioByTitle(rankedTracks: Track[]): Track[] {
 }
 
 const RACE_TIMEOUT_MS = 2000;
+const CATALOG_INFLIGHT_STALE_MS = 3500;
+const CATALOG_PREWARM_BYPASS_AGE_MS = 1000;
+const CATALOG_PREWARM_CLICK_WAIT_MS = 1200;
 interface InFlightTrackResolution {
   promise: Promise<Track>;
   controller: AbortController;
   waiters: number;
+  startedAt: number;
+  isPrewarm: boolean;
 }
 const inFlightResolutions = new Map<string, InFlightTrackResolution>();
 
@@ -6459,7 +6464,12 @@ async function resolveOfficialStudioDurationClient(track: Track): Promise<number
 async function resolveTrackInternal(
   track: Track,
   signal?: AbortSignal,
-  options?: { metadataOnly?: boolean }
+  options?: {
+    metadataOnly?: boolean;
+    bypassCache?: boolean;
+    skipPrewarm?: boolean;
+    excludeUrls?: string[];
+  }
 ): Promise<Track> {
   if (signal?.aborted) {
     throw new DOMException('Aborted', 'AbortError');
@@ -6833,6 +6843,9 @@ async function resolveTrackInternal(
           formatMode: getCanonicalFormatMode(track.title, track.artist, track.mood),
           signal: raceCtrl.signal,
           metadataOnly: Boolean(options?.metadataOnly),
+          ...(options?.bypassCache ? { bypassCache: true } : {}),
+          ...(options?.skipPrewarm ? { skipPrewarm: true } : {}),
+          ...(options?.excludeUrls?.length ? { excludeUrls: options.excludeUrls } : {}),
         }
       );
       const primary = res?.primaryUrl || res?.url || '';
@@ -6975,6 +6988,9 @@ async function resolveTrackInternal(
           formatMode: getCanonicalFormatMode(track.title, track.artist, track.mood),
           signal,
           metadataOnly: Boolean(options?.metadataOnly),
+          ...(options?.bypassCache ? { bypassCache: true } : {}),
+          ...(options?.skipPrewarm ? { skipPrewarm: true } : {}),
+          ...(options?.excludeUrls?.length ? { excludeUrls: options.excludeUrls } : {}),
         }
       );
       const fallbackPrimary = fallbackResolved?.primaryUrl || fallbackResolved?.url || '';
@@ -7248,58 +7264,162 @@ export async function resolveFreshBackupStreams(
 export async function resolveTrackPlayable(
   track: Track,
   signal?: AbortSignal,
-  options?: { metadataOnly?: boolean }
+  options?: {
+    metadataOnly?: boolean;
+    bypassCache?: boolean;
+    skipPrewarm?: boolean;
+    excludeUrls?: string[];
+  }
 ): Promise<Track> {
   if (track.source === 'local') return track;
   if (signal?.aborted) {
     throw new DOMException('Aborted', 'AbortError');
   }
   const resolveStartedAt = Date.now();
+  const isPrewarmCall = Boolean(options?.metadataOnly);
+  const excludeSet =
+    options?.excludeUrls && options.excludeUrls.length > 0
+      ? new Set(options.excludeUrls.map((u) => u.trim()).filter(Boolean))
+      : null;
 
-  const cached = getValidCachedStreamEntry(track);
-  if (cached && !isNonAudioStreamCandidate(undefined, cached.streamUrl)) {
-    const officialDuration = track.officialDuration ?? cached.officialDuration;
-    return withGuaranteedTrackArtwork({
-      ...track,
-      streamUrl: cached.streamUrl,
-      fallbackUrls: (cached.fallbackUrls || []).filter(
-        (u) => Boolean(u) && !isNonAudioStreamCandidate(undefined, u)
-      ),
-      ...(cached.streamHeaders ? { streamHeaders: cached.streamHeaders } : {}),
-      ...(cached.streamHeadersByUrl ? { streamHeadersByUrl: cached.streamHeadersByUrl } : {}),
-      ...(cached.skipSegments?.length ? { skipSegments: cached.skipSegments } : {}),
-      candidateVideoIds: mergeVideoIds(
-        cached.candidateVideoIds,
-        track.candidateVideoIds,
-        !cached.candidateVideoIds?.length && track.source === 'piped'
-          ? [track.pipedVideoId]
-          : undefined
-      ),
-      artworkUrl: track.artworkUrl || cached.artworkUrl || '',
-      duration: officialDuration || cached.duration || track.duration,
-      ...(officialDuration ? { officialDuration } : {}),
-      resolveMs: Math.max(0, Date.now() - resolveStartedAt),
-      cacheHit: true,
-      resolvedProvider: 'cache',
-    });
+  if (!options?.bypassCache) {
+    const cached = getValidCachedStreamEntry(track);
+    if (
+      cached &&
+      !isNonAudioStreamCandidate(undefined, cached.streamUrl) &&
+      (!excludeSet || !excludeSet.has(cached.streamUrl))
+    ) {
+      const officialDuration = track.officialDuration ?? cached.officialDuration;
+      return withGuaranteedTrackArtwork({
+        ...track,
+        streamUrl: cached.streamUrl,
+        fallbackUrls: (cached.fallbackUrls || []).filter(
+          (u) => Boolean(u) && !isNonAudioStreamCandidate(undefined, u) && (!excludeSet || !excludeSet.has(u))
+        ),
+        ...(cached.streamHeaders ? { streamHeaders: cached.streamHeaders } : {}),
+        ...(cached.streamHeadersByUrl ? { streamHeadersByUrl: cached.streamHeadersByUrl } : {}),
+        ...(cached.skipSegments?.length ? { skipSegments: cached.skipSegments } : {}),
+        candidateVideoIds: mergeVideoIds(
+          cached.candidateVideoIds,
+          track.candidateVideoIds,
+          !cached.candidateVideoIds?.length && track.source === 'piped'
+            ? [track.pipedVideoId]
+            : undefined
+        ),
+        artworkUrl: track.artworkUrl || cached.artworkUrl || '',
+        duration: officialDuration || cached.duration || track.duration,
+        ...(officialDuration ? { officialDuration } : {}),
+        resolveMs: Math.max(0, Date.now() - resolveStartedAt),
+        cacheHit: true,
+        resolvedProvider: 'cache',
+      });
+    }
   }
 
   const canonicalKey = getTrackCacheKey(track);
-  let entry = inFlightResolutions.get(canonicalKey);
+  const nowBeforeDedup = Date.now();
+  const existing = inFlightResolutions.get(canonicalKey);
+  let reuseEntry: InFlightTrackResolution | undefined;
+
+  if (existing) {
+    const ageMs = nowBeforeDedup - existing.startedAt;
+    if (ageMs >= CATALOG_INFLIGHT_STALE_MS) {
+      try {
+        existing.controller.abort();
+      } catch {
+        // ignore
+      }
+      if (inFlightResolutions.get(canonicalKey) === existing) {
+        inFlightResolutions.delete(canonicalKey);
+      }
+    } else if (options?.bypassCache || (options?.skipPrewarm && existing.isPrewarm)) {
+      if (existing.isPrewarm) {
+        try {
+          existing.controller.abort();
+        } catch {
+          // ignore
+        }
+        if (inFlightResolutions.get(canonicalKey) === existing) {
+          inFlightResolutions.delete(canonicalKey);
+        }
+      }
+    } else if (!isPrewarmCall && existing.isPrewarm) {
+      if (ageMs > CATALOG_PREWARM_BYPASS_AGE_MS) {
+        try {
+          existing.controller.abort();
+        } catch {
+          // ignore
+        }
+        if (inFlightResolutions.get(canonicalKey) === existing) {
+          inFlightResolutions.delete(canonicalKey);
+        }
+      } else {
+        const waited = await new Promise<Track | null>((resolve) => {
+          let settled = false;
+          const timer = setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            signal?.removeEventListener('abort', onAbort);
+            resolve(null);
+          }, CATALOG_PREWARM_CLICK_WAIT_MS);
+          const onAbort = () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            resolve(null);
+          };
+          signal?.addEventListener('abort', onAbort, { once: true });
+          existing.promise.then(
+            (res) => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timer);
+              signal?.removeEventListener('abort', onAbort);
+              resolve(res && res.streamUrl ? res : null);
+            },
+            () => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timer);
+              signal?.removeEventListener('abort', onAbort);
+              resolve(null);
+            }
+          );
+        });
+        if (signal?.aborted) {
+          throw new DOMException('Aborted', 'AbortError');
+        }
+        if (waited && (!excludeSet || !excludeSet.has(waited.streamUrl))) {
+          return waited;
+        }
+      }
+    } else {
+      reuseEntry = existing;
+    }
+  }
+
+  let entry = reuseEntry;
   if (!entry) {
     const controller = new AbortController();
-    const promise = resolveTrackInternal(track, controller.signal, options)
+    const created: InFlightTrackResolution = {
+      promise: Promise.resolve(track),
+      controller,
+      waiters: 0,
+      startedAt: Date.now(),
+      isPrewarm: isPrewarmCall,
+    };
+    created.promise = resolveTrackInternal(track, controller.signal, options)
       .then((res) => ({
         ...res,
         resolveMs: Math.max(0, Date.now() - resolveStartedAt),
         cacheHit: false,
       }))
       .finally(() => {
-        if (inFlightResolutions.get(canonicalKey) === entry) {
+        if (inFlightResolutions.get(canonicalKey) === created) {
           inFlightResolutions.delete(canonicalKey);
         }
-    });
-    entry = { promise, controller, waiters: 0 };
+      });
+    entry = created;
     inFlightResolutions.set(canonicalKey, entry);
   }
 

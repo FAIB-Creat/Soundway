@@ -2416,7 +2416,7 @@ async function startNativeCandidateAt(seq: number, idx: number): Promise<void> {
               matchesActiveTrack &&
               (snap.isBuffering || snap.state === 'LOADING')
             ) {
-              armNativeFailoverWatchdog(3500, true);
+              armNativeFailoverWatchdog(1500, true);
               return;
             }
           } catch {

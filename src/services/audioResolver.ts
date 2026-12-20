@@ -48,6 +48,8 @@ export interface ResolveAudioOptions {
   signal?: AbortSignal;
   metadataOnly?: boolean;
   bypassCache?: boolean;
+  skipPrewarm?: boolean;
+  excludeUrls?: string[];
   maxAgeMs?: number;
   allowWhileHiddenPlayback?: boolean;
 }
@@ -496,7 +498,15 @@ interface InFlightStreamEntry {
   promise: Promise<ResolvedAudioStream | null>;
   controller: AbortController;
   refCount: number;
+  startedAt: number;
+  isPrewarm: boolean;
 }
+
+const INFLIGHT_STALE_MS = 3500;
+const PREWARM_BYPASS_AGE_MS = 1000;
+const PREWARM_CLICK_WAIT_MS = 1200;
+const RESOLVER_TOTAL_CEILING_MS = 3500;
+const FAST_TIER_HTTP_TIMEOUT_MS = 2000;
 
 const memStreamCache = new Map<string, CachedStreamRecord>();
 const inFlightStreamRequests = new Map<string, InFlightStreamEntry>();
@@ -1009,46 +1019,91 @@ function filterBrowserSafeHeaders(headers: Record<string, string>): Record<strin
   return safe;
 }
 
-function withTimeout<T>(
+export class HardTimeoutError extends Error {
+  public readonly timeoutMs: number;
+  public readonly isTimeout = true;
+
+  constructor(timeoutMs: number) {
+    super(`TIMEOUT_RESOLVE after ${timeoutMs}ms`);
+    this.name = 'TimeoutError';
+    this.timeoutMs = timeoutMs;
+  }
+}
+
+export function isTimeoutError(err: unknown): boolean {
+  if (!err) return false;
+  if (err instanceof HardTimeoutError) return true;
+  if (typeof err === 'object') {
+    const rec = err as { name?: unknown; message?: unknown; isTimeout?: unknown };
+    if (rec.isTimeout === true || rec.name === 'TimeoutError') return true;
+    const msg = typeof rec.message === 'string' ? rec.message.toLowerCase() : '';
+    return msg.includes('timeout after') || msg.includes('timeout_resolve');
+  }
+  if (typeof err === 'string') {
+    const msg = err.toLowerCase();
+    return msg.includes('timeout after') || msg.includes('timeout_resolve');
+  }
+  return false;
+}
+
+export function withHardTimeout<T>(
   promise: Promise<T>,
-  timeoutMs = STEP_B_TIMEOUT_MS,
+  timeoutMs: number,
+  onTimeout?: () => void,
   signal?: AbortSignal
 ): Promise<T> {
   if (signal?.aborted) {
     return Promise.reject(new DOMException('Aborted', 'AbortError'));
   }
+  const safeTimeoutMs = Math.max(50, Math.round(timeoutMs));
   return new Promise<T>((resolve, reject) => {
     let settled = false;
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+    };
     const onAbort = () => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      cleanup();
       reject(new DOMException('Aborted', 'AbortError'));
     };
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
       signal?.removeEventListener('abort', onAbort);
-      reject(new Error(`Timeout after ${timeoutMs}ms`));
-    }, timeoutMs);
+      try {
+        onTimeout?.();
+      } catch {
+        // ignore timeout callback errors
+      }
+      reject(new HardTimeoutError(safeTimeoutMs));
+    }, safeTimeoutMs);
     signal?.addEventListener('abort', onAbort, { once: true });
-    promise.then(
+    Promise.resolve(promise).then(
       (val) => {
         if (settled) return;
         settled = true;
-        clearTimeout(timer);
-        signal?.removeEventListener('abort', onAbort);
+        cleanup();
         resolve(val);
       },
       (err) => {
         if (settled) return;
         settled = true;
-        clearTimeout(timer);
-        signal?.removeEventListener('abort', onAbort);
+        cleanup();
         reject(err);
       }
     );
   });
+}
+
+function withTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs = STEP_B_TIMEOUT_MS,
+  signal?: AbortSignal,
+  onTimeout?: () => void
+): Promise<T> {
+  return withHardTimeout(promise, timeoutMs, onTimeout, signal);
 }
 
 /**
@@ -1063,9 +1118,11 @@ async function httpGetJson<T>(
   signal?: AbortSignal
 ): Promise<T | null> {
   if (signal?.aborted || isAppIdlePaused()) return null;
+  const effectiveTimeoutMs = Math.max(200, Math.min(timeoutMs, FAST_TIER_HTTP_TIMEOUT_MS));
   if (isNativeCapacitor() && typeof CapacitorHttp?.get === 'function') {
+    let nativeTimedOut = false;
     try {
-      const res = await withTimeout(
+      const res = await withHardTimeout(
         CapacitorHttp.get({
           url,
           headers: {
@@ -1073,10 +1130,13 @@ async function httpGetJson<T>(
             Accept: 'application/json',
             ...headers,
           },
-          connectTimeout: timeoutMs,
-          readTimeout: timeoutMs,
+          connectTimeout: effectiveTimeoutMs,
+          readTimeout: effectiveTimeoutMs,
         }),
-        timeoutMs,
+        effectiveTimeoutMs,
+        () => {
+          nativeTimedOut = true;
+        },
         signal
       );
       if (res && res.status >= 200 && res.status < 300 && res.data !== undefined && res.data !== null) {
@@ -1084,15 +1144,20 @@ async function httpGetJson<T>(
           try {
             return JSON.parse(res.data) as T;
           } catch {
-            // Fall through to fetch fallback if non-JSON string returned
+            return null;
           }
         } else {
           return res.data as T;
         }
       }
-    } catch {
+      if (res && (res.status === 403 || res.status === 429 || res.status >= 500)) {
+        return null;
+      }
+    } catch (err) {
       if (signal?.aborted || isAppIdlePaused()) return null;
-      // Automatic fallback to fetch() below
+      if (nativeTimedOut || isTimeoutError(err)) {
+        throw err instanceof HardTimeoutError ? err : new HardTimeoutError(effectiveTimeoutMs);
+      }
     }
   }
 
@@ -1102,33 +1167,35 @@ async function httpGetJson<T>(
   const unregisterBg = ctrl ? registerBackgroundAbortController(ctrl) : null;
   const onOuterAbort = () => ctrl?.abort();
   signal?.addEventListener('abort', onOuterAbort, { once: true });
-  const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
   try {
     const reqHeaders = filterBrowserSafeHeaders({
       'User-Agent': WEB_USER_AGENT,
       Accept: 'application/json',
       ...headers,
     });
-    const res = await fetch(url, {
-      ...(ctrl ? { signal: ctrl.signal } : {}),
-      headers: reqHeaders,
-      redirect: 'follow',
-    });
+    const res = await withHardTimeout(
+      fetch(url, {
+        ...(ctrl ? { signal: ctrl.signal } : {}),
+        headers: reqHeaders,
+        redirect: 'follow',
+      }),
+      effectiveTimeoutMs,
+      () => ctrl?.abort(),
+      signal
+    );
     if (!res.ok) return null;
-    return (await res.json()) as T;
-  } catch {
+    return (await withHardTimeout(res.json() as Promise<T>, effectiveTimeoutMs, () => ctrl?.abort(), signal));
+  } catch (err) {
+    if (isTimeoutError(err) && !signal?.aborted) {
+      throw err;
+    }
     return null;
   } finally {
     unregisterBg?.();
     signal?.removeEventListener('abort', onOuterAbort);
-    if (timer) clearTimeout(timer);
   }
 }
 
-/**
- * Dual-method GET Text:
- * Try CapacitorHttp.get when native, automatically falling back to fetch().
- */
 async function httpGetText(
   url: string,
   timeoutMs = PATH_STEP_TIMEOUT_MS,
@@ -1136,9 +1203,11 @@ async function httpGetText(
   signal?: AbortSignal
 ): Promise<string | null> {
   if (signal?.aborted || isAppIdlePaused()) return null;
+  const effectiveTimeoutMs = Math.max(200, Math.min(timeoutMs, FAST_TIER_HTTP_TIMEOUT_MS));
   if (isNativeCapacitor() && typeof CapacitorHttp?.get === 'function') {
+    let nativeTimedOut = false;
     try {
-      const res = await withTimeout(
+      const res = await withHardTimeout(
         CapacitorHttp.get({
           url,
           headers: {
@@ -1146,19 +1215,27 @@ async function httpGetText(
             Accept: 'text/html,application/javascript,text/plain,*/*',
             ...headers,
           },
-          connectTimeout: timeoutMs,
-          readTimeout: timeoutMs,
+          connectTimeout: effectiveTimeoutMs,
+          readTimeout: effectiveTimeoutMs,
           responseType: 'text',
         }),
-        timeoutMs,
+        effectiveTimeoutMs,
+        () => {
+          nativeTimedOut = true;
+        },
         signal
       );
       if (res && res.status >= 200 && res.status < 300 && typeof res.data === 'string') {
         return res.data;
       }
-    } catch {
+      if (res && (res.status === 403 || res.status === 429 || res.status >= 500)) {
+        return null;
+      }
+    } catch (err) {
       if (signal?.aborted || isAppIdlePaused()) return null;
-      // Automatic fallback to fetch() below
+      if (nativeTimedOut || isTimeoutError(err)) {
+        throw err instanceof HardTimeoutError ? err : new HardTimeoutError(effectiveTimeoutMs);
+      }
     }
   }
 
@@ -1168,33 +1245,35 @@ async function httpGetText(
   const unregisterBg = ctrl ? registerBackgroundAbortController(ctrl) : null;
   const onOuterAbort = () => ctrl?.abort();
   signal?.addEventListener('abort', onOuterAbort, { once: true });
-  const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
   try {
     const reqHeaders = filterBrowserSafeHeaders({
       'User-Agent': WEB_USER_AGENT,
       Accept: 'text/html,application/javascript,text/plain,*/*',
       ...headers,
     });
-    const res = await fetch(url, {
-      ...(ctrl ? { signal: ctrl.signal } : {}),
-      headers: reqHeaders,
-      redirect: 'follow',
-    });
+    const res = await withHardTimeout(
+      fetch(url, {
+        ...(ctrl ? { signal: ctrl.signal } : {}),
+        headers: reqHeaders,
+        redirect: 'follow',
+      }),
+      effectiveTimeoutMs,
+      () => ctrl?.abort(),
+      signal
+    );
     if (!res.ok) return null;
-    return await res.text();
-  } catch {
+    return await withHardTimeout(res.text(), effectiveTimeoutMs, () => ctrl?.abort(), signal);
+  } catch (err) {
+    if (isTimeoutError(err) && !signal?.aborted) {
+      throw err;
+    }
     return null;
   } finally {
     unregisterBg?.();
     signal?.removeEventListener('abort', onOuterAbort);
-    if (timer) clearTimeout(timer);
   }
 }
 
-/**
- * Dual-method POST JSON:
- * Try CapacitorHttp.post when native, automatically falling back to fetch().
- */
 async function httpPostJson<T>(
   url: string,
   body: Record<string, unknown>,
@@ -1203,9 +1282,11 @@ async function httpPostJson<T>(
   signal?: AbortSignal
 ): Promise<T | null> {
   if (signal?.aborted || isAppIdlePaused()) return null;
+  const effectiveTimeoutMs = Math.max(200, Math.min(timeoutMs, FAST_TIER_HTTP_TIMEOUT_MS));
   if (isNativeCapacitor() && typeof CapacitorHttp?.post === 'function') {
+    let nativeTimedOut = false;
     try {
-      const res = await withTimeout(
+      const res = await withHardTimeout(
         CapacitorHttp.post({
           url,
           data: body,
@@ -1214,10 +1295,13 @@ async function httpPostJson<T>(
             Accept: 'application/json',
             ...headers,
           },
-          connectTimeout: timeoutMs,
-          readTimeout: timeoutMs,
+          connectTimeout: effectiveTimeoutMs,
+          readTimeout: effectiveTimeoutMs,
         }),
-        timeoutMs,
+        effectiveTimeoutMs,
+        () => {
+          nativeTimedOut = true;
+        },
         signal
       );
       if (res && res.status >= 200 && res.status < 300 && res.data !== undefined && res.data !== null) {
@@ -1225,15 +1309,20 @@ async function httpPostJson<T>(
           try {
             return JSON.parse(res.data) as T;
           } catch {
-            // Fall through to fetch fallback
+            return null;
           }
         } else {
           return res.data as T;
         }
       }
-    } catch {
+      if (res && (res.status === 403 || res.status === 429 || res.status >= 500)) {
+        return null;
+      }
+    } catch (err) {
       if (signal?.aborted || isAppIdlePaused()) return null;
-      // Automatic fallback to fetch() below
+      if (nativeTimedOut || isTimeoutError(err)) {
+        throw err instanceof HardTimeoutError ? err : new HardTimeoutError(effectiveTimeoutMs);
+      }
     }
   }
 
@@ -1243,27 +1332,33 @@ async function httpPostJson<T>(
   const unregisterBg = ctrl ? registerBackgroundAbortController(ctrl) : null;
   const onOuterAbort = () => ctrl?.abort();
   signal?.addEventListener('abort', onOuterAbort, { once: true });
-  const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
   try {
     const reqHeaders = filterBrowserSafeHeaders({
       'Content-Type': 'application/json',
       Accept: 'application/json',
       ...headers,
     });
-    const res = await fetch(url, {
-      method: 'POST',
-      ...(ctrl ? { signal: ctrl.signal } : {}),
-      headers: reqHeaders,
-      body: JSON.stringify(body),
-    });
+    const res = await withHardTimeout(
+      fetch(url, {
+        method: 'POST',
+        ...(ctrl ? { signal: ctrl.signal } : {}),
+        headers: reqHeaders,
+        body: JSON.stringify(body),
+      }),
+      effectiveTimeoutMs,
+      () => ctrl?.abort(),
+      signal
+    );
     if (!res.ok) return null;
-    return (await res.json()) as T;
-  } catch {
+    return (await withHardTimeout(res.json() as Promise<T>, effectiveTimeoutMs, () => ctrl?.abort(), signal));
+  } catch (err) {
+    if (isTimeoutError(err) && !signal?.aborted) {
+      throw err;
+    }
     return null;
   } finally {
     unregisterBg?.();
     signal?.removeEventListener('abort', onOuterAbort);
-    if (timer) clearTimeout(timer);
   }
 }
 
@@ -3788,8 +3883,8 @@ const SOURCE_PRIORITY: Record<ResolvedAudioSource, number> = {
   netease: 6,
 };
 
-const PHASE_1_RACE_TIMEOUT_MS = 1750;
-const PHASE_2_RACE_TIMEOUT_MS = 2400;
+const PHASE_1_RACE_TIMEOUT_MS = 2000;
+const PHASE_2_RACE_TIMEOUT_MS = 1500;
 export const PROVIDER_CIRCUIT_COOLDOWN_MS = 5 * 60 * 1000;
 const PROVIDER_CIRCUIT_FAILURE_THRESHOLD = 2;
 const PROVIDER_EWMA_STORAGE_KEY = 'sw_provider_ewma_v1';
@@ -3945,15 +4040,25 @@ export function getProviderCircuitState(
 export function recordProviderFailure(
   provider: string,
   nowMs = Date.now(),
-  signal?: AbortSignal
+  callerSignal?: AbortSignal,
+  options?: {
+    isTimeout?: boolean;
+    hardTimeout?: boolean;
+    hasHealthyAlternative?: boolean;
+  }
 ): boolean {
-  if (signal?.aborted) return false;
+  const isInternalTimeout = Boolean(options?.isTimeout || options?.hardTimeout);
+  if (!isInternalTimeout && callerSignal?.aborted) return false;
   const key = (provider || '').trim().toLowerCase();
   if (!key) return false;
   const prev = providerCircuitState.get(key);
   const failures = (prev && prev.openUntilMs <= nowMs ? prev.failures : 0) + 1;
+  const threshold =
+    options?.hardTimeout && options?.hasHealthyAlternative
+      ? 1
+      : PROVIDER_CIRCUIT_FAILURE_THRESHOLD;
   const openUntilMs =
-    failures >= PROVIDER_CIRCUIT_FAILURE_THRESHOLD ? nowMs + PROVIDER_CIRCUIT_COOLDOWN_MS : 0;
+    failures >= threshold ? nowMs + PROVIDER_CIRCUIT_COOLDOWN_MS : 0;
   providerCircuitState.set(key, { failures, openUntilMs });
   return openUntilMs > nowMs;
 }
@@ -4001,6 +4106,12 @@ export async function resolveAudioStreamMultiSource(
       };
     };
 
+    const excludedUrlSet = new Set(
+      (options?.excludeUrls || []).map((u) => (u || '').trim()).filter(Boolean)
+    );
+    const filterExcluded = (urls: string[]): string[] =>
+      excludedUrlSet.size === 0 ? urls : urls.filter((u) => !excludedUrlSet.has((u || '').trim()));
+
     if (!options?.bypassCache) {
       const failUntil = transientFailureMemo.get(cacheKey);
       if (failUntil && Date.now() < failUntil) {
@@ -4009,16 +4120,38 @@ export async function resolveAudioStreamMultiSource(
       if (failUntil) transientFailureMemo.delete(cacheKey);
       const cached = readCachedResolvedStream(cacheKey, options?.maxAgeMs);
       if (cached && doesResolvedStreamMatchIdentity(cached, options)) {
-        return stampIdentity(cached, true);
+        const rawUrls = cached.candidateUrls?.length
+          ? cached.candidateUrls
+          : [cached.primaryUrl || cached.url, ...(cached.backupUrls || [])];
+        const kept = filterExcluded(rawUrls);
+        if (kept.length > 0) {
+          return stampIdentity(
+            kept.length === rawUrls.length
+              ? cached
+              : {
+                  ...cached,
+                  primaryUrl: kept[0],
+                  url: kept[0],
+                  backupUrls: kept.slice(1),
+                  candidateUrls: kept,
+                  headers: cached.headersByUrl?.[kept[0]] || cached.headers,
+                },
+            true
+          );
+        }
       }
     } else {
       transientFailureMemo.delete(cacheKey);
     }
 
     const dedupKey = cacheKey;
+    const isPrewarmCall = Boolean(options?.metadataOnly);
+    const bypassInFlight = Boolean(options?.bypassCache || options?.skipPrewarm);
+    const nowBeforeDedup = Date.now();
     const raceWithRefCountedCaller = (
       entry: InFlightStreamEntry,
-      signal?: AbortSignal
+      signal?: AbortSignal,
+      maxWaitMs?: number
     ): Promise<ResolvedAudioStream | null> => {
       entry.refCount += 1;
       let released = false;
@@ -4034,58 +4167,99 @@ export async function resolveAudioStreamMultiSource(
         }
       };
 
-      if (!signal) {
-        return entry.promise.finally(() => releaseWaiter(false));
-      }
-      if (signal.aborted) {
+      if (signal?.aborted) {
         releaseWaiter(true);
         return Promise.resolve(null);
       }
+      if (!signal && !maxWaitMs) {
+        return entry.promise.finally(() => releaseWaiter(false));
+      }
       return new Promise<ResolvedAudioStream | null>((resolve) => {
         let settled = false;
-        const onAbort = () => {
+        let waitTimer: ReturnType<typeof setTimeout> | null = null;
+        const finish = (val: ResolvedAudioStream | null, aborted: boolean) => {
           if (settled) return;
           settled = true;
-          releaseWaiter(true);
-          resolve(null);
+          if (waitTimer) clearTimeout(waitTimer);
+          signal?.removeEventListener('abort', onAbort);
+          releaseWaiter(aborted);
+          resolve(val);
         };
-        signal.addEventListener('abort', onAbort, { once: true });
+        const onAbort = () => finish(null, true);
+        if (maxWaitMs && maxWaitMs > 0) {
+          waitTimer = setTimeout(() => finish(null, false), maxWaitMs);
+        }
+        signal?.addEventListener('abort', onAbort, { once: true });
         entry.promise.then(
-          (res) => {
-            if (settled) return;
-            settled = true;
-            signal.removeEventListener('abort', onAbort);
-            releaseWaiter(false);
-            resolve(res);
-          },
-          () => {
-            if (settled) return;
-            settled = true;
-            signal.removeEventListener('abort', onAbort);
-            releaseWaiter(false);
-            resolve(null);
-          }
+          (res) => finish(res, false),
+          () => finish(null, false)
         );
       });
     };
 
-    const existingInFlight = !options?.bypassCache
-      ? inFlightStreamRequests.get(dedupKey)
-      : undefined;
-    if (existingInFlight && !existingInFlight.controller.signal.aborted) {
-      const shared = await raceWithRefCountedCaller(existingInFlight, options?.signal);
-      if (shared && !doesResolvedStreamMatchIdentity(shared, options)) {
-        return null;
+    const existingInFlight = inFlightStreamRequests.get(dedupKey);
+    if (existingInFlight) {
+      const ageMs = nowBeforeDedup - existingInFlight.startedAt;
+      if (ageMs >= INFLIGHT_STALE_MS || existingInFlight.controller.signal.aborted) {
+        inFlightStreamRequests.delete(dedupKey);
+        try {
+          existingInFlight.controller.abort();
+        } catch {
+          // ignore abort errors
+        }
+      } else if (!bypassInFlight) {
+        const shouldBypassStalePrewarm =
+          !isPrewarmCall && existingInFlight.isPrewarm && ageMs > PREWARM_BYPASS_AGE_MS;
+        if (!shouldBypassStalePrewarm) {
+          const waiterCapMs =
+            !isPrewarmCall && existingInFlight.isPrewarm
+              ? PREWARM_CLICK_WAIT_MS
+              : Math.max(400, INFLIGHT_STALE_MS - ageMs);
+          const shared = await raceWithRefCountedCaller(
+            existingInFlight,
+            options?.signal,
+            waiterCapMs
+          );
+          if (options?.signal?.aborted) return null;
+          if (shared && doesResolvedStreamMatchIdentity(shared, options)) {
+            const rawSharedUrls = shared.candidateUrls?.length
+              ? shared.candidateUrls
+              : [shared.primaryUrl || shared.url, ...(shared.backupUrls || [])];
+            const keptShared = filterExcluded(rawSharedUrls);
+            if (keptShared.length > 0) {
+              return keptShared.length === rawSharedUrls.length
+                ? shared
+                : {
+                    ...shared,
+                    primaryUrl: keptShared[0],
+                    url: keptShared[0],
+                    backupUrls: keptShared.slice(1),
+                    candidateUrls: keptShared,
+                    headers: shared.headersByUrl?.[keptShared[0]] || shared.headers,
+                  };
+            }
+          }
+          if (isPrewarmCall) {
+            return null;
+          }
+        }
       }
-      return shared;
     }
 
     const sharedCtrl = new AbortController();
+    const callerSignal = options?.signal;
+    const onCallerAbortShared = () => sharedCtrl.abort();
+    callerSignal?.addEventListener('abort', onCallerAbortShared, { once: true });
+
     const runSharedResolution = async (): Promise<ResolvedAudioStream | null> => {
+      const deadlineAt = Date.now() + RESOLVER_TOTAL_CEILING_MS;
+
       const requireWinner = async (
-        fn: () => Promise<ResolvedAudioStream | null>,
+        fn: (localSignal: AbortSignal) => Promise<ResolvedAudioStream | null>,
         label: string,
-        phaseSignal: AbortSignal
+        phaseSignal: AbortSignal,
+        peerLabels: string[],
+        timeoutMs: number
       ): Promise<ResolvedAudioStream> => {
         if (phaseSignal.aborted || sharedCtrl.signal.aborted) {
           throw new DOMException('Aborted', 'AbortError');
@@ -4093,33 +4267,68 @@ export async function resolveAudioStreamMultiSource(
         if (isProviderCircuitOpen(label)) {
           throw new Error(`${label} circuit open`);
         }
+        const hasHealthyAlternative = peerLabels.some(
+          (peer) => peer !== label && !isProviderCircuitOpen(peer)
+        );
+        const providerCtrl = new AbortController();
+        const onPhaseAbort = () => providerCtrl.abort();
+        phaseSignal.addEventListener('abort', onPhaseAbort, { once: true });
+        let timedOut = false;
         const reqStartedAt = Date.now();
         let res: ResolvedAudioStream | null = null;
         try {
-          res = await fn();
+          res = await withHardTimeout(
+            fn(providerCtrl.signal),
+            timeoutMs,
+            () => {
+              timedOut = true;
+              providerCtrl.abort();
+            },
+            phaseSignal
+          );
         } catch (err) {
-          if (isAbortLikeError(err, phaseSignal) || isAbortLikeError(err, sharedCtrl.signal)) {
+          const isInternalTimeout = timedOut || isTimeoutError(err);
+          if (isInternalTimeout) {
+            recordProviderFailure(label, Date.now(), callerSignal, {
+              isTimeout: true,
+              hardTimeout: timeoutMs >= FAST_TIER_HTTP_TIMEOUT_MS,
+              hasHealthyAlternative,
+            });
             throw err;
           }
-          recordProviderFailure(label, Date.now(), phaseSignal);
+          if (callerSignal?.aborted || isAbortLikeError(err, phaseSignal) || isAbortLikeError(err, sharedCtrl.signal)) {
+            throw err;
+          }
+          recordProviderFailure(label, Date.now(), callerSignal, {
+            isTimeout: false,
+            hasHealthyAlternative,
+          });
           throw err;
+        } finally {
+          phaseSignal.removeEventListener('abort', onPhaseAbort);
         }
         if (phaseSignal.aborted || sharedCtrl.signal.aborted) {
           throw new DOMException('Aborted', 'AbortError');
         }
         if (!res) {
-          if (!phaseSignal.aborted && !sharedCtrl.signal.aborted) {
-            recordProviderFailure(label, Date.now(), phaseSignal);
-          }
+          recordProviderFailure(label, Date.now(), callerSignal, {
+            isTimeout: false,
+            hasHealthyAlternative,
+          });
           throw new Error(`${label} returned null`);
         }
         const urls =
           res.candidateUrls && res.candidateUrls.length > 0
             ? res.candidateUrls
             : [res.primaryUrl || res.url, ...(res.backupUrls || [])];
-        const cleanUrls = urls.filter((u) => Boolean(u) && isAudibleStreamCandidate(undefined, u));
+        const cleanUrls = filterExcluded(
+          urls.filter((u) => Boolean(u) && isAudibleStreamCandidate(undefined, u))
+        );
         if (cleanUrls.length === 0) {
-          recordProviderFailure(label, Date.now(), phaseSignal);
+          recordProviderFailure(label, Date.now(), callerSignal, {
+            isTimeout: false,
+            hasHealthyAlternative,
+          });
           throw new Error(`${label} had no audible URLs`);
         }
         if (
@@ -4166,7 +4375,6 @@ export async function resolveAudioStreamMultiSource(
         options?.category
       );
 
-      // Phase 1: fastest-first multi-provider hedged race (YouTube InnerTube + JioSaavn, plus SoundCloud for DJ/JJ mixes)
       const phase1Ctrl = new AbortController();
       const onSharedAbortPhase1 = () => phase1Ctrl.abort();
       if (sharedCtrl.signal.aborted) {
@@ -4174,37 +4382,40 @@ export async function resolveAudioStreamMultiSource(
       }
       sharedCtrl.signal.addEventListener('abort', onSharedAbortPhase1, { once: true });
       const unregisterPhase1 = registerBackgroundAbortController(phase1Ctrl);
-      const phase1Opts: ResolveAudioOptions = {
-        ...options,
-        signal: phase1Ctrl.signal,
-      };
       let winner: ResolvedAudioStream | null = null;
       try {
         const phase1Ids = getOrderedPhase1Providers(options?.languageBucket, intent.isDjOrRemix);
         const phase1Racers = phase1Ids.map((id) => {
           if (id === 'youtube_innertube') {
             return requireWinner(
-              () => resolveFromYouTubeInnerTube(searchQuery, preferredVideoId, phase1Opts),
+              (sig) => resolveFromYouTubeInnerTube(searchQuery, preferredVideoId, { ...options, signal: sig }),
               'youtube_innertube',
-              phase1Ctrl.signal
+              phase1Ctrl.signal,
+              phase1Ids,
+              PHASE_1_RACE_TIMEOUT_MS
             );
           }
           if (id === 'soundcloud') {
             return requireWinner(
-              () => resolveFromSoundCloud(searchQuery, phase1Opts),
+              (sig) => resolveFromSoundCloud(searchQuery, { ...options, signal: sig }),
               'soundcloud',
-              phase1Ctrl.signal
+              phase1Ctrl.signal,
+              phase1Ids,
+              PHASE_1_RACE_TIMEOUT_MS
             );
           }
           return requireWinner(
-            () => resolveFromJioSaavn(searchQuery, phase1Opts),
+            (sig) => resolveFromJioSaavn(searchQuery, { ...options, signal: sig }),
             'jiosaavn',
-            phase1Ctrl.signal
+            phase1Ctrl.signal,
+            phase1Ids,
+            PHASE_1_RACE_TIMEOUT_MS
           );
         });
-        winner = await withTimeout(
+        winner = await withHardTimeout(
           Promise.any(phase1Racers),
           PHASE_1_RACE_TIMEOUT_MS,
+          undefined,
           phase1Ctrl.signal
         );
       } catch {
@@ -4231,7 +4442,13 @@ export async function resolveAudioStreamMultiSource(
         return null;
       }
 
-      // Phase 2: fallback providers only if Phase 1 did not yield a full-track stream
+      const remainingMs = deadlineAt - Date.now();
+      if (remainingMs <= 150) {
+        transientFailureMemo.set(cacheKey, Date.now() + TRANSIENT_FAILURE_MEMO_TTL_MS);
+        return null;
+      }
+
+      const phase2BudgetMs = Math.min(PHASE_2_RACE_TIMEOUT_MS, remainingMs);
       const phase2Ctrl = new AbortController();
       const onSharedAbortPhase2 = () => phase2Ctrl.abort();
       if (sharedCtrl.signal.aborted) {
@@ -4239,43 +4456,41 @@ export async function resolveAudioStreamMultiSource(
       }
       sharedCtrl.signal.addEventListener('abort', onSharedAbortPhase2, { once: true });
       const unregisterPhase2 = registerBackgroundAbortController(phase2Ctrl);
-      const phase2Opts: ResolveAudioOptions = {
-        ...options,
-        signal: phase2Ctrl.signal,
-      };
+      const phase2Ids = ['soundcloud', 'netease', 'piped', 'invidious'];
       try {
-        winner = await withTimeout(
+        winner = await withHardTimeout(
           Promise.any([
             requireWinner(
-              () => resolveFromSoundCloud(searchQuery, phase2Opts),
+              (sig) => resolveFromSoundCloud(searchQuery, { ...options, signal: sig }),
               'soundcloud',
-              phase2Ctrl.signal
+              phase2Ctrl.signal,
+              phase2Ids,
+              phase2BudgetMs
             ),
             requireWinner(
-              () => resolveFromNetEase(searchQuery, phase2Opts),
+              (sig) => resolveFromNetEase(searchQuery, { ...options, signal: sig }),
               'netease',
-              phase2Ctrl.signal
+              phase2Ctrl.signal,
+              phase2Ids,
+              phase2BudgetMs
             ),
             requireWinner(
-              () =>
-                Promise.any([
-                  requireWinner(
-                    () => resolveFromPipedPool(searchQuery, preferredVideoId, phase2Opts),
-                    'piped',
-                    phase2Ctrl.signal
-                  ),
-                  requireWinner(
-                    () =>
-                      resolveFromInvidiousProxiedPool(searchQuery, preferredVideoId, phase2Opts),
-                    'invidious',
-                    phase2Ctrl.signal
-                  ),
-                ]),
-              'piped_invidious',
-              phase2Ctrl.signal
+              (sig) => resolveFromPipedPool(searchQuery, preferredVideoId, { ...options, signal: sig }),
+              'piped',
+              phase2Ctrl.signal,
+              phase2Ids,
+              phase2BudgetMs
+            ),
+            requireWinner(
+              (sig) => resolveFromInvidiousProxiedPool(searchQuery, preferredVideoId, { ...options, signal: sig }),
+              'invidious',
+              phase2Ctrl.signal,
+              phase2Ids,
+              phase2BudgetMs
             ),
           ]),
-          PHASE_2_RACE_TIMEOUT_MS,
+          phase2BudgetMs,
+          undefined,
           phase2Ctrl.signal
         );
       } catch {
@@ -4307,14 +4522,24 @@ export async function resolveAudioStreamMultiSource(
       promise: Promise.resolve(null),
       controller: sharedCtrl,
       refCount: 0,
+      startedAt: nowBeforeDedup,
+      isPrewarm: isPrewarmCall,
     };
-    entry.promise = runSharedResolution().finally(() => {
-      if (inFlightStreamRequests.get(dedupKey) === entry) {
-        inFlightStreamRequests.delete(dedupKey);
-      }
-    });
+    entry.promise = withHardTimeout(
+      runSharedResolution(),
+      RESOLVER_TOTAL_CEILING_MS,
+      () => sharedCtrl.abort(),
+      sharedCtrl.signal
+    )
+      .catch(() => null)
+      .finally(() => {
+        callerSignal?.removeEventListener('abort', onCallerAbortShared);
+        if (inFlightStreamRequests.get(dedupKey) === entry) {
+          inFlightStreamRequests.delete(dedupKey);
+        }
+      });
     inFlightStreamRequests.set(dedupKey, entry);
-    return await raceWithRefCountedCaller(entry, options?.signal);
+    return await raceWithRefCountedCaller(entry, callerSignal, RESOLVER_TOTAL_CEILING_MS);
   } catch {
     return null;
   }
@@ -4338,6 +4563,8 @@ export async function resolveAudioStream(
   track: ResolveTrackInput,
   options?: {
     bypassCache?: boolean;
+    skipPrewarm?: boolean;
+    excludeUrls?: string[];
     signal?: AbortSignal;
     metadataOnly?: boolean;
     allowWhileHiddenPlayback?: boolean;
@@ -4350,6 +4577,8 @@ export async function resolveAudioStream(
   expectedDurationSec?: number | null,
   options?: {
     bypassCache?: boolean;
+    skipPrewarm?: boolean;
+    excludeUrls?: string[];
     signal?: AbortSignal;
     metadataOnly?: boolean;
     allowWhileHiddenPlayback?: boolean;
@@ -4361,6 +4590,8 @@ export async function resolveAudioStream(
     | string
     | {
         bypassCache?: boolean;
+        skipPrewarm?: boolean;
+        excludeUrls?: string[];
         signal?: AbortSignal;
         metadataOnly?: boolean;
         allowWhileHiddenPlayback?: boolean;
@@ -4369,6 +4600,8 @@ export async function resolveAudioStream(
   expectedDurationSec?: number | null,
   extraOptions?: {
     bypassCache?: boolean;
+    skipPrewarm?: boolean;
+    excludeUrls?: string[];
     signal?: AbortSignal;
     metadataOnly?: boolean;
     allowWhileHiddenPlayback?: boolean;
@@ -4392,6 +4625,8 @@ export async function resolveAudioStream(
         formatMode:
           titleOrTrack.formatMode || getCanonicalFormatMode(title, artist, titleOrTrack.category),
         bypassCache: optsObj?.bypassCache,
+        skipPrewarm: optsObj?.skipPrewarm,
+        excludeUrls: optsObj?.excludeUrls,
         metadataOnly: optsObj?.metadataOnly,
         signal: optsObj?.signal,
         allowWhileHiddenPlayback: optsObj?.allowWhileHiddenPlayback,
@@ -4406,6 +4641,8 @@ export async function resolveAudioStream(
       expectedArtist: artist,
       expectedDurationSec,
       bypassCache: extraOptions?.bypassCache,
+      skipPrewarm: extraOptions?.skipPrewarm,
+      excludeUrls: extraOptions?.excludeUrls,
       signal: extraOptions?.signal,
       allowWhileHiddenPlayback: extraOptions?.allowWhileHiddenPlayback,
     });
