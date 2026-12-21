@@ -345,7 +345,7 @@ export const DynamicIsland = memo(function DynamicIsland({
       for (let i = 0; i < spans.length; i++) {
         const s = spans[i];
         if (!s) continue;
-        s.style.setProperty('--p', '0%');
+        s.style.color = 'rgba(255,255,255,0.45)';
       }
     };
 
@@ -412,8 +412,7 @@ export const DynamicIsland = memo(function DynamicIsland({
           const span = spans[wPos];
           if (!span) continue;
           const wordProg = computeExactEnhancedWordProgress(meta.words[wPos], calibratedTime);
-          const pct = (Math.max(0, Math.min(1, wordProg)) * 100).toFixed(2);
-          span.style.setProperty('--p', `${pct}%`);
+          span.style.color = wordProg >= 0.08 ? '#FFFFFF' : 'rgba(255,255,255,0.45)';
         }
       }
     };
@@ -722,7 +721,9 @@ export const DynamicIsland = memo(function DynamicIsland({
                 </div>
 
                 <div className="w-[18px] flex items-center justify-end shrink-0">
-                  {isLoading ? (
+                  {hasPlaybackError ? (
+                    <RotateCw size={12} strokeWidth={2.2} className="text-[#F4F4F5] shrink-0" />
+                  ) : isLoading ? (
                     <span className="flex items-center gap-0.5 shrink-0" aria-hidden="true">
                       <span
                         className="w-1 h-1 rounded-full bg-white/85 micro-wave-dot"
@@ -828,7 +829,9 @@ export const DynamicIsland = memo(function DynamicIsland({
                       )}
                     </div>
 
-                    {isLoading ? (
+                    {hasPlaybackError ? (
+                      <RotateCw size={14} strokeWidth={2.2} className="text-[#F4F4F5] shrink-0 mr-1" />
+                    ) : isLoading ? (
                       <span className="flex items-center gap-1 pr-0.5 shrink-0" aria-hidden="true">
                         <span
                           className="w-1 h-1 rounded-full bg-white/85 micro-wave-dot"
@@ -1054,15 +1057,13 @@ export const DynamicIsland = memo(function DynamicIsland({
                                       ref={(el) => {
                                         activeWordSpansRef.current[wIdx] = el;
                                       }}
-                                      className="inline-block"
+                                      className="inline-block transition-colors duration-100"
                                       style={{
-                                        ['--p' as string]: '0%',
-                                        backgroundImage:
-                                          'linear-gradient(90deg, #ffffff calc(var(--p, 0%) * 1.12 - 12%), rgba(255,255,255,0.36) calc(var(--p, 0%) * 1.12))',
-                                        WebkitBackgroundClip: 'text',
-                                        backgroundClip: 'text',
-                                        color: 'transparent',
-                                        WebkitTextFillColor: 'transparent',
+                                        color: isLineGap
+                                          ? 'rgba(255,255,255,0.55)'
+                                          : primaryMeta.hasEnhancedTimestamps
+                                          ? 'rgba(255,255,255,0.45)'
+                                          : '#FFFFFF',
                                       }}
                                     >
                                       {tok}

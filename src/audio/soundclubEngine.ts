@@ -24,7 +24,11 @@ import {
   updateNativeCandidateUrls,
   type NativePlaybackStateEvent,
 } from '../services/nativePlaybackBridge';
-import { resolveBackupCandidateUrlsAsync } from '../services/audioResolver';
+import {
+  evictStreamCacheUrl,
+  inferAudioProviderFromUrl,
+  resolveBackupCandidateUrlsAsync,
+} from '../services/audioResolver';
 import {
   computeSmartHookWindow,
   computeTempoMatchPlaybackRate,
@@ -494,10 +498,19 @@ class SoundclubAudioEngine {
   private stallWatchdogTimer: number | null = null;
   private keepAliveTimer: number | null = null;
   private lastStreamErrorReason = '';
+  private failedUrlsForTrack = new Set<string>();
+  private failedProvidersForTrack = new Set<string>();
+  private failoverTotalStartMs = 0;
   private ownedBlobUrls = new Set<string>();
   private backupStreamResolver:
     | ((
-        track: Track
+        track: Track,
+        options?: {
+          excludeUrls?: string[];
+          excludeProviders?: string[];
+          bypassCache?: boolean;
+          bypassCircuitBreaker?: boolean;
+        }
       ) => Promise<{
         urls: string[];
         headers?: Record<string, string>;
@@ -634,7 +647,13 @@ class SoundclubAudioEngine {
   public setBackupStreamResolver(
     resolver:
       | ((
-          track: Track
+          track: Track,
+          options?: {
+            excludeUrls?: string[];
+            excludeProviders?: string[];
+            bypassCache?: boolean;
+            bypassCircuitBreaker?: boolean;
+          }
         ) => Promise<{
           urls: string[];
           headers?: Record<string, string>;
@@ -645,6 +664,21 @@ class SoundclubAudioEngine {
       | null
   ): void {
     this.backupStreamResolver = resolver;
+  }
+
+  private recordFailedStreamCandidate(badUrl?: string): void {
+    const clean = (badUrl || '').trim();
+    if (!clean) return;
+    this.failedUrlsForTrack.add(clean);
+    const inferred = inferAudioProviderFromUrl(clean);
+    if (inferred) {
+      this.failedProvidersForTrack.add(inferred);
+    }
+    try {
+      evictStreamCacheUrl(clean, this.currentTrackMeta || undefined);
+    } catch {
+      // ignore eviction errors
+    }
   }
 
   public setUserIntentPlay(intent: boolean): void {
@@ -933,11 +967,12 @@ class SoundclubAudioEngine {
               this.clearStallWatchdog();
               this.emit();
             } else {
-              this.scheduleStallReconnectWatchdog(slot.activeToken, el.currentTime || slot.resumeAtSec, 3000);
+              this.scheduleStallReconnectWatchdog(slot.activeToken, el.currentTime || slot.resumeAtSec, 4500);
             }
           })
           .catch((err) => {
             if (!isSlotCurrent()) return;
+            if (err instanceof DOMException && err.name === 'AbortError') return;
             if (err instanceof DOMException && err.name === 'NotAllowedError') {
               this.state.isLoading = false;
               this.state.isPlaying = false;
@@ -957,8 +992,8 @@ class SoundclubAudioEngine {
       this.emit();
       this.scheduleStallReconnectWatchdog(slot.activeToken, el.currentTime || slot.resumeAtSec, timeoutMs);
     };
-    el.addEventListener('waiting', () => handleBufferingEvent(3000));
-    el.addEventListener('stalled', () => handleBufferingEvent(3000));
+    el.addEventListener('waiting', () => handleBufferingEvent(4500));
+    el.addEventListener('stalled', () => handleBufferingEvent(4500));
 
     el.addEventListener('play', () => {
       if (!isSlotCurrent()) {
@@ -2286,7 +2321,7 @@ class SoundclubAudioEngine {
         const rawTime = Number.isFinite(slot.el.currentTime)
           ? slot.el.currentTime
           : this.state.currentTime;
-        const compensatedTime = Math.max(0, rawTime - outputLatency);
+        const compensatedTime = Math.max(0, rawTime);
         const isBuffering =
           slot.el.seeking ||
           slot.el.readyState < 2 ||
@@ -3576,16 +3611,26 @@ class SoundclubAudioEngine {
         if (errMsg) {
           this.lastStreamErrorReason = errMsg;
         }
+        if (this.nativeActiveUrl) {
+          this.recordFailedStreamCandidate(this.nativeActiveUrl);
+        }
         if (this.reconnectAttempts < 1 && this.backupStreamResolver && this.currentTrackMeta) {
           this.reconnectAttempts += 1;
           const track = this.currentTrackMeta;
-          void this.backupStreamResolver(track)
+          void this.backupStreamResolver(track, {
+            excludeUrls: Array.from(this.failedUrlsForTrack),
+            excludeProviders: Array.from(this.failedProvidersForTrack),
+            bypassCache: true,
+            bypassCircuitBreaker: true,
+          })
             .then((backup) => {
               if (token !== this.activePlaybackToken || !backup?.urls?.length) {
                 this.handleNoPlayableStream(token, errMsg || this.lastStreamErrorReason);
                 return;
               }
-              const freshUrls = backup.urls.filter((u) => /^https?:\/\//i.test(u));
+              const freshUrls = backup.urls.filter(
+                (u) => /^https?:\/\//i.test(u) && !this.failedUrlsForTrack.has(u)
+              );
               if (freshUrls.length === 0) {
                 this.handleNoPlayableStream(token, errMsg || this.lastStreamErrorReason);
                 return;
@@ -3669,6 +3714,9 @@ class SoundclubAudioEngine {
     this.reconnectAttempts = 0;
     this.reconnectInFlight = false;
     this.lastStreamErrorReason = '';
+    this.failedUrlsForTrack.clear();
+    this.failedProvidersForTrack.clear();
+    this.failoverTotalStartMs = Date.now();
     this.clearStallWatchdog();
     this.currentUrls = this.buildCandidateUrls(track);
     this.urlIndex = 0;
@@ -3688,7 +3736,12 @@ class SoundclubAudioEngine {
       let resolvedNativeHeaders = track.streamHeaders;
       let resolvedNativeHeadersByUrl = track.streamHeadersByUrl;
       if (nativeUrls.length === 0 && this.backupStreamResolver) {
-        const backup = await this.backupStreamResolver(track).catch((err: unknown) => {
+        const backup = await this.backupStreamResolver(track, {
+          excludeUrls: Array.from(this.failedUrlsForTrack),
+          excludeProviders: Array.from(this.failedProvidersForTrack),
+          bypassCache: true,
+          bypassCircuitBreaker: true,
+        }).catch((err: unknown) => {
           this.lastStreamErrorReason = err instanceof Error ? err.message : String(err || '');
           return null;
         });
@@ -3847,29 +3900,36 @@ class SoundclubAudioEngine {
     this.reconnectInFlight = true;
     try {
       const currentRawUrl = this.currentUrls[this.urlIndex] || '';
-      // Prefer trying the next real candidate URL first before falling back to /api/audio-proxy?url=...
-      if (this.urlIndex + 1 < this.currentUrls.length) {
-        await this.tryLoadUrlAtIndex(this.urlIndex + 1, token, resumeSec);
+      if (currentRawUrl && !currentRawUrl.startsWith('/api/audio-proxy')) {
+        this.recordFailedStreamCandidate(currentRawUrl);
+      }
+      if (!this.lastStreamErrorReason) {
+        this.lastStreamErrorReason = 'TIMEOUT_PREPARE';
+      }
+
+      if (this.failoverTotalStartMs > 0 && Date.now() - this.failoverTotalStartMs >= 12000) {
+        this.handleNoPlayableStream(token, 'TIMEOUT_PREPARE');
         return;
       }
-      if (
-        this.isWebProxyOrigin() &&
-        currentRawUrl.startsWith('https://') &&
-        !currentRawUrl.startsWith('/api/audio-proxy')
-      ) {
-        const proxiedUrl = `/api/audio-proxy?url=${encodeURIComponent(currentRawUrl)}`;
-        if (!this.currentUrls.includes(proxiedUrl)) {
-          this.currentUrls.push(proxiedUrl);
-          await this.tryLoadUrlAtIndex(this.currentUrls.length - 1, token, resumeSec);
+
+      for (let i = this.urlIndex + 1; i < this.currentUrls.length; i += 1) {
+        const nextCand = this.currentUrls[i];
+        if (nextCand && !this.failedUrlsForTrack.has(nextCand)) {
+          await this.tryLoadUrlAtIndex(i, token, resumeSec);
           return;
         }
       }
 
-      if (this.backupStreamResolver && this.currentTrackMeta && this.reconnectAttempts < 2) {
+      if (this.backupStreamResolver && this.currentTrackMeta && this.reconnectAttempts < 1) {
         this.reconnectAttempts += 1;
         this.state.isLoading = true;
         this.emit();
-        const backup = await this.backupStreamResolver(this.currentTrackMeta).catch(() => null);
+        const backup = await this.backupStreamResolver(this.currentTrackMeta, {
+          excludeUrls: Array.from(this.failedUrlsForTrack),
+          excludeProviders: Array.from(this.failedProvidersForTrack),
+          bypassCache: true,
+          bypassCircuitBreaker: true,
+        }).catch(() => null);
         if (token !== this.activePlaybackToken) return;
         if (backup) {
           if (Array.isArray(backup.videoIds)) {
@@ -3880,7 +3940,7 @@ class SoundclubAudioEngine {
             }
           }
           const freshUrls = (backup.urls || []).filter(
-            (u) => u && !this.currentUrls.includes(u)
+            (u) => u && !this.currentUrls.includes(u) && !this.failedUrlsForTrack.has(u)
           );
           if (freshUrls.length > 0) {
             const nextIdx = this.currentUrls.length;
@@ -3896,7 +3956,7 @@ class SoundclubAudioEngine {
         return;
       }
 
-      this.handleNoPlayableStream(token);
+      this.handleNoPlayableStream(token, this.lastStreamErrorReason || 'TIMEOUT_PREPARE');
     } finally {
       this.reconnectInFlight = false;
     }
@@ -3910,14 +3970,14 @@ class SoundclubAudioEngine {
     if (token !== this.activePlaybackToken) return;
 
     if (index >= this.currentUrls.length) {
-      if (this.reconnectAttempts < 2 && this.backupStreamResolver && this.currentTrackMeta) {
+      if (this.reconnectAttempts < 1 && this.backupStreamResolver && this.currentTrackMeta) {
         await this.reconnectStreamAtPosition(token, resumeAtSec);
         return;
       }
       if (this.ytCandidateIds.length > 0) {
         await this.tryYouTubeFallback(0, token, resumeAtSec);
       } else {
-        this.handleNoPlayableStream(token);
+        this.handleNoPlayableStream(token, this.lastStreamErrorReason || 'TIMEOUT_PREPARE');
       }
       return;
     }
@@ -3999,6 +4059,10 @@ class SoundclubAudioEngine {
             hls.loadSource(url);
             hls.attachMedia(el);
           } else {
+            if (el.getAttribute('src')) {
+              el.removeAttribute('src');
+              el.load();
+            }
             el.src = url;
           }
           slot.loadedStreamUrl = url;
@@ -4070,7 +4134,7 @@ class SoundclubAudioEngine {
 
       // Call play() immediately to preserve user-gesture continuity and avoid readyState deadlocks.
       this.state.isLoading = true;
-      this.scheduleStallReconnectWatchdog(token, slot.resumeAtSec, 3000);
+      this.scheduleStallReconnectWatchdog(token, slot.resumeAtSec, 4500);
       this.emit();
       await el.play();
       if (token !== this.activePlaybackToken) {
@@ -4088,7 +4152,7 @@ class SoundclubAudioEngine {
       if (token !== this.activePlaybackToken) return;
       if (err instanceof DOMException && err.name === 'AbortError' && !slot.el.error) {
         this.state.isLoading = true;
-        this.scheduleStallReconnectWatchdog(token, slot.resumeAtSec, 3000);
+        this.scheduleStallReconnectWatchdog(token, slot.resumeAtSec, 4500);
         this.emit();
         return;
       }
@@ -4099,8 +4163,16 @@ class SoundclubAudioEngine {
         this.emitPlaybackError('Ketuk tombol Putar untuk memulai pemutaran audio.');
         return;
       }
+      const mediaErrCode = slot.el.error?.code;
+      this.recordFailedStreamCandidate(url);
       this.lastStreamErrorReason =
-        err instanceof Error ? err.message : String(err || 'HTMLAudio playback error');
+        mediaErrCode === 4
+          ? 'MEDIA_ERR_SRC_NOT_SUPPORTED'
+          : mediaErrCode === 2
+          ? 'MEDIA_ERR_NETWORK'
+          : err instanceof Error
+          ? err.message
+          : String(err || 'HTMLAudio playback error');
       await this.tryLoadUrlAtIndex(index + 1, token, resumeAtSec);
     }
   }
@@ -4120,14 +4192,21 @@ class SoundclubAudioEngine {
       return;
     }
     this.forcePlainUrl = null;
+    if (failedUrl) {
+      this.recordFailedStreamCandidate(failedUrl);
+    }
+    if (this.failoverTotalStartMs > 0 && Date.now() - this.failoverTotalStartMs >= 12000) {
+      this.handleNoPlayableStream(token, this.lastStreamErrorReason || 'TIMEOUT_PREPARE');
+      return;
+    }
     if (this.urlIndex + 1 < this.currentUrls.length) {
       void this.tryLoadUrlAtIndex(this.urlIndex + 1, token, resumeAtSec);
-    } else if (this.backupStreamResolver && this.currentTrackMeta && this.reconnectAttempts < 2) {
+    } else if (this.backupStreamResolver && this.currentTrackMeta && this.reconnectAttempts < 1) {
       void this.reconnectStreamAtPosition(token, resumeAtSec);
     } else if (this.ytCandidateIds.length > 0) {
       void this.tryYouTubeFallback(0, token, resumeAtSec);
     } else if (this.state.isLoading || this.state.isPlaying) {
-      this.handleNoPlayableStream(token, this.lastStreamErrorReason);
+      this.handleNoPlayableStream(token, this.lastStreamErrorReason || 'TIMEOUT_PREPARE');
     }
   }
 

@@ -92,13 +92,15 @@ export function computeScheduledWordProgress(
   timeSec: number
 ): number {
   if (
-    schedule.hasExactTimestamp &&
     typeof wInfo.exactStartTime === 'number' &&
     typeof wInfo.exactEndTime === 'number'
   ) {
     return computeExactEnhancedWordProgress(wInfo, timeSec);
   }
-  return 0;
+  const span = Math.max(0.04, schedule.endSec - schedule.startSec);
+  if (timeSec <= schedule.startSec) return 0;
+  if (timeSec >= schedule.endSec) return 1;
+  return Math.max(0, Math.min(1, (timeSec - schedule.startSec) / span));
 }
 
 export interface KaraokeStepInput {
@@ -134,7 +136,7 @@ export function stepKaraokeWordTracker(
   state.holdElapsedSec = 0;
   state.lastCalibratedTime = calibratedTime;
 
-  if (!wordMeta.hasEnhancedTimestamps || wordCount === 0 || schedules.length !== wordCount) {
+  if (wordCount === 0 || schedules.length !== wordCount) {
     state.wordProgresses = [];
     state.activeWordIndex = 0;
     return {

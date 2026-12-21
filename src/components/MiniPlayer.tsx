@@ -63,7 +63,7 @@ function InstantCoverImage({
   const cachedOrRaw = resolveCoverDisplayUrl(src);
   const resolvedSrc = cachedOrRaw.startsWith('blob:')
     ? cachedOrRaw
-    : optimizeArtworkUrl(cachedOrRaw, 256) || cachedOrRaw;
+    : optimizeArtworkUrl(cachedOrRaw, 250) || cachedOrRaw;
   if (!resolvedSrc || failed) {
     return (
       <div
@@ -76,6 +76,7 @@ function InstantCoverImage({
 
   return (
     <img
+      key={resolvedSrc}
       src={resolvedSrc}
       alt={alt}
       loading="eager"
@@ -291,11 +292,12 @@ export const MiniPlayer = memo(function MiniPlayer({
 
   useEffect(() => {
     const cached = getCachedLyrics(track.title, track.artist, track.id, lyricsRefDuration);
-    setLyricsData(cached);
+    const validCached = cached && cached.status !== 'none' ? cached : null;
+    setLyricsData(validCached);
     setActiveLyricLine('');
     setShowArtistSlice(false);
 
-    if (cached || isAppIdlePaused()) return;
+    if (validCached || isAppIdlePaused() || isLoading) return;
     if (typeof document !== 'undefined' && document.hidden && !isPlaying) return;
 
     const controller = new AbortController();
@@ -304,17 +306,24 @@ export const MiniPlayer = memo(function MiniPlayer({
     })
       .then((res) => {
         if (!controller.signal.aborted) {
-          setLyricsData(res);
+          setLyricsData(res && res.status !== 'none' ? res : null);
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setLyricsData(null);
+        }
+      });
 
     return () => controller.abort();
-  }, [track.id, track.title, track.artist, lyricsRefDuration, isPlaying]);
+  }, [track.id, track.title, track.artist, lyricsRefDuration, isPlaying, isLoading]);
 
   useEffect(() => {
-    const lines = lyricsData?.syncedLines;
-    if (!lines || lines.length === 0 || !isPlaying || isLoading) {
+    const lines =
+      lyricsData && lyricsData.status !== 'none' && Array.isArray(lyricsData.syncedLines)
+        ? lyricsData.syncedLines
+        : [];
+    if (lines.length === 0 || !isPlaying || isLoading) {
       setActiveLyricLine('');
       return;
     }
@@ -327,7 +336,11 @@ export const MiniPlayer = memo(function MiniPlayer({
       const calibratedTime = Math.max(0, timeSec);
       const timeline = evaluateLyricsTimeline(lines, calibratedTime, totalDur);
 
-      if (timeline.mode === 'line' && timeline.activeIndex >= 0) {
+      if (
+        timeline.mode === 'line' &&
+        timeline.activeIndex >= 0 &&
+        timeline.activeIndex < lines.length
+      ) {
         const lineText = lines[timeline.activeIndex]?.text?.trim() || '';
         setActiveLyricLine((prev) => (prev === lineText ? prev : lineText));
       } else {

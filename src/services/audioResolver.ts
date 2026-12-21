@@ -51,6 +51,7 @@ export interface ResolveAudioOptions {
   bypassCircuitBreaker?: boolean;
   skipPrewarm?: boolean;
   excludeUrls?: string[];
+  excludeProviders?: string[];
   maxAgeMs?: number;
   allowWhileHiddenPlayback?: boolean;
 }
@@ -235,7 +236,7 @@ export function canPerformNetworkRequest(kind: NetworkRequestKind = 'user_action
   return true;
 }
 
-export function optimizeArtworkUrl(url?: string | null, sizePx = 256): string {
+export function optimizeArtworkUrl(url?: string | null, sizePx = 250): string {
   if (typeof url !== 'string') return '';
   const trimmed = url.trim();
   if (!trimmed) return '';
@@ -243,7 +244,7 @@ export function optimizeArtworkUrl(url?: string | null, sizePx = 256): string {
     return trimmed.length <= 2048 ? trimmed : '';
   }
   if (trimmed.length > 2048 || !/^https?:\/\//i.test(trimmed)) return '';
-  const target = Math.max(64, Math.min(600, Math.round(sizePx || 256)));
+  const target = Math.max(64, Math.min(600, Math.round(sizePx || 250)));
 
   if (trimmed.includes('mzstatic.com')) {
     return trimmed.replace(/\/\d{2,4}x\d{2,4}bb([./?#]|$)/i, `/${target}x${target}bb$1`);
@@ -592,7 +593,7 @@ function buildStreamCacheKey(
       ? Math.round(options.expectedDurationSec)
       : 0;
   const vidPart = (preferredVideoId || '').trim();
-  const netTier = meteredNetworkMode ? 'm' : 'w';
+  const netTier = isConfirmedFastWifi() ? 'w' : 'm';
   return `${canonical}::${durPart}::${vidPart}::${netTier}`;
 }
 
@@ -1743,6 +1744,30 @@ function isHlsPlaylistUrl(rawUrl: string): boolean {
   );
 }
 
+export function inferAudioProviderFromUrl(rawUrl?: string): ResolvedAudioSource | undefined {
+  const lower = (rawUrl || '').trim().toLowerCase();
+  if (!lower) return undefined;
+  if (lower.includes('sndcdn.com') || lower.includes('soundcloud.com') || lower.includes('soundcloud.cloud')) {
+    return 'soundcloud';
+  }
+  if (lower.includes('saavncdn.com') || lower.includes('jiosaavn') || lower.includes('saavn.')) {
+    return 'jiosaavn';
+  }
+  if (lower.includes('googlevideo.com') || lower.includes('youtube.com/videoplayback')) {
+    return 'youtube_innertube';
+  }
+  if (lower.includes('piped')) {
+    return 'piped';
+  }
+  if (lower.includes('invidious') || lower.includes('yewtu.be') || lower.includes('nadeko.net') || lower.includes('puffyan.us')) {
+    return 'invidious';
+  }
+  if (lower.includes('music.163.com') || lower.includes('music.126.net')) {
+    return 'netease';
+  }
+  return undefined;
+}
+
 export function isAudibleStreamCandidate(
   mimeType?: string,
   url?: string,
@@ -1755,6 +1780,19 @@ export function isAudibleStreamCandidate(
   if (VIDEO_ONLY_ITAG_RE.test(cleanUrl)) return false;
 
   const lowerUrl = cleanUrl.toLowerCase();
+  if (
+    lowerUrl.includes('media-streaming.soundcloud.cloud') ||
+    lowerUrl.includes('api-v2.soundcloud.com/media/') ||
+    lowerUrl.includes('preview-media.sndcdn.com')
+  ) {
+    return false;
+  }
+  if (
+    (lowerUrl.includes('soundcloud') || lowerUrl.includes('sndcdn.com')) &&
+    (lowerUrl.includes('.m3u8') || lowerUrl.includes('/stream/hls') || lowerUrl.includes('/playlist/') || lowerUrl.includes('/preview/'))
+  ) {
+    return false;
+  }
   const isHls = isHlsPlaylistUrl(cleanUrl);
   const isMuxedItag18 = /[?&]itag=18(?:&|$)/i.test(lowerUrl);
   const mime = (mimeType || '').trim().toLowerCase();
@@ -2754,7 +2792,7 @@ function extractMuxedOrAudioUrlsFromPlayer(
       a.itag === 18 ? -1 : b.itag === 18 ? 1 : (b.bitrate || 0) - (a.bitrate || 0)
     );
 
-  const preferFastLowData = isSlowOrMeteredConnection();
+  const preferFastLowData = !isConfirmedFastWifi();
   const validAdaptiveAudio = adaptive
     .filter((f) => {
       if (!f || typeof f.url !== 'string' || !f.url.startsWith('http')) return false;
@@ -3210,6 +3248,7 @@ async function resolveFromSoundCloud(
         media?: {
           transcodings?: Array<{
             url?: string;
+            snipped?: boolean;
             format?: { protocol?: string; mime_type?: string };
           }>;
         };
@@ -3248,8 +3287,13 @@ async function resolveFromSoundCloud(
         const hasProgressive = Boolean(
           item.media?.transcodings?.some(
             (t) =>
-              t?.format?.protocol === 'progressive' &&
-              (t.format?.mime_type || '').toLowerCase().includes('audio/mpeg')
+              t?.url &&
+              !t.snipped &&
+              t.format?.protocol === 'progressive' &&
+              (t.format?.mime_type || '').toLowerCase().includes('audio/mpeg') &&
+              !t.url.toLowerCase().includes('/preview') &&
+              !t.url.toLowerCase().includes('snip') &&
+              !t.url.toLowerCase().includes('hls')
           )
         );
         const durBonus =
@@ -3262,6 +3306,7 @@ async function resolveFromSoundCloud(
           item,
           durMs,
           durSec,
+          hasProgressive,
           matchedTokens,
           officialScore,
           score: officialScore + matchedTokens * 10 + (hasProgressive ? 25 : 0) + durBonus,
@@ -3269,6 +3314,7 @@ async function resolveFromSoundCloud(
       })
       .filter(
         (c) =>
+          c.hasProgressive &&
           c.item.policy !== 'SNIP' &&
           c.durMs >= MIN_FULL_TRACK_DURATION_MS &&
           c.officialScore >= 0 &&
@@ -3301,36 +3347,35 @@ async function resolveFromSoundCloud(
       )
       .sort((a, b) => b.score - a.score);
 
-    for (const cand of candidates.slice(0, 3)) {
+    const collectedProgressiveUrls: string[] = [];
+    let bestCand: (typeof candidates)[number] | null = null;
+
+    for (const cand of candidates.slice(0, 4)) {
+      if (opts?.signal?.aborted) break;
       const transcodings = Array.isArray(cand.item.media?.transcodings)
         ? cand.item.media.transcodings
         : [];
-      const orderedTranscodings = [
-        ...transcodings.filter(
-          (t) =>
-            t?.url &&
-            t.format?.protocol === 'progressive' &&
-            (t.format?.mime_type || '').toLowerCase().includes('audio/mpeg')
-        ),
-        ...transcodings.filter((t) => t?.url && t.format?.protocol === 'progressive'),
-        ...transcodings.filter(
-          (t) =>
-            t?.url &&
-            t.format?.protocol === 'hls' &&
-            (t.format?.mime_type || '').toLowerCase().includes('mp4a')
-        ),
-        ...transcodings.filter((t) => t?.url && t.format?.protocol === 'hls'),
-      ];
       const seenTrans = new Set<string>();
-      const uniqueTranscodings = orderedTranscodings.filter((t) => {
-        if (!t?.url || seenTrans.has(t.url)) return false;
+      const uniqueProgressiveTranscodings = transcodings.filter((t) => {
+        if (!t?.url || t.snipped === true || seenTrans.has(t.url)) return false;
+        if (t.format?.protocol !== 'progressive') return false;
+        const mimeLower = (t.format?.mime_type || '').toLowerCase();
+        if (!mimeLower.includes('audio/mpeg')) return false;
         const tUrlLower = t.url.toLowerCase();
-        if (tUrlLower.includes('/preview') || tUrlLower.includes('snip')) return false;
+        if (
+          tUrlLower.includes('/preview') ||
+          tUrlLower.includes('snip') ||
+          tUrlLower.includes('.m3u8') ||
+          tUrlLower.includes('/stream/hls') ||
+          tUrlLower.includes('media-streaming.soundcloud.cloud')
+        ) {
+          return false;
+        }
         seenTrans.add(t.url);
         return true;
       });
 
-      for (const transcoding of uniqueTranscodings.slice(0, 2)) {
+      for (const transcoding of uniqueProgressiveTranscodings.slice(0, 2)) {
         if (!transcoding?.url || opts?.signal?.aborted) continue;
         const sep = transcoding.url.includes('?') ? '&' : '?';
         const resolved = await httpGetJson<{ url?: string }>(
@@ -3340,22 +3385,49 @@ async function resolveFromSoundCloud(
           opts?.signal
         );
         const streamUrl = (resolved?.url || '').trim();
+        const streamLower = streamUrl.toLowerCase();
         if (
-          !streamUrl.startsWith('http') ||
+          !streamUrl.startsWith('https://') ||
+          streamLower.includes('api-v2.soundcloud.com/media/') ||
+          streamLower.includes('/media/') && streamLower.includes('soundcloud.com') ||
+          streamLower.includes('.m3u8') ||
+          streamLower.includes('/stream/hls') ||
+          streamLower.includes('/playlist/') ||
+          streamLower.includes('media-streaming.soundcloud.cloud') ||
+          streamLower.includes('/preview/') ||
+          streamLower.includes('preview-media.sndcdn.com') ||
+          streamLower.includes('snip') ||
           !isAudibleStreamCandidate(transcoding.format?.mime_type, streamUrl)
         ) {
           continue;
         }
-        return buildResolvedStream([streamUrl], 'soundcloud', cand.durSec, scHeaders, undefined, undefined, {
-          resolvedTitle: (cand.item.title || '').trim(),
-          resolvedArtist: (cand.item.user?.username || '').trim(),
+        if (!collectedProgressiveUrls.includes(streamUrl)) {
+          collectedProgressiveUrls.push(streamUrl);
+          if (!bestCand) bestCand = cand;
+        }
+        if (collectedProgressiveUrls.length >= 3) break;
+      }
+      if (collectedProgressiveUrls.length >= 3) break;
+    }
+
+    if (collectedProgressiveUrls.length > 0 && bestCand) {
+      return buildResolvedStream(
+        collectedProgressiveUrls,
+        'soundcloud',
+        bestCand.durSec,
+        scHeaders,
+        undefined,
+        undefined,
+        {
+          resolvedTitle: (bestCand.item.title || '').trim(),
+          resolvedArtist: (bestCand.item.user?.username || '').trim(),
           formatMode: getCanonicalFormatMode(
-            cand.item.title || '',
-            cand.item.user?.username || '',
+            bestCand.item.title || '',
+            bestCand.item.user?.username || '',
             opts?.category
           ),
-        });
-      }
+        }
+      );
     }
 
     return null;
@@ -3644,7 +3716,7 @@ async function resolveFromJioSaavn(
           opts?.category
         );
         if (officialScore < 0) continue;
-        const preferFastLowData = isSlowOrMeteredConnection();
+        const preferFastLowData = !isConfirmedFastWifi();
         const minSaavnKbps = preferFastLowData ? 96 : 128;
         const rankSaavnKbps = (qNum: number): number => {
           if (preferFastLowData) {
@@ -4139,8 +4211,25 @@ export async function resolveAudioStreamMultiSource(
     const excludedUrlSet = new Set(
       (options?.excludeUrls || []).map((u) => (u || '').trim()).filter(Boolean)
     );
+    const excludedProviderSet = new Set(
+      (options?.excludeProviders || []).map((p) => (p || '').trim().toLowerCase()).filter(Boolean)
+    );
+    const isProviderExcluded = (provider?: string): boolean => {
+      const norm = (provider || '').trim().toLowerCase();
+      return Boolean(norm && excludedProviderSet.has(norm));
+    };
     const filterExcluded = (urls: string[]): string[] =>
-      excludedUrlSet.size === 0 ? urls : urls.filter((u) => !excludedUrlSet.has((u || '').trim()));
+      urls.filter((u) => {
+        const clean = (u || '').trim();
+        if (!clean || excludedUrlSet.has(clean)) return false;
+        if (!isAudibleStreamCandidate(undefined, clean)) return false;
+        if (isSignedStreamUrlExpired(clean)) return false;
+        if (excludedProviderSet.size > 0) {
+          const inferred = inferAudioProviderFromUrl(clean);
+          if (inferred && excludedProviderSet.has(inferred)) return false;
+        }
+        return true;
+      });
 
     if (!options?.bypassCache) {
       const failUntil = transientFailureMemo.get(cacheKey);
@@ -4149,7 +4238,11 @@ export async function resolveAudioStreamMultiSource(
       }
       if (failUntil) transientFailureMemo.delete(cacheKey);
       const cached = readCachedResolvedStream(cacheKey, options?.maxAgeMs);
-      if (cached && doesResolvedStreamMatchIdentity(cached, options)) {
+      if (
+        cached &&
+        !isProviderExcluded(cached.source) &&
+        doesResolvedStreamMatchIdentity(cached, options)
+      ) {
         const rawUrls = cached.candidateUrls?.length
           ? cached.candidateUrls
           : [cached.primaryUrl || cached.url, ...(cached.backupUrls || [])];
@@ -4180,14 +4273,21 @@ export async function resolveAudioStreamMultiSource(
 
     const dedupKey = cacheKey;
     const bypassInFlight = Boolean(
-      options?.bypassCache || options?.bypassCircuitBreaker || options?.skipPrewarm
+      options?.bypassCache ||
+        options?.bypassCircuitBreaker ||
+        options?.skipPrewarm ||
+        excludedProviderSet.size > 0
     );
 
     const existingPromise = !bypassInFlight ? inFlightStreamRequests.get(dedupKey) : undefined;
     if (existingPromise) {
       const shared = await existingPromise.catch(() => null);
       if (options?.signal?.aborted) return null;
-      if (shared && doesResolvedStreamMatchIdentity(shared, options)) {
+      if (
+        shared &&
+        !isProviderExcluded(shared.source) &&
+        doesResolvedStreamMatchIdentity(shared, options)
+      ) {
         const rawSharedUrls = shared.candidateUrls?.length
           ? shared.candidateUrls
           : [shared.primaryUrl || shared.url, ...(shared.backupUrls || [])];
@@ -4347,43 +4447,47 @@ export async function resolveAudioStreamMultiSource(
       const adaptiveProviderTimeoutMs = getAdaptiveHttpTimeoutMs();
       const phase1BudgetMs = Math.min(adaptiveProviderTimeoutMs, Math.max(500, deadlineAt - Date.now()));
       try {
-        const phase1Ids = getOrderedPhase1Providers(options?.languageBucket, intent.isDjOrRemix);
-        if (options?.bypassCircuitBreaker || phase1Ids.every((id) => isProviderCircuitOpen(id))) {
-          phase1Ids.forEach((id) => providerCircuitState.delete(id.toLowerCase()));
-        }
-        const phase1Racers = phase1Ids.map((id) => {
-          if (id === 'youtube_innertube') {
-            return requireWinner(
-              (sig) => resolveFromYouTubeInnerTube(searchQuery, preferredVideoId, { ...options, signal: sig }),
-              'youtube_innertube',
-              phase1Ctrl.signal,
-              phase1Ids,
-              phase1BudgetMs
-            );
-          }
-          if (id === 'soundcloud') {
-            return requireWinner(
-              (sig) => resolveFromSoundCloud(searchQuery, { ...options, signal: sig }),
-              'soundcloud',
-              phase1Ctrl.signal,
-              phase1Ids,
-              phase1BudgetMs
-            );
-          }
-          return requireWinner(
-            (sig) => resolveFromJioSaavn(searchQuery, { ...options, signal: sig }),
-            'jiosaavn',
-            phase1Ctrl.signal,
-            phase1Ids,
-            phase1BudgetMs
-          );
-        });
-        winner = await withHardTimeout(
-          Promise.any(phase1Racers),
-          phase1BudgetMs,
-          undefined,
-          phase1Ctrl.signal
+        const phase1Ids = getOrderedPhase1Providers(options?.languageBucket, intent.isDjOrRemix).filter(
+          (id) => !isProviderExcluded(id)
         );
+        if (phase1Ids.length > 0) {
+          if (options?.bypassCircuitBreaker || phase1Ids.every((id) => isProviderCircuitOpen(id))) {
+            phase1Ids.forEach((id) => providerCircuitState.delete(id.toLowerCase()));
+          }
+          const phase1Racers = phase1Ids.map((id) => {
+            if (id === 'youtube_innertube') {
+              return requireWinner(
+                (sig) => resolveFromYouTubeInnerTube(searchQuery, preferredVideoId, { ...options, signal: sig }),
+                'youtube_innertube',
+                phase1Ctrl.signal,
+                phase1Ids,
+                phase1BudgetMs
+              );
+            }
+            if (id === 'soundcloud') {
+              return requireWinner(
+                (sig) => resolveFromSoundCloud(searchQuery, { ...options, signal: sig }),
+                'soundcloud',
+                phase1Ctrl.signal,
+                phase1Ids,
+                phase1BudgetMs
+              );
+            }
+            return requireWinner(
+              (sig) => resolveFromJioSaavn(searchQuery, { ...options, signal: sig }),
+              'jiosaavn',
+              phase1Ctrl.signal,
+              phase1Ids,
+              phase1BudgetMs
+            );
+          });
+          winner = await withHardTimeout(
+            Promise.any(phase1Racers),
+            phase1BudgetMs,
+            undefined,
+            phase1Ctrl.signal
+          );
+        }
       } catch {
         winner = null;
       } finally {
@@ -4422,42 +4526,58 @@ export async function resolveAudioStreamMultiSource(
       }
       sharedCtrl.signal.addEventListener('abort', onSharedAbortPhase2, { once: true });
       const unregisterPhase2 = registerBackgroundAbortController(phase2Ctrl);
-      const phase2Ids = ['soundcloud', 'netease', 'piped', 'invidious'];
+      const phase2Ids = (['soundcloud', 'netease', 'piped', 'invidious'] as const).filter(
+        (id) => !isProviderExcluded(id)
+      );
+      if (phase2Ids.length === 0) {
+        sharedCtrl.signal.removeEventListener('abort', onSharedAbortPhase2);
+        unregisterPhase2();
+        phase2Ctrl.abort();
+        transientFailureMemo.set(cacheKey, Date.now() + TRANSIENT_FAILURE_MEMO_TTL_MS);
+        return null;
+      }
       if (options?.bypassCircuitBreaker || phase2Ids.every((id) => isProviderCircuitOpen(id))) {
         phase2Ids.forEach((id) => providerCircuitState.delete(id.toLowerCase()));
       }
+      const phase2Racers = phase2Ids.map((id) => {
+        if (id === 'soundcloud') {
+          return requireWinner(
+            (sig) => resolveFromSoundCloud(searchQuery, { ...options, signal: sig }),
+            'soundcloud',
+            phase2Ctrl.signal,
+            [...phase2Ids],
+            phase2BudgetMs
+          );
+        }
+        if (id === 'netease') {
+          return requireWinner(
+            (sig) => resolveFromNetEase(searchQuery, { ...options, signal: sig }),
+            'netease',
+            phase2Ctrl.signal,
+            [...phase2Ids],
+            phase2BudgetMs
+          );
+        }
+        if (id === 'piped') {
+          return requireWinner(
+            (sig) => resolveFromPipedPool(searchQuery, preferredVideoId, { ...options, signal: sig }),
+            'piped',
+            phase2Ctrl.signal,
+            [...phase2Ids],
+            phase2BudgetMs
+          );
+        }
+        return requireWinner(
+          (sig) => resolveFromInvidiousProxiedPool(searchQuery, preferredVideoId, { ...options, signal: sig }),
+          'invidious',
+          phase2Ctrl.signal,
+          [...phase2Ids],
+          phase2BudgetMs
+        );
+      });
       try {
         winner = await withHardTimeout(
-          Promise.any([
-            requireWinner(
-              (sig) => resolveFromSoundCloud(searchQuery, { ...options, signal: sig }),
-              'soundcloud',
-              phase2Ctrl.signal,
-              phase2Ids,
-              phase2BudgetMs
-            ),
-            requireWinner(
-              (sig) => resolveFromNetEase(searchQuery, { ...options, signal: sig }),
-              'netease',
-              phase2Ctrl.signal,
-              phase2Ids,
-              phase2BudgetMs
-            ),
-            requireWinner(
-              (sig) => resolveFromPipedPool(searchQuery, preferredVideoId, { ...options, signal: sig }),
-              'piped',
-              phase2Ctrl.signal,
-              phase2Ids,
-              phase2BudgetMs
-            ),
-            requireWinner(
-              (sig) => resolveFromInvidiousProxiedPool(searchQuery, preferredVideoId, { ...options, signal: sig }),
-              'invidious',
-              phase2Ctrl.signal,
-              phase2Ids,
-              phase2BudgetMs
-            ),
-          ]),
+          Promise.any(phase2Racers),
           phase2BudgetMs,
           undefined,
           phase2Ctrl.signal
@@ -4528,6 +4648,7 @@ export async function resolveAudioStream(
     bypassCircuitBreaker?: boolean;
     skipPrewarm?: boolean;
     excludeUrls?: string[];
+    excludeProviders?: string[];
     signal?: AbortSignal;
     metadataOnly?: boolean;
     allowWhileHiddenPlayback?: boolean;
@@ -4543,6 +4664,7 @@ export async function resolveAudioStream(
     bypassCircuitBreaker?: boolean;
     skipPrewarm?: boolean;
     excludeUrls?: string[];
+    excludeProviders?: string[];
     signal?: AbortSignal;
     metadataOnly?: boolean;
     allowWhileHiddenPlayback?: boolean;
@@ -4557,6 +4679,7 @@ export async function resolveAudioStream(
         bypassCircuitBreaker?: boolean;
         skipPrewarm?: boolean;
         excludeUrls?: string[];
+        excludeProviders?: string[];
         signal?: AbortSignal;
         metadataOnly?: boolean;
         allowWhileHiddenPlayback?: boolean;
@@ -4568,6 +4691,7 @@ export async function resolveAudioStream(
     bypassCircuitBreaker?: boolean;
     skipPrewarm?: boolean;
     excludeUrls?: string[];
+    excludeProviders?: string[];
     signal?: AbortSignal;
     metadataOnly?: boolean;
     allowWhileHiddenPlayback?: boolean;
@@ -4594,6 +4718,7 @@ export async function resolveAudioStream(
         bypassCircuitBreaker: optsObj?.bypassCircuitBreaker,
         skipPrewarm: optsObj?.skipPrewarm,
         excludeUrls: optsObj?.excludeUrls,
+        excludeProviders: optsObj?.excludeProviders,
         metadataOnly: optsObj?.metadataOnly,
         signal: optsObj?.signal,
         allowWhileHiddenPlayback: optsObj?.allowWhileHiddenPlayback,
@@ -4611,6 +4736,7 @@ export async function resolveAudioStream(
       bypassCircuitBreaker: extraOptions?.bypassCircuitBreaker,
       skipPrewarm: extraOptions?.skipPrewarm,
       excludeUrls: extraOptions?.excludeUrls,
+      excludeProviders: extraOptions?.excludeProviders,
       signal: extraOptions?.signal,
       allowWhileHiddenPlayback: extraOptions?.allowWhileHiddenPlayback,
     });

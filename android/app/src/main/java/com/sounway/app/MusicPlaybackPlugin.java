@@ -1439,6 +1439,90 @@ public class MusicPlaybackPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void isIgnoringBatteryOptimizations(PluginCall call) {
+        boolean ignoring = true;
+        try {
+            Context ctx = getActivity() != null ? getActivity() : getContext();
+            if (ctx != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                android.os.PowerManager pm = (android.os.PowerManager) ctx.getApplicationContext()
+                    .getSystemService(Context.POWER_SERVICE);
+                if (pm != null) {
+                    ignoring = pm.isIgnoringBatteryOptimizations(ctx.getPackageName());
+                }
+            }
+        } catch (Throwable ignored) {
+            ignoring = false;
+        }
+        try {
+            JSObject ret = new JSObject();
+            ret.put("ignoring", ignoring);
+            call.resolve(ret);
+        } catch (Throwable e) {
+            try {
+                call.reject(e.getMessage() != null ? e.getMessage() : "Plugin error");
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    @PluginMethod
+    public void openBatteryOptimizationSettings(PluginCall call) {
+        boolean opened = false;
+        boolean ignoring = false;
+        try {
+            Context ctx = getActivity() != null ? getActivity() : getContext();
+            if (ctx != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                android.os.PowerManager pm = (android.os.PowerManager) ctx.getApplicationContext()
+                    .getSystemService(Context.POWER_SERVICE);
+                if (pm != null) {
+                    ignoring = pm.isIgnoringBatteryOptimizations(ctx.getPackageName());
+                }
+                if (!ignoring) {
+                    Intent directIntent = new Intent(
+                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                        Uri.parse("package:" + ctx.getPackageName())
+                    );
+                    try {
+                        if (getActivity() != null) {
+                            getActivity().startActivity(directIntent);
+                        } else {
+                            directIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                            ctx.startActivity(directIntent);
+                        }
+                        opened = true;
+                    } catch (Throwable directErr) {
+                        try {
+                            Intent fallbackIntent = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+                            if (getActivity() != null) {
+                                getActivity().startActivity(fallbackIntent);
+                            } else {
+                                fallbackIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                                ctx.startActivity(fallbackIntent);
+                            }
+                            opened = true;
+                        } catch (Throwable fallbackErr) {
+                            opened = false;
+                        }
+                    }
+                }
+            } else {
+                ignoring = true;
+            }
+        } catch (Throwable ignored) {
+            opened = false;
+        }
+        try {
+            JSObject ret = new JSObject();
+            ret.put("opened", opened);
+            ret.put("ignoring", ignoring);
+            call.resolve(ret);
+        } catch (Throwable e) {
+            try {
+                call.reject(e.getMessage() != null ? e.getMessage() : "Plugin error");
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    @PluginMethod
     public void moveToBackground(PluginCall call) {
         try {
             if (getActivity() != null) {

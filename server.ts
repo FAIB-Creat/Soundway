@@ -65,7 +65,21 @@ const ALLOWED_AUDIO_HOST_SUFFIXES = [
 
 function isShortPreviewAudioUrl(rawUrl: string): boolean {
   const lower = rawUrl.toLowerCase();
+  const isSoundCloudHost =
+    lower.includes('soundcloud.com') ||
+    lower.includes('soundcloud.cloud') ||
+    lower.includes('sndcdn.com');
+  const isBlockedSoundCloud =
+    isSoundCloudHost &&
+    (lower.includes('api-v2.soundcloud.com/media/') ||
+      lower.includes('media-streaming.soundcloud.cloud') ||
+      lower.includes('preview-media.sndcdn.com') ||
+      lower.includes('.m3u8') ||
+      lower.includes('/stream/hls') ||
+      lower.includes('/playlist/') ||
+      lower.includes('/preview'));
   return (
+    isBlockedSoundCloud ||
     lower.includes('itunes.apple.com') ||
     lower.includes('audio-ssl.itunes.apple.com') ||
     lower.includes('dzcdn.net') ||
@@ -1301,6 +1315,7 @@ async function resolveFullAudioStreams(
           media?: {
             transcodings?: Array<{
               url?: string;
+              snipped?: boolean;
               format?: { protocol?: string; mime_type?: string };
             }>;
           };
@@ -1339,18 +1354,28 @@ async function resolveFullAudioStreams(
           const titleMatch = Boolean(targetTitleNorm) && titleNorm.includes(targetTitleNorm);
           const artistMatch = !targetArtistNorm || combinedNorm.includes(targetArtistNorm);
           if (strictScore < 12 && !(titleMatch && artistMatch)) return null;
-          const hasProgressive = Boolean(
-            item.media?.transcodings?.some(
-              (t) =>
-                t?.format?.protocol === 'progressive' &&
-                (t.format?.mime_type || '').toLowerCase().includes('audio/mpeg')
-            )
-          );
+          const isProgressiveMp3 = (t: {
+            url?: string;
+            snipped?: boolean;
+            format?: { protocol?: string; mime_type?: string };
+          }) => {
+            if (!t?.url || t.snipped === true) return false;
+            const u = t.url.toLowerCase();
+            if (u.includes('/preview') || u.includes('snip') || u.includes('.m3u8') || u.includes('/hls')) {
+              return false;
+            }
+            return (
+              t.format?.protocol === 'progressive' &&
+              (t.format?.mime_type || '').toLowerCase().includes('audio/mpeg')
+            );
+          };
+          const hasProgressive = Boolean(item.media?.transcodings?.some(isProgressiveMp3));
+          if (!hasProgressive) return null;
           const durPenalty = officialDur >= 60 ? Math.abs(durSec - officialDur) : 0;
           return {
             item,
             durSec,
-            score: Math.max(strictScore, 15) + (hasProgressive ? 25 : 0) - durPenalty,
+            score: Math.max(strictScore, 15) + 25 - durPenalty,
           };
         })
         .filter((x): x is NonNullable<typeof x> => x !== null)
@@ -1360,28 +1385,19 @@ async function resolveFullAudioStreams(
         const transcodings = Array.isArray(cand.item.media?.transcodings)
           ? cand.item.media.transcodings
           : [];
-        const ordered = [
-          ...transcodings.filter(
-            (t) =>
-              t?.url &&
-              t.format?.protocol === 'progressive' &&
-              (t.format?.mime_type || '').toLowerCase().includes('audio/mpeg')
-          ),
-          ...transcodings.filter((t) => t?.url && t.format?.protocol === 'progressive'),
-          ...transcodings.filter(
-            (t) =>
-              t?.url &&
-              t.format?.protocol === 'hls' &&
-              (t.format?.mime_type || '').toLowerCase().includes('mp4a')
-          ),
-          ...transcodings.filter((t) => t?.url && t.format?.protocol === 'hls'),
-        ].filter(
-          (t) =>
-            t?.url &&
-            !t.url.toLowerCase().includes('/preview') &&
-            !t.url.toLowerCase().includes('snip')
-        );
-        for (const tr of ordered.slice(0, 2)) {
+        const progressiveOnly = transcodings.filter((t) => {
+          if (!t?.url || t.snipped === true) return false;
+          const u = t.url.toLowerCase();
+          if (u.includes('/preview') || u.includes('snip') || u.includes('.m3u8') || u.includes('/hls')) {
+            return false;
+          }
+          return (
+            t.format?.protocol === 'progressive' &&
+            (t.format?.mime_type || '').toLowerCase().includes('audio/mpeg')
+          );
+        });
+        const verifiedUrls: string[] = [];
+        for (const tr of progressiveOnly.slice(0, 3)) {
           if (!tr?.url) continue;
           const sep = tr.url.includes('?') ? '&' : '?';
           const resolved = await fetchJsonWithTimeout<{ url?: string }>(
@@ -1392,13 +1408,16 @@ async function resolveFullAudioStreams(
           if (!finalUrl.startsWith('https://')) continue;
           if (!isAllowedExternalAudioUrl(finalUrl)) continue;
           const probe = await probeAudioStreamUrl(finalUrl, 2000);
-          if (probe.ok) {
-            return {
-              vid: `sc_${cand.item.id || 'stream'}`,
-              urls: [finalUrl],
-              duration: cand.durSec,
-            };
+          if (probe.ok && !verifiedUrls.includes(finalUrl)) {
+            verifiedUrls.push(finalUrl);
           }
+        }
+        if (verifiedUrls.length > 0) {
+          return {
+            vid: `sc_${cand.item.id || 'stream'}`,
+            urls: verifiedUrls,
+            duration: cand.durSec,
+          };
         }
       }
       return null;
@@ -4349,7 +4368,7 @@ async function startServer() {
           if (value && value.byteLength > 0 && !clientClosed) {
             const canContinue = res.write(Buffer.from(value));
             if (!canContinue && !clientClosed) {
-              await once(res, 'drain');
+              await once(res, 'drain', { signal: controller.signal });
             }
           }
         }

@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion, useDragControls } from 'motion/react';
 import {
   AudioLines,
+  BatteryCharging,
   BellOff,
   Check,
   Disc3,
@@ -17,7 +18,9 @@ import {
   VolumeX,
 } from 'lucide-react';
 import {
+  getBatteryOptimizationStatus,
   getDynamicIslandStatus,
+  openBatteryOptimizationSettings,
   openOverlayPermissionSettings,
   registerNativeAppActiveListener,
   setDynamicIslandEnabled,
@@ -153,6 +156,7 @@ export const PlayerSettingsSheet = memo(function PlayerSettingsSheet({
     dynamicIslandStatus
   );
   const [isTogglingIsland, setIsTogglingIsland] = useState(false);
+  const [batteryIgnoring, setBatteryIgnoring] = useState<boolean | null>(null);
   const [cacheCleared, setCacheCleared] = useState(false);
   const [draftVolumePct, setDraftVolumePct] = useState<number | null>(null);
   const dragControls = useDragControls();
@@ -171,7 +175,15 @@ export const PlayerSettingsSheet = memo(function PlayerSettingsSheet({
     } catch {
       // ignore bridge errors
     }
-  }, [onDynamicIslandStatusChange]);
+    if (isNativeAndroid) {
+      try {
+        const b = await getBatteryOptimizationStatus();
+        setBatteryIgnoring(b.ignoring);
+      } catch {
+        setBatteryIgnoring(false);
+      }
+    }
+  }, [isNativeAndroid, onDynamicIslandStatusChange]);
 
   useEffect(() => {
     if (open) {
@@ -726,6 +738,39 @@ export const PlayerSettingsSheet = memo(function PlayerSettingsSheet({
                         </span>
                       </button>
                     </div>
+
+                    {isNativeAndroid && (
+                      <div className="rounded-[22px] bg-[#15151C] px-4 py-3 flex items-center justify-between gap-3">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <BatteryCharging size={14} className="text-[#A1A1AA] shrink-0" />
+                            <p className="text-xs font-semibold text-[#F5F5F7] truncate">
+                              Pemutaran Latar Belakang
+                            </p>
+                          </div>
+                          <p className="text-[11px] text-[#A1A1AA] mt-0.5 leading-snug">
+                            {batteryIgnoring
+                              ? 'Aktif · Musik tetap jalan saat layar mati'
+                              : 'Perlu Diizinkan · Xiaomi/Oppo/Vivo/Samsung: pilih Tanpa Pembatasan'}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void openBatteryOptimizationSettings().then(() =>
+                              refreshIslandStatus()
+                            );
+                          }}
+                          className={`min-h-[34px] px-3 rounded-full text-[11px] font-semibold shrink-0 whitespace-nowrap transition-transform duration-150 active:scale-[0.95] ${
+                            batteryIgnoring
+                              ? 'bg-[#1D1D26] text-[#D4D4D8]'
+                              : 'bg-[#F5F5F7] text-[#09090B]'
+                          }`}
+                        >
+                          {batteryIgnoring ? 'Aktif' : 'Izinkan'}
+                        </button>
+                      </div>
+                    )}
 
                     {onChangeIslandOffsetDp && (
                       <div className="rounded-[22px] bg-[#15151C] px-4 py-3.5 space-y-2.5">

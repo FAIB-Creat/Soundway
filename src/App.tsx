@@ -169,6 +169,7 @@ import {
   DEFAULT_STREAM_MAX_AGE_MS,
   evictStreamCacheUrl,
   extractIntroSkipSec,
+  inferAudioProviderFromUrl,
   isAppIdlePaused,
   isResolvedStreamStale,
   isVerifiedFullLengthVocalTrack,
@@ -278,12 +279,20 @@ const LEGACY_USER_KEY_MIGRATIONS: Array<[string, string]> = [
 ];
 
 function readWithLegacyFallback(newKey: string, legacyKey: string): string | null {
-  const current = localStorage.getItem(newKey);
-  if (current !== null) return current;
-  const legacy = localStorage.getItem(legacyKey);
-  if (legacy !== null) {
-    localStorage.setItem(newKey, legacy);
-    return legacy;
+  try {
+    const current = localStorage.getItem(newKey);
+    if (current !== null) return current;
+    const legacy = localStorage.getItem(legacyKey);
+    if (legacy !== null) {
+      try {
+        localStorage.setItem(newKey, legacy);
+      } catch {
+        // ignore quota errors during legacy key migration
+      }
+      return legacy;
+    }
+  } catch {
+    return null;
   }
   return null;
 }
@@ -595,7 +604,7 @@ export default function App() {
         'soundway_di_prompt_shown_v1',
         'soundway_di_user_enabled_v1',
         'soundway_di_user_explicit_v1',
-        'soundway_lyrics_cache_v3',
+        'sw_lyrics_cache_v4',
         VIRAL_DATA_VERSION_STORAGE_KEY,
         LATIN_CATALOG_VERSION_KEY,
         ARTWORK_CACHE_STORAGE_KEY,
@@ -1458,9 +1467,14 @@ export default function App() {
   const [playbackError, setPlaybackError] = useState<PlaybackErrorState | null>(null);
   const playbackErrorRef = useRef<PlaybackErrorState | null>(null);
   const safetyWatchdogRef = useRef<SafetyWatchdogHandle | null>(null);
-  const failedUrlsForTrackRef = useRef<{ trackId: string; urls: Set<string> }>({
+  const failedUrlsForTrackRef = useRef<{
+    trackId: string;
+    urls: Set<string>;
+    providers: Set<string>;
+  }>({
     trackId: '',
     urls: new Set<string>(),
+    providers: new Set<string>(),
   });
   const startLockedTrackPlaybackRef = useRef<
     | ((
@@ -1474,6 +1488,7 @@ export default function App() {
           bypassCircuitBreaker?: boolean;
           skipPrewarm?: boolean;
           excludeUrls?: string[];
+          excludeProviders?: string[];
           isWatchdogRetry?: boolean;
         }
       ) => void)
@@ -2588,6 +2603,7 @@ export default function App() {
         bypassCircuitBreaker?: boolean;
         skipPrewarm?: boolean;
         excludeUrls?: string[];
+        excludeProviders?: string[];
         isWatchdogRetry?: boolean;
       }
     ) => {
@@ -2751,13 +2767,21 @@ export default function App() {
         failedUrlsForTrackRef.current = {
           trackId: track.id,
           urls: new Set<string>(options?.excludeUrls || []),
+          providers: new Set<string>(options?.excludeProviders || []),
         };
-      } else if (options?.excludeUrls?.length) {
+      } else if (options?.excludeUrls?.length || options?.excludeProviders?.length) {
         if (failedUrlsForTrackRef.current.trackId !== track.id) {
-          failedUrlsForTrackRef.current = { trackId: track.id, urls: new Set<string>() };
+          failedUrlsForTrackRef.current = {
+            trackId: track.id,
+            urls: new Set<string>(),
+            providers: new Set<string>(),
+          };
         }
-        options.excludeUrls.forEach((u) => {
+        options?.excludeUrls?.forEach((u) => {
           if (u) failedUrlsForTrackRef.current.urls.add(u);
+        });
+        options?.excludeProviders?.forEach((p) => {
+          if (p) failedUrlsForTrackRef.current.providers.add(p);
         });
       }
       beginPriorityAudioLoading();
@@ -2787,15 +2811,24 @@ export default function App() {
               playGenerationRef.current === watchedGenRoot + 1),
           onFirstTimeout: () => {
             const badUrl = (currentTrackRef.current?.streamUrl || '').trim();
+            if (failedUrlsForTrackRef.current.trackId !== track.id) {
+              failedUrlsForTrackRef.current = {
+                trackId: track.id,
+                urls: new Set<string>(),
+                providers: new Set<string>(),
+              };
+            }
             if (badUrl) {
-              if (failedUrlsForTrackRef.current.trackId !== track.id) {
-                failedUrlsForTrackRef.current = { trackId: track.id, urls: new Set<string>() };
-              }
               failedUrlsForTrackRef.current.urls.add(badUrl);
+              const inferredProvider = inferAudioProviderFromUrl(badUrl);
+              if (inferredProvider) {
+                failedUrlsForTrackRef.current.providers.add(inferredProvider);
+              }
               evictStreamCacheUrl(badUrl, track);
               evictCatalogStreamCacheUrl(badUrl, track);
             }
             const excludeUrls = Array.from(failedUrlsForTrackRef.current.urls);
+            const excludeProviders = Array.from(failedUrlsForTrackRef.current.providers);
             if (isNativeAndroidPlatform()) {
               cancelPendingNativeLoad(clientRequestIdRef.current);
             }
@@ -2806,6 +2839,7 @@ export default function App() {
               bypassCircuitBreaker: true,
               skipPrewarm: true,
               excludeUrls,
+              excludeProviders,
               isWatchdogRetry: true,
             });
           },
@@ -3160,6 +3194,7 @@ export default function App() {
             bypassCircuitBreaker: options?.bypassCircuitBreaker,
             skipPrewarm: options?.skipPrewarm,
             excludeUrls: options?.excludeUrls,
+            excludeProviders: options?.excludeProviders,
           });
           if (
             requestGen !== playGenerationRef.current ||
@@ -3319,6 +3354,10 @@ export default function App() {
       failedUrlsForTrackRef.current.trackId === target.id
         ? Array.from(failedUrlsForTrackRef.current.urls)
         : [];
+    const failedProviders =
+      failedUrlsForTrackRef.current.trackId === target.id
+        ? Array.from(failedUrlsForTrackRef.current.providers)
+        : [];
     startLockedTrackPlayback(target, target.preferredEffect, 0, {
       transitionMode: 'manual',
       direction: 1,
@@ -3326,6 +3365,7 @@ export default function App() {
       bypassCircuitBreaker: true,
       skipPrewarm: true,
       excludeUrls: failedUrls,
+      excludeProviders: failedProviders,
     });
   }, [startLockedTrackPlayback]);
 
@@ -3338,13 +3378,28 @@ export default function App() {
     ) => {
       if (currentTrackRef.current?.id === track.id && !soundclubEngine.hasErrorForTrack(track.id)) {
         if (skipDebounceTimerRef.current === null && soundclubEngine.isTrackLoading(track.id)) {
+          playGenerationRef.current += 1;
+          playAbortControllerRef.current?.abort();
+          clearSafetyWatchdog();
+          endPriorityAudioLoading();
           lastUserActionAtRef.current = Date.now();
-          userActionIntentRef.current = true;
-          markUserToggleAction(true);
-          userIntentPlayRef.current = true;
-          shouldAutoPlayRef.current = true;
-          soundclubEngine.setUserIntentPlay(true);
-          soundclubEngine.unlockAudioForUserGesture();
+          userActionIntentRef.current = false;
+          markUserToggleAction(false);
+          userIntentPlayRef.current = false;
+          shouldAutoPlayRef.current = false;
+          soundclubEngine.setUserIntentPlay(false);
+          engineIsLoadingRef.current = false;
+          engineIsPlayingRef.current = false;
+          setNativePlaybackFlags({ isPrepared: false, isBuffering: false });
+          setEngineState((prev) => ({
+            ...prev,
+            isLoading: false,
+            isPlaying: false,
+          }));
+          if (isNativeAndroidPlatform()) {
+            cancelPendingNativeLoad(clientRequestIdRef.current);
+          }
+          soundclubEngine.pausePlayback();
           return;
         }
         if (soundclubEngine.hasActiveSourceForTrack(track.id)) {
@@ -3467,6 +3522,8 @@ export default function App() {
       });
     },
     [
+      clearSafetyWatchdog,
+      endPriorityAudioLoading,
       engineState.autoDjMixActive,
       scheduleQueueHydrationDebounced,
       startLockedTrackPlayback,
@@ -3758,10 +3815,40 @@ export default function App() {
   ]);
 
   const handleTogglePlay = useCallback(() => {
-    if (skipDebounceTimerRef.current !== null || soundclubEngine.isTrackLoading()) {
+    const activeTrack = currentTrackRef.current;
+    if (activeTrack && soundclubEngine.hasErrorForTrack(activeTrack.id)) {
+      handleRetryCurrentTrack();
       return;
     }
-    const activeTrack = currentTrackRef.current;
+    if (skipDebounceTimerRef.current !== null || soundclubEngine.isTrackLoading()) {
+      if (skipDebounceTimerRef.current !== null) {
+        window.clearTimeout(skipDebounceTimerRef.current);
+        skipDebounceTimerRef.current = null;
+      }
+      playGenerationRef.current += 1;
+      playAbortControllerRef.current?.abort();
+      clearSafetyWatchdog();
+      endPriorityAudioLoading();
+      lastUserActionAtRef.current = Date.now();
+      userActionIntentRef.current = false;
+      markUserToggleAction(false);
+      userIntentPlayRef.current = false;
+      shouldAutoPlayRef.current = false;
+      soundclubEngine.setUserIntentPlay(false);
+      engineIsLoadingRef.current = false;
+      engineIsPlayingRef.current = false;
+      setNativePlaybackFlags({ isPrepared: false, isBuffering: false });
+      setEngineState((prev) => ({
+        ...prev,
+        isLoading: false,
+        isPlaying: false,
+      }));
+      if (isNativeAndroidPlatform()) {
+        cancelPendingNativeLoad(clientRequestIdRef.current);
+      }
+      soundclubEngine.pausePlayback();
+      return;
+    }
     if (soundclubEngine.hasActiveSourceForTrack(activeTrack?.id)) {
       const isCurrentlyPlaying = soundclubEngine.getLiveLyricsClock().isPlaying;
       const nextPlaying = !isCurrentlyPlaying;
@@ -3794,7 +3881,7 @@ export default function App() {
         queueIsCustomPlaylistRef.current
       );
     }
-  }, [handlePlayTrack]);
+  }, [clearSafetyWatchdog, endPriorityAudioLoading, handlePlayTrack, handleRetryCurrentTrack]);
 
   const handleToggleAutoDjMix = useCallback(() => {
     const next = !engineState.autoDjMixActive;
@@ -5034,11 +5121,32 @@ export default function App() {
         }
         if (!targetTrack) return;
 
+        if (failedUrlsForTrackRef.current.trackId !== targetTrack.id) {
+          failedUrlsForTrackRef.current = {
+            trackId: targetTrack.id,
+            urls: new Set<string>(),
+            providers: new Set<string>(),
+          };
+        }
+        if (evtStreamUrl) {
+          failedUrlsForTrackRef.current.urls.add(evtStreamUrl);
+          const inferredProvider = inferAudioProviderFromUrl(evtStreamUrl);
+          if (inferredProvider) {
+            failedUrlsForTrackRef.current.providers.add(inferredProvider);
+          }
+        }
+        const explicitFailedProvider = (event.failedProvider || event.provider || '').trim().toLowerCase();
+        if (explicitFailedProvider) {
+          failedUrlsForTrackRef.current.providers.add(explicitFailedProvider);
+        }
         evictStreamCacheUrl(evtStreamUrl, targetTrack);
         evictCatalogStreamCacheUrl(evtStreamUrl, targetTrack);
 
         const resolvedFresh = await resolveAudioStream(targetTrack, {
           bypassCache: true,
+          bypassCircuitBreaker: true,
+          excludeUrls: Array.from(failedUrlsForTrackRef.current.urls),
+          excludeProviders: Array.from(failedUrlsForTrackRef.current.providers),
           allowWhileHiddenPlayback: true,
         });
         const freshUrl = (resolvedFresh?.primaryUrl || resolvedFresh?.url || '').trim();
@@ -5541,7 +5649,7 @@ export default function App() {
       'soundway_live_home_v1',
       'soundway_search_catalog_lru_v3',
       'soundway_smart_radio_cache_v1',
-      'soundway_lyrics_cache_v3',
+      'sw_lyrics_cache_v4',
       'soundway_lyrics_tr_v1',
     ];
     try {

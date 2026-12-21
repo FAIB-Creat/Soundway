@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ChevronDown,
@@ -15,6 +15,7 @@ import {
   Plus,
   Repeat,
   Repeat1,
+  RotateCw,
   Settings,
   SkipBack,
   SkipForward,
@@ -31,10 +32,8 @@ import {
   getLastAdvancePerfMs,
 } from '../services/nativePlaybackBridge';
 import {
-  alignLyricsToAudioDuration,
   buildLineWordTimings,
   computeExactEnhancedWordProgress,
-  computeWeightedWordProgress,
   distributePlainLyricsAcrossDuration,
   fetchTrackLyrics,
   getCachedLyrics,
@@ -89,7 +88,7 @@ function InstantCoverImage({
   const cachedOrRaw = resolveCoverDisplayUrl(src);
   const resolvedSrc = cachedOrRaw.startsWith('blob:')
     ? cachedOrRaw
-    : optimizeArtworkUrl(cachedOrRaw, 500) || cachedOrRaw;
+    : optimizeArtworkUrl(cachedOrRaw, 480) || cachedOrRaw;
   if (!resolvedSrc || failed) {
     return (
       <div
@@ -102,6 +101,7 @@ function InstantCoverImage({
 
   return (
     <img
+      key={resolvedSrc}
       src={resolvedSrc}
       alt={alt}
       loading="eager"
@@ -202,11 +202,13 @@ function OledEqualizerBars({
   isPlaying,
   isLoading,
   paused = false,
+  hasError = false,
   effect,
 }: {
   isPlaying: boolean;
   isLoading: boolean;
   paused?: boolean;
+  hasError?: boolean;
   effect: SoundEffectMode;
 }) {
   const [isDocHidden, setIsDocHidden] = useState(
@@ -219,7 +221,8 @@ function OledEqualizerBars({
     return () => document.removeEventListener('visibilitychange', onVis);
   }, []);
 
-  const activeAnimating = isPlaying && !isLoading && !paused && !isDocHidden;
+  const activeAnimating = isPlaying && !isLoading && !paused && !hasError && !isDocHidden;
+  const hideBars = hasError || (paused && !isLoading);
   const speedMultiplier =
     effect === 'sped_up'
       ? 0.72
@@ -230,35 +233,37 @@ function OledEqualizerBars({
       : 1;
 
   return (
-    <div className="w-full flex flex-col items-center justify-center gap-1 select-none shrink-0">
-      <div
-        className="flex items-end justify-center gap-[5px] h-[22px]"
-        aria-hidden="true"
-      >
-        {Array.from({ length: EQ_BAR_COUNT }, (_, idx) => {
-          const isAccentBar = idx >= 4 && idx <= 8;
-          const restScale = EQ_WEIGHTS[idx] * 0.34;
-          return (
-            <span
-              key={idx}
-              className="w-[3px] h-full rounded-full origin-bottom transition-opacity duration-200 soundway-eq-bar"
-              style={{
-                backgroundColor: isAccentBar ? 'var(--accent)' : '#F4F4F5',
-                opacity: activeAnimating ? (isAccentBar ? 0.95 : 0.6) : 0.25,
-                transform: activeAnimating ? undefined : `scaleY(${restScale})`,
-                willChange: 'transform',
-                animationName: activeAnimating ? EQ_ANIMS[idx % EQ_ANIMS.length] : 'none',
-                animationDuration: `${(0.75 * speedMultiplier + (idx % 3) * 0.14).toFixed(2)}s`,
-                animationTimingFunction: 'ease-in-out',
-                animationIterationCount: 'infinite',
-                animationDelay: `${idx * 65}ms`,
-                animationPlayState: activeAnimating ? 'running' : 'paused',
-              }}
-            />
-          );
-        })}
-      </div>
-      {isLoading && (
+    <div className="w-full min-h-[24px] mb-3 flex flex-col items-center justify-center gap-1 select-none shrink-0">
+      {!hideBars && (
+        <div
+          className="flex items-end justify-center gap-[5px] h-6"
+          aria-hidden="true"
+        >
+          {Array.from({ length: EQ_BAR_COUNT }, (_, idx) => {
+            const isAccentBar = idx >= 4 && idx <= 8;
+            const restScale = EQ_WEIGHTS[idx] * 0.28;
+            return (
+              <span
+                key={idx}
+                className="w-[3px] h-full rounded-full origin-bottom transition-opacity duration-200 soundway-eq-bar"
+                style={{
+                  backgroundColor: isAccentBar ? 'var(--accent)' : '#F4F4F5',
+                  opacity: activeAnimating ? (isAccentBar ? 0.95 : 0.6) : 0.28,
+                  transform: activeAnimating ? undefined : `scaleY(${restScale})`,
+                  willChange: 'transform',
+                  animationName: activeAnimating ? EQ_ANIMS[idx % EQ_ANIMS.length] : 'none',
+                  animationDuration: `${(0.75 * speedMultiplier + (idx % 3) * 0.14).toFixed(2)}s`,
+                  animationTimingFunction: 'ease-in-out',
+                  animationIterationCount: 'infinite',
+                  animationDelay: `${idx * 65}ms`,
+                  animationPlayState: activeAnimating ? 'running' : 'paused',
+                }}
+              />
+            );
+          })}
+        </div>
+      )}
+      {isLoading && !hasError && (
         <p className="text-[11px] font-medium tracking-wide text-[#A1A1AA]">
           Menyiapkan audio...
         </p>
@@ -645,7 +650,7 @@ function SmartHookButton({
   );
 }
 
-export function FullPlayer({
+export const FullPlayer = memo(function FullPlayer({
   track,
   isPlaying,
   isLoading,
@@ -746,7 +751,7 @@ export function FullPlayer({
   const userScrollingUntilRef = useRef(0);
   const relockTimerRef = useRef<number | null>(null);
   const needsInstantJumpRef = useRef(true);
-  const durationMismatchRefetchedRef = useRef<Set<string>>(new Set());
+  const [lyricsFetchedOnce, setLyricsFetchedOnce] = useState(false);
 
   useEffect(() => {
     try {
@@ -778,7 +783,12 @@ export function FullPlayer({
 
   const expectedDurationRef = useRef<number>(duration > 20 ? duration : track.duration);
   const lyricSeekGuardRef = useRef<{ targetSec: number; expiresAt: number } | null>(null);
-  const [lyricClockSec, setLyricClockSec] = useState<number>(() => Math.max(0, currentTime || 0));
+  const [activeLineIndexState, setActiveLineIndexState] = useState<number>(-1);
+  const activeLineIndexRef = useRef<number>(-1);
+  const [activeWordIndexState, setActiveWordIndexState] = useState<number>(-1);
+  const activeWordIndexRef = useRef<number>(-1);
+  const [inInstrumentalGap, setInInstrumentalGap] = useState<boolean>(false);
+  const inInstrumentalGapRef = useRef<boolean>(false);
   const anchorRef = useRef<{
     posSec: number;
     clientMs: number;
@@ -817,20 +827,128 @@ export function FullPlayer({
     snapNextFrameRef.current = true;
     lyricSeekGuardRef.current = null;
     monotonicSecRef.current = 0;
+    activeLineIndexRef.current = -1;
+    activeWordIndexRef.current = -1;
+    inInstrumentalGapRef.current = false;
+    setActiveLineIndexState(-1);
+    setActiveWordIndexState(-1);
+    setInInstrumentalGap(false);
     anchorRef.current = {
       posSec: 0,
       clientMs: performance.now(),
       playbackRate: resolveModePlaybackRate(effect),
       audioMode: effect,
     };
+    const cachedImmediate = getCachedLyrics(track.title, track.artist, track.id, trackRefDur);
+    const validCached =
+      cachedImmediate && cachedImmediate.status !== 'none' ? cachedImmediate : null;
     setLyricsLoading(false);
+    setLyricsFetchedOnce(Boolean(validCached));
     setTranslationLoading(false);
-    setLyricsData(getCachedLyrics(track.title, track.artist, track.id, trackRefDur));
+    setLyricsData(validCached);
     setTranslationData(getCachedTranslation(track.title, track.artist));
     if (lyricsScrollRef.current) {
       lyricsScrollRef.current.scrollTop = 0;
     }
   }, [track.id, track.title, track.artist, track.officialDuration, track.duration, resolveModePlaybackRate]);
+
+  const activeSyncedLines = useMemo(() => {
+    if (!lyricsData || lyricsData.status === 'none') return [];
+    if (Array.isArray(lyricsData.syncedLines) && lyricsData.syncedLines.length > 0) {
+      return normalizeSyncedLyricLines(lyricsData.syncedLines, safeDuration);
+    }
+    if (lyricsData.plainLyrics) {
+      return distributePlainLyricsAcrossDuration(lyricsData.plainLyrics, safeDuration);
+    }
+    return [];
+  }, [lyricsData, safeDuration]);
+
+  const autoTimelineScale = useMemo(() => {
+    if (!isSpeedAlteredTrackOrMode(track.title, effect)) {
+      return 1.0;
+    }
+    const sourceDur = lyricsData?.sourceDurationSec || lyricsData?.matchedDuration || 0;
+    const actualAudioDur = safeDuration > 30 ? safeDuration : 0;
+    if (sourceDur > 30 && actualAudioDur > 30) {
+      const ratio = sourceDur / actualAudioDur;
+      if (ratio >= 0.62 && ratio <= 1.48 && Math.abs(ratio - 1.0) >= 0.06) {
+        return ratio;
+      }
+    }
+    return 1.0;
+  }, [track.title, effect, lyricsData?.sourceDurationSec, lyricsData?.matchedDuration, safeDuration]);
+
+  const wordMetaPerLine = useMemo(() => {
+    const totalDur = duration > 20 ? duration : track.duration;
+    return activeSyncedLines.map((line, idx) => {
+      const nextLineStartSec =
+        idx + 1 < activeSyncedLines.length
+          ? activeSyncedLines[idx + 1].time
+          : totalDur && totalDur > line.time
+          ? Math.min(totalDur, line.time + 8)
+          : undefined;
+      return buildLineWordTimings(line.text, line.words, line.time, nextLineStartSec);
+    });
+  }, [activeSyncedLines, duration, track.duration]);
+
+  const paintLyricsAtTime = useCallback(
+    (audioSec: number, applyLead: boolean) => {
+      const effectiveTime = Math.max(0, (audioSec + (applyLead ? 0.045 : 0)) * autoTimelineScale);
+      let nextIdx = -1;
+      for (let i = activeSyncedLines.length - 1; i >= 0; i--) {
+        if (activeSyncedLines[i].time <= effectiveTime + 0.08) {
+          nextIdx = i;
+          break;
+        }
+      }
+
+      if (nextIdx !== activeLineIndexRef.current) {
+        activeLineIndexRef.current = nextIdx;
+        setActiveLineIndexState(nextIdx);
+      }
+
+      if (nextIdx >= 0 && nextIdx + 1 < activeSyncedLines.length) {
+        const line = activeSyncedLines[nextIdx];
+        const nextLineObj = activeSyncedLines[nextIdx + 1];
+        const estEndSec =
+          line && typeof line.estimatedEndSec === 'number' && Number.isFinite(line.estimatedEndSec)
+            ? line.estimatedEndSec
+            : (line?.time ?? 0) + 4.0;
+        const showGap =
+          Boolean(nextLineObj) &&
+          nextLineObj.time - estEndSec >= 5.0 &&
+          effectiveTime >= estEndSec &&
+          effectiveTime < nextLineObj.time - 0.12;
+        if (showGap !== inInstrumentalGapRef.current) {
+          inInstrumentalGapRef.current = showGap;
+          setInInstrumentalGap(showGap);
+        }
+      } else if (inInstrumentalGapRef.current) {
+        inInstrumentalGapRef.current = false;
+        setInInstrumentalGap(false);
+      }
+
+      let nextWordIdx = -1;
+      if (nextIdx >= 0 && nextIdx < wordMetaPerLine.length) {
+        const activeMeta = wordMetaPerLine[nextIdx];
+        if (activeMeta && Array.isArray(activeMeta.words) && activeMeta.words.length > 0) {
+          for (let w = 0; w < activeMeta.words.length; w++) {
+            const wSlot = activeMeta.words[w];
+            if (!wSlot) continue;
+            const wp = computeExactEnhancedWordProgress(wSlot, effectiveTime);
+            if (wp > 0.01) {
+              nextWordIdx = w;
+            }
+          }
+        }
+      }
+      if (nextWordIdx !== activeWordIndexRef.current) {
+        activeWordIndexRef.current = nextWordIdx;
+        setActiveWordIndexState(nextWordIdx);
+      }
+    },
+    [activeSyncedLines, wordMetaPerLine, autoTimelineScale]
+  );
 
   useEffect(() => {
     if (prevEffectRef.current === effect) return;
@@ -848,8 +966,8 @@ export function FullPlayer({
     };
     monotonicSecRef.current = clampedPos;
     snapNextFrameRef.current = true;
-    setLyricClockSec(clampedPos);
-  }, [effect, safeDuration, resolveModePlaybackRate]);
+    paintLyricsAtTime(clampedPos, false);
+  }, [effect, safeDuration, resolveModePlaybackRate, paintLyricsAtTime]);
 
   useEffect(() => {
     const onClockSnap = (ev: Event) => {
@@ -876,7 +994,7 @@ export function FullPlayer({
       snapNextFrameRef.current = true;
       userScrollingUntilRef.current = 0;
       needsInstantJumpRef.current = true;
-      setLyricClockSec(clampedPos);
+      paintLyricsAtTime(clampedPos, false);
     };
     window.addEventListener('soundway:lyric-clock-snap', onClockSnap);
     const unsubNative = registerNativePlaybackStateListener((event) => {
@@ -900,14 +1018,14 @@ export function FullPlayer({
       if (modeChanged || largeJump) {
         monotonicSecRef.current = clampedSec;
         snapNextFrameRef.current = true;
-        setLyricClockSec(clampedSec);
+        paintLyricsAtTime(clampedSec, isPlaying && !isBuffering);
       }
     });
     return () => {
       window.removeEventListener('soundway:lyric-clock-snap', onClockSnap);
       unsubNative();
     };
-  }, [track.id, effect, safeDuration, resolveModePlaybackRate]);
+  }, [track.id, effect, safeDuration, isPlaying, isBuffering, resolveModePlaybackRate, paintLyricsAtTime]);
 
   useLayoutEffect(() => {
     const rawPropTime = Number.isFinite(currentTime) ? Math.max(0, currentTime) : 0;
@@ -923,7 +1041,7 @@ export function FullPlayer({
         playbackRate: resolveModePlaybackRate(effect),
         audioMode: effect,
       };
-      setLyricClockSec(0);
+      paintLyricsAtTime(0, false);
       return;
     }
 
@@ -963,8 +1081,8 @@ export function FullPlayer({
       ),
       audioMode: anchorRef.current.audioMode || effect,
     };
-    setLyricClockSec(syncedSec);
-  }, [currentTime, track.id, safeDuration, effect, resolveModePlaybackRate]);
+    paintLyricsAtTime(syncedSec, isPlaying && !isBuffering);
+  }, [currentTime, track.id, safeDuration, effect, isPlaying, isBuffering, resolveModePlaybackRate, paintLyricsAtTime]);
 
   const isClockActive =
     lyricsOpen &&
@@ -989,8 +1107,8 @@ export function FullPlayer({
     };
     monotonicSecRef.current = clampedPos;
     snapNextFrameRef.current = true;
-    setLyricClockSec(clampedPos);
-  }, [lyricsOpen, safeDuration, effect, resolveModePlaybackRate]);
+    paintLyricsAtTime(clampedPos, isClockActive);
+  }, [lyricsOpen, safeDuration, effect, isClockActive, resolveModePlaybackRate, paintLyricsAtTime]);
 
   useEffect(() => {
     if (!isClockActive) return;
@@ -1013,7 +1131,7 @@ export function FullPlayer({
         anchorPerfMs: anchor.clientMs,
         lastAdvancePerfMs: getLastAdvancePerfMs(),
         nowPerfMs: nowPerf,
-        playing: isClockActive,
+        playing: true,
         buffering: false,
         rate: anchor.playbackRate,
         durationMs: safeDuration > 0 ? Math.round(safeDuration * 1000) : undefined,
@@ -1030,15 +1148,13 @@ export function FullPlayer({
         candidate = Math.max(monotonicSecRef.current, candidate);
       }
       const bounded = safeDuration > 0 ? Math.min(candidate, safeDuration) : candidate;
-      if (Math.abs(bounded - monotonicSecRef.current) >= 0.025) {
-        monotonicSecRef.current = bounded;
-        setLyricClockSec(bounded);
-      }
+      monotonicSecRef.current = bounded;
+      paintLyricsAtTime(bounded, true);
       rafId = window.requestAnimationFrame(tick);
     };
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
-  }, [isClockActive, effect, track.id, safeDuration, resolveModePlaybackRate]);
+  }, [isClockActive, effect, track.id, safeDuration, resolveModePlaybackRate, paintLyricsAtTime]);
 
   useEffect(() => {
     if (!lyricsOpen) return;
@@ -1062,19 +1178,23 @@ export function FullPlayer({
     );
     if (
       cached &&
+      cached.status !== 'none' &&
       (!expectedDur ||
         expectedDur <= 20 ||
         !cached.matchedDuration ||
-        Math.abs(cached.matchedDuration - expectedDur) <= 15)
+        Math.abs(cached.matchedDuration - expectedDur) <= 6)
     ) {
-      const aligned =
-        expectedDur > 20 ? alignLyricsToAudioDuration(cached, expectedDur) : cached;
-      setLyricsData(skipIntroSec > 0.25 ? shiftLyricsByIntroSkip(aligned, skipIntroSec) : aligned);
+      setLyricsData(skipIntroSec > 0.25 ? shiftLyricsByIntroSkip(cached, skipIntroSec) : cached);
       setLyricsLoading(false);
+      setLyricsFetchedOnce(true);
       return;
     }
     if (isAppIdlePaused()) {
       setLyricsLoading(false);
+      return;
+    }
+    if (isLoading && isPrepared === false) {
+      setLyricsLoading(true);
       return;
     }
 
@@ -1087,12 +1207,14 @@ export function FullPlayer({
       .then((res) => {
         if (!controller.signal.aborted) {
           setLyricsData(res);
+          setLyricsFetchedOnce(true);
           needsInstantJumpRef.current = true;
         }
       })
       .catch(() => {
         if (!controller.signal.aborted) {
-          setLyricsData({ syncedLines: [], plainLyrics: '' });
+          setLyricsData({ status: 'none', syncedLines: [], plainLyrics: '' });
+          setLyricsFetchedOnce(true);
         }
       })
       .finally(() => {
@@ -1102,77 +1224,17 @@ export function FullPlayer({
       });
 
     return () => controller.abort();
-  }, [lyricsOpen, track.id, track.title, track.artist, track.officialDuration, track.duration, track.skipSegments]);
-
-  useEffect(() => {
-    if (!lyricsOpen || lyricsLoading || !lyricsData) return;
-    if (isPrepared === false) return;
-    if (normPropDuration <= 30) return;
-    if (isSpeedAlteredTrackOrMode(track.title, effect)) return;
-
-    const sourceDur = lyricsData.sourceDurationSec || lyricsData.matchedDuration || 0;
-    if (sourceDur <= 30 || Math.abs(normPropDuration - sourceDur) <= 8) return;
-    if (durationMismatchRefetchedRef.current.has(track.id)) return;
-    if (isAppIdlePaused()) return;
-
-    durationMismatchRefetchedRef.current.add(track.id);
-    const controller = new AbortController();
-    const skipIntroSec = extractIntroSkipSec(track.skipSegments);
-
-    fetchTrackLyrics(
-      track.title,
-      track.artist,
-      controller.signal,
-      normPropDuration,
-      skipIntroSec,
-      { trackId: track.id, forceRefresh: true }
-    )
-      .then((res) => {
-        if (!controller.signal.aborted && (res.syncedLines.length > 0 || res.plainLyrics)) {
-          setLyricsData(res);
-          needsInstantJumpRef.current = true;
-        }
-      })
-      .catch(() => {});
-
-    return () => controller.abort();
   }, [
     lyricsOpen,
-    lyricsLoading,
-    lyricsData,
+    isLoading,
     isPrepared,
-    normPropDuration,
     track.id,
     track.title,
     track.artist,
+    track.officialDuration,
+    track.duration,
     track.skipSegments,
-    effect,
   ]);
-
-  const autoTimelineScale = useMemo(() => {
-    if (!isSpeedAlteredTrackOrMode(track.title, effect)) {
-      return 1.0;
-    }
-    const sourceDur = lyricsData?.sourceDurationSec || lyricsData?.matchedDuration || 0;
-    const actualAudioDur = safeDuration > 30 ? safeDuration : 0;
-    if (sourceDur > 30 && actualAudioDur > 30) {
-      const ratio = sourceDur / actualAudioDur;
-      if (ratio >= 0.62 && ratio <= 1.48 && Math.abs(ratio - 1.0) >= 0.06) {
-        return ratio;
-      }
-    }
-    return 1.0;
-  }, [track.title, effect, lyricsData?.sourceDurationSec, lyricsData?.matchedDuration, safeDuration]);
-
-  const activeSyncedLines = useMemo(() => {
-    if (lyricsData?.syncedLines && lyricsData.syncedLines.length > 0) {
-      return normalizeSyncedLyricLines(lyricsData.syncedLines, safeDuration);
-    }
-    if (lyricsData?.plainLyrics) {
-      return distributePlainLyricsAcrossDuration(lyricsData.plainLyrics, safeDuration);
-    }
-    return [];
-  }, [lyricsData?.syncedLines, lyricsData?.plainLyrics, safeDuration]);
 
   const lyricSourceLines = useMemo(() => {
     if (activeSyncedLines.length > 0) {
@@ -1211,28 +1273,7 @@ export function FullPlayer({
     return () => controller.abort();
   }, [lyricsOpen, translateIdEnabled, lyricSourceLines, track.id, track.title, track.artist]);
 
-  const wordMetaPerLine = useMemo(() => {
-    const totalDur = duration > 20 ? duration : track.duration;
-    return activeSyncedLines.map((line, idx) => {
-      const nextLineStartSec =
-        idx + 1 < activeSyncedLines.length
-          ? activeSyncedLines[idx + 1].time
-          : totalDur && totalDur > line.time
-          ? Math.min(totalDur, line.time + 8)
-          : undefined;
-      return buildLineWordTimings(line.text, line.words, line.time, nextLineStartSec);
-    });
-  }, [activeSyncedLines, duration, track.duration]);
-
-  const effectiveLyricClock = isTrackTransitionFrame ? 0 : lyricClockSec;
-  const effectiveTime = Math.max(0, effectiveLyricClock * autoTimelineScale);
-  let activeLineIndex = -1;
-  for (let i = activeSyncedLines.length - 1; i >= 0; i--) {
-    if (activeSyncedLines[i].time <= effectiveTime + 0.12) {
-      activeLineIndex = i;
-      break;
-    }
-  }
+  const activeLineIndex = isTrackTransitionFrame ? -1 : activeLineIndexState;
 
   const scrollToActiveLyric = useCallback(
     (behavior: 'auto' | 'smooth') => {
@@ -1247,7 +1288,7 @@ export function FullPlayer({
       if (cRect.height === 0) return;
       const targetTop = Math.max(
         0,
-        container.scrollTop + (eRect.top - cRect.top) - container.clientHeight / 2 + eRect.height / 2
+        container.scrollTop + (eRect.top - cRect.top) - container.clientHeight * 0.38 + eRect.height / 2
       );
       container.scrollTo({ top: targetTop, behavior });
     },
@@ -1255,7 +1296,7 @@ export function FullPlayer({
   );
 
   const registerUserLyricScroll = useCallback(() => {
-    userScrollingUntilRef.current = Date.now() + 2000;
+    userScrollingUntilRef.current = Date.now() + 3000;
     if (relockTimerRef.current !== null) {
       window.clearTimeout(relockTimerRef.current);
     }
@@ -1263,7 +1304,7 @@ export function FullPlayer({
       relockTimerRef.current = null;
       userScrollingUntilRef.current = 0;
       scrollToActiveLyric('smooth');
-    }, 2000);
+    }, 3000);
   }, [scrollToActiveLyric]);
 
   useEffect(() => {
@@ -1475,10 +1516,10 @@ export function FullPlayer({
               }}
               className="relative flex-1 overflow-y-auto px-5 py-4 no-scrollbar"
             >
-              {lyricsLoading ? (
+              {lyricsLoading || (!lyricsFetchedOnce && activeSyncedLines.length === 0 && !lyricsData?.instrumental) ? (
                 <div className="h-full flex flex-col items-center justify-center gap-2.5 text-[#A1A1AA]">
                   <Loader2 size={24} className="animate-spin text-[#F4F4F5]" />
-                  <p className="text-xs font-medium">Memuat lirik lagu...</p>
+                  <p className="text-xs font-medium">Mencari lirik sinkron...</p>
                 </div>
               ) : (
                 <AnimatePresence mode="wait" initial={false}>
@@ -1521,35 +1562,12 @@ export function FullPlayer({
                             ? 'text-[15px]'
                             : 'text-sm';
 
-                        const distance =
-                          activeLineIndex >= 0 ? Math.abs(idx - activeLineIndex) : 99;
                         const targetScale = isLineActive ? 1.02 : 1;
-                        const targetOpacity = isLineActive
-                          ? 1
-                          : distance === 1
-                          ? 0.42
-                          : 0.24;
+                        const lineBaseColor = isLineActive
+                          ? '#FFFFFF'
+                          : 'rgba(255,255,255,0.34)';
 
-                        const lineStart = line.time;
-                        const nextLineObj = activeSyncedLines[idx + 1];
-                        const lineEnd = nextLineObj
-                          ? Math.max(lineStart + 0.4, nextLineObj.time)
-                          : Math.max(
-                              lineStart + 0.4,
-                              safeDuration > lineStart ? safeDuration : lineStart + 4
-                            );
-                        const estEndSec =
-                          typeof line.estimatedEndSec === 'number' &&
-                          Number.isFinite(line.estimatedEndSec)
-                            ? line.estimatedEndSec
-                            : line.time + 4.0;
-                        const showSilentGapDots = Boolean(
-                          isLineActive &&
-                            nextLineObj &&
-                            nextLineObj.time - estEndSec >= 5.5 &&
-                            effectiveTime >= estEndSec &&
-                            effectiveTime < nextLineObj.time - 0.12
-                        );
+                        const showSilentGapDots = Boolean(isLineActive && inInstrumentalGap);
 
                         return (
                           <div key={`${line.time}_${idx}`} className="space-y-3">
@@ -1591,64 +1609,51 @@ export function FullPlayer({
                                   audioMode: anchorRef.current.audioMode || effect,
                                 };
                                 userScrollingUntilRef.current = 0;
-                                setLyricClockSec(targetSec);
+                                paintLyricsAtTime(targetSec, false);
                                 onSeek(targetSec);
                               }}
                               style={{
-                                opacity: targetOpacity,
+                                opacity: 1,
+                                color: lineBaseColor,
                                 transform: `translate3d(0, 0, 0) scale(${targetScale})`,
-                                transitionProperty: 'transform, opacity',
-                                transitionDuration: '240ms',
+                                transitionProperty: 'transform, color',
+                                transitionDuration: '200ms',
                                 transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)',
-                                willChange: 'transform, opacity',
+                                willChange: 'transform',
                                 backfaceVisibility: 'hidden',
                                 WebkitBackfaceVisibility: 'hidden',
                               }}
                               className={`block w-full text-left origin-left cursor-pointer tracking-[-0.02em] leading-snug ${
                                 isLineActive
-                                  ? `${activeSizeCls} font-bold text-white`
-                                  : `${inactiveSizeCls} font-medium text-white`
+                                  ? `${activeSizeCls} font-bold`
+                                  : `${inactiveSizeCls} font-medium`
                               }`}
                             >
-                              {meta && meta.words.length > 0 ? (
+                              {meta && Array.isArray(meta.words) && meta.words.length > 0 ? (
                                 <span className="block leading-snug">
                                   {meta.tokens.map((tok, tIdx) => {
                                     if (tok.trim().length === 0) {
                                       return <span key={tIdx}>{tok}</span>;
                                     }
                                     const wIdx = wordSlotCounter++;
-                                    const wSlot = meta.words[wIdx];
-                                    let wordProg = 0;
-                                    if (isLineActive && wSlot) {
-                                      wordProg =
-                                        meta.hasEnhancedTimestamps &&
-                                        typeof wSlot.exactStartTime === 'number' &&
-                                        typeof wSlot.exactEndTime === 'number'
-                                          ? computeExactEnhancedWordProgress(wSlot, effectiveTime)
-                                          : computeWeightedWordProgress(
-                                              meta.words.map((w) => w.text),
-                                              wIdx,
-                                              effectiveTime,
-                                              lineStart,
-                                              Math.min(lineEnd, estEndSec)
-                                            );
-                                    } else if (activeLineIndex > idx) {
-                                      wordProg = 1;
-                                    }
-                                    const wordPct = `${(Math.max(0, Math.min(1, wordProg)) * 100).toFixed(1)}%`;
+                                    const isWordActive = isLineActive && wIdx === activeWordIndexState;
+                                    const isWordSung =
+                                      isLineActive &&
+                                      activeWordIndexState >= 0 &&
+                                      wIdx < activeWordIndexState;
+                                    const wordColor = !isLineActive
+                                      ? 'rgba(255,255,255,0.34)'
+                                      : isWordActive || isWordSung
+                                      ? '#FFFFFF'
+                                      : 'rgba(255,255,255,0.52)';
                                     return (
                                       <span
                                         key={tIdx}
-                                        data-word-progress={wordProg.toFixed(3)}
-                                        className="inline-block"
+                                        className="inline-block transition-colors duration-150 ease-out"
                                         style={{
-                                          ['--p' as string]: wordPct,
-                                          backgroundImage:
-                                            'linear-gradient(90deg, #FFFFFF var(--p, 0%), rgba(255,255,255,0.42) var(--p, 0%))',
-                                          WebkitBackgroundClip: 'text',
-                                          backgroundClip: 'text',
-                                          color: 'transparent',
-                                          WebkitTextFillColor: 'transparent',
+                                          color: wordColor,
+                                          fontWeight: isWordActive ? 700 : isLineActive ? 600 : 500,
+                                          opacity: 1,
                                         }}
                                       >
                                         {tok}
@@ -1657,7 +1662,9 @@ export function FullPlayer({
                                   })}
                                 </span>
                               ) : (
-                                <span className="block leading-snug">{line.text}</span>
+                                <span className="block leading-snug" style={{ color: lineBaseColor }}>
+                                  {line.text}
+                                </span>
                               )}
                               {trText && (
                                 <span
@@ -1751,12 +1758,13 @@ export function FullPlayer({
               isPlaying={Boolean(isPlaying && isPrepared && !isBuffering)}
               isLoading={Boolean(showLoadingSpinner)}
               paused={lyricsOpen || !isPlaying || showLoadingSpinner || isBuffering}
+              hasError={Boolean(hasPlaybackError)}
               effect={effect}
             />
           </div>
         </div>
 
-        <div className="space-y-2 shrink-0">
+        <div className="space-y-2 pt-1 shrink-0">
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0 flex-1 overflow-hidden">
               <AnimatePresence mode="popLayout" initial={false}>
@@ -1871,11 +1879,21 @@ export function FullPlayer({
 
           <button
             type="button"
-            onClick={onTogglePlay}
-            aria-label={showLoadingSpinner ? 'Menyiapkan audio' : isPlaying ? 'Jeda lagu' : 'Putar lagu'}
+            onClick={hasPlaybackError && onRetry ? onRetry : onTogglePlay}
+            aria-label={
+              hasPlaybackError
+                ? 'Coba putar lagi'
+                : showLoadingSpinner
+                ? 'Batalkan memuat dan jeda'
+                : isPlaying
+                ? 'Jeda lagu'
+                : 'Putar lagu'
+            }
             className="w-[66px] h-[66px] rounded-full bg-[#F5F5F7] text-[#09090B] flex items-center justify-center hover:bg-white active:scale-[0.92] transition-transform duration-150 ease-[cubic-bezier(0.34,1.56,0.64,1)]"
           >
-            {showLoadingSpinner ? (
+            {hasPlaybackError ? (
+              <RotateCw size={24} strokeWidth={2.2} />
+            ) : showLoadingSpinner ? (
               <span className="flex items-center justify-center gap-1.5" aria-hidden="true">
                 <span
                   className="w-1.5 h-1.5 rounded-full bg-[#000000] micro-wave-dot"
@@ -2014,4 +2032,4 @@ export function FullPlayer({
       />
     </motion.div>
   );
-}
+});

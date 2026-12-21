@@ -61,20 +61,23 @@ export class ErrorBoundary extends React.Component<
     }
 
     const canAutoRecover = shouldAutoRecoverBoundary(this.recentErrorTimes, now);
-    const delayMs = canAutoRecover ? 48 : 2200;
+    if (!canAutoRecover) {
+      this.setState({
+        hasError: true,
+        isRecovering: false,
+      });
+      return;
+    }
 
     // Auto-recover UI cleanly without ever pausing or interrupting active audio playback
     this.recoverTimer = window.setTimeout(() => {
       this.recoverTimer = null;
-      if (!canAutoRecover) {
-        this.recentErrorTimes = [];
-      }
       this.setState((prev) => ({
         hasError: false,
         isRecovering: false,
         recoveryEpoch: prev.recoveryEpoch + 1,
       }));
-    }, delayMs);
+    }, 48);
   }
 
   componentWillUnmount(): void {

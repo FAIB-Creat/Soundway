@@ -44,6 +44,7 @@ import {
 import {
   buildCanonicalTrackCacheKey,
   getCanonicalFormatMode,
+  inferAudioProviderFromUrl,
   isSignedStreamUrlExpired,
   isValidStudioMatch,
   resolveAudioStreamMultiSource,
@@ -6460,6 +6461,7 @@ async function resolveTrackInternal(
     bypassCircuitBreaker?: boolean;
     skipPrewarm?: boolean;
     excludeUrls?: string[];
+    excludeProviders?: string[];
   }
 ): Promise<Track> {
   if (signal?.aborted) {
@@ -6838,6 +6840,9 @@ async function resolveTrackInternal(
           ...(options?.bypassCircuitBreaker ? { bypassCircuitBreaker: true } : {}),
           ...(options?.skipPrewarm ? { skipPrewarm: true } : {}),
           ...(options?.excludeUrls?.length ? { excludeUrls: options.excludeUrls } : {}),
+          ...(options?.excludeProviders?.length
+            ? { excludeProviders: options.excludeProviders }
+            : {}),
         }
       );
       const primary = res?.primaryUrl || res?.url || '';
@@ -6984,6 +6989,9 @@ async function resolveTrackInternal(
           ...(options?.bypassCircuitBreaker ? { bypassCircuitBreaker: true } : {}),
           ...(options?.skipPrewarm ? { skipPrewarm: true } : {}),
           ...(options?.excludeUrls?.length ? { excludeUrls: options.excludeUrls } : {}),
+          ...(options?.excludeProviders?.length
+            ? { excludeProviders: options.excludeProviders }
+            : {}),
         }
       );
       const fallbackPrimary = fallbackResolved?.primaryUrl || fallbackResolved?.url || '';
@@ -7118,7 +7126,13 @@ export function getCachedPlayableTrack(track: Track): Track | null {
 }
 
 export async function resolveFreshBackupStreams(
-  track: Track
+  track: Track,
+  options?: {
+    excludeUrls?: string[];
+    excludeProviders?: string[];
+    bypassCache?: boolean;
+    bypassCircuitBreaker?: boolean;
+  }
 ): Promise<{
   urls: string[];
   headers?: Record<string, string>;
@@ -7127,6 +7141,24 @@ export async function resolveFreshBackupStreams(
   duration: number;
 } | null> {
   if (track.source === 'local') return null;
+
+  const excludedUrlSet = new Set(
+    (options?.excludeUrls || []).map((u) => (u || '').trim()).filter(Boolean)
+  );
+  const excludedProviderSet = new Set(
+    (options?.excludeProviders || []).map((p) => (p || '').trim().toLowerCase()).filter(Boolean)
+  );
+  const isCandidateAllowed = (u: string): boolean => {
+    const clean = (u || '').trim();
+    if (!clean || excludedUrlSet.has(clean)) return false;
+    if (isNonAudioStreamCandidate(undefined, clean)) return false;
+    if (isSignedStreamUrlExpired(clean)) return false;
+    if (excludedProviderSet.size > 0) {
+      const inferred = inferAudioProviderFromUrl(clean);
+      if (inferred && excludedProviderSet.has(inferred)) return false;
+    }
+    return true;
+  };
 
   const canonicalKey = getTrackCacheKey(track);
   deleteStreamCacheKey(canonicalKey);
@@ -7158,6 +7190,10 @@ export async function resolveFreshBackupStreams(
       expectedDurationSec: officialDuration || (track.duration > 20 ? Math.round(track.duration) : 0),
       category: track.mood,
       formatMode: getCanonicalFormatMode(track.title, track.artist, track.mood),
+      bypassCache: options?.bypassCache ?? true,
+      bypassCircuitBreaker: options?.bypassCircuitBreaker ?? true,
+      ...(options?.excludeUrls?.length ? { excludeUrls: options.excludeUrls } : {}),
+      ...(options?.excludeProviders?.length ? { excludeProviders: options.excludeProviders } : {}),
     }
   ).catch(() => null);
 
@@ -7183,7 +7219,7 @@ export async function resolveFreshBackupStreams(
       );
       verifiedVideoIds.push(winner.vid);
       for (const u of winner.meta.urls) {
-        if (u && !isNonAudioStreamCandidate(undefined, u) && !collectedUrls.includes(u)) {
+        if (isCandidateAllowed(u) && !collectedUrls.includes(u)) {
           collectedUrls.push(u);
         }
       }
@@ -7206,7 +7242,7 @@ export async function resolveFreshBackupStreams(
         ? multiBackup.candidateUrls
         : [multiBackupPrimary, ...(multiBackup.backupUrls || [])];
     for (const u of backupList) {
-      if (u && !isNonAudioStreamCandidate(undefined, u) && !collectedUrls.includes(u)) {
+      if (isCandidateAllowed(u) && !collectedUrls.includes(u)) {
         collectedUrls.push(u);
       }
     }
@@ -7263,6 +7299,7 @@ export async function resolveTrackPlayable(
     bypassCircuitBreaker?: boolean;
     skipPrewarm?: boolean;
     excludeUrls?: string[];
+    excludeProviders?: string[];
   }
 ): Promise<Track> {
   if (track.source === 'local') return track;
@@ -7275,21 +7312,28 @@ export async function resolveTrackPlayable(
     options?.excludeUrls && options.excludeUrls.length > 0
       ? new Set(options.excludeUrls.map((u) => u.trim()).filter(Boolean))
       : null;
+  const excludeProviderSet =
+    options?.excludeProviders && options.excludeProviders.length > 0
+      ? new Set(options.excludeProviders.map((p) => p.trim().toLowerCase()).filter(Boolean))
+      : null;
+  const isCachedUrlAllowed = (u: string): boolean => {
+    if (!u || isNonAudioStreamCandidate(undefined, u)) return false;
+    if (excludeSet && excludeSet.has(u)) return false;
+    if (excludeProviderSet) {
+      const inferred = inferAudioProviderFromUrl(u);
+      if (inferred && excludeProviderSet.has(inferred)) return false;
+    }
+    return true;
+  };
 
   if (!options?.bypassCache) {
     const cached = getValidCachedStreamEntry(track);
-    if (
-      cached &&
-      !isNonAudioStreamCandidate(undefined, cached.streamUrl) &&
-      (!excludeSet || !excludeSet.has(cached.streamUrl))
-    ) {
+    if (cached && isCachedUrlAllowed(cached.streamUrl)) {
       const officialDuration = track.officialDuration ?? cached.officialDuration;
       return withGuaranteedTrackArtwork({
         ...track,
         streamUrl: cached.streamUrl,
-        fallbackUrls: (cached.fallbackUrls || []).filter(
-          (u) => Boolean(u) && !isNonAudioStreamCandidate(undefined, u) && (!excludeSet || !excludeSet.has(u))
-        ),
+        fallbackUrls: (cached.fallbackUrls || []).filter((u) => isCachedUrlAllowed(u)),
         ...(cached.streamHeaders ? { streamHeaders: cached.streamHeaders } : {}),
         ...(cached.streamHeadersByUrl ? { streamHeadersByUrl: cached.streamHeadersByUrl } : {}),
         ...(cached.skipSegments?.length ? { skipSegments: cached.skipSegments } : {}),

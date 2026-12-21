@@ -781,12 +781,12 @@ public class MusicPlaybackService extends Service {
     private final Object artCacheWriteLock = new Object();
 
     private static final long PREPARE_TIMEOUT_MS = 5000L;
-    private static final long PREPARE_TIMEOUT_FIRST_CANDIDATE_MS = 3200L;
-    private static final long PREPARE_TIMEOUT_FINAL_CANDIDATE_MS = 5000L;
+    private static final long PREPARE_TIMEOUT_FIRST_CANDIDATE_MS = 3500L;
+    private static final long PREPARE_TIMEOUT_FINAL_CANDIDATE_MS = 5500L;
     private static final long ADVANCE_TIMEOUT_MS = 2500L;
     private static final long STALL_RECOVERY_TIMEOUT_MS = 4500L;
-    private static final long EMPTY_QUEUE_HOLD_TIMEOUT_MS = 8000L;
-    private static final long WAKE_LOCK_TIMEOUT_MS = 60L * 60L * 1000L;
+    private static final long EMPTY_QUEUE_HOLD_TIMEOUT_MS = 12000L;
+    private static final long WAKE_LOCK_TIMEOUT_MS = 15L * 60L * 1000L;
     private static final int MAX_CONSECUTIVE_ERROR_SKIPS = 3;
     private static final long USER_TOGGLE_LOCK_MS = 800L;
     private static final long OUTGOING_FADE_MS = 140L;
@@ -972,6 +972,7 @@ public class MusicPlaybackService extends Service {
     private volatile boolean activeTapCacheHit = false;
     private volatile String activeTapProvider = "";
     private volatile long activeTapBridgeMs = 0L;
+    private volatile boolean transientFocusPaused = false;
     @Nullable
     private MediaPlayer warmIdlePlayer;
     private final AtomicBoolean warmIdleAllocating = new AtomicBoolean(false);
@@ -1434,7 +1435,22 @@ public class MusicPlaybackService extends Service {
                 }
 
                 boolean rawPosAdvanced = safePosMs > lastTickPosMs + 25L;
-                if (mpPlaying && (rawPosAdvanced || !isBuffering)) {
+                boolean stuckPlayingBuffer = mpPlaying
+                    && (isLoading || isBuffering || playbackState == PlaybackState.BUFFERING || playbackState == PlaybackState.LOADING)
+                    && (playbackStartedAtElapsed > 0L && (nowElapsed - playbackStartedAtElapsed) >= 400L);
+                if (mpPlaying && (rawPosAdvanced || stuckPlayingBuffer || !isBuffering)) {
+                    if (stuckPlayingBuffer) {
+                        isLoading = false;
+                        isBuffering = false;
+                        isTransitioning = false;
+                        isPlaying = true;
+                        playbackState = PlaybackState.PLAYING;
+                        if (!isScreenOff) {
+                            emitStateToBridge("PLAYING", null);
+                        }
+                        updateMediaSessionAndNotification();
+                        updateOutsideAppOverlay();
+                    }
                     if (dur > 0L) currentDurationMs = dur;
 
                     long pos = safePosMs;
@@ -1523,7 +1539,7 @@ public class MusicPlaybackService extends Service {
                             emitStateToBridge("PLAYING", null);
                         }
                     }
-                    if (lastBufferedPercent >= 80 && !nextPrePreparedReady && !nextPrePreparedPreparing) {
+                    if (lastBufferedPercent >= 85 && !nextPrePreparedReady && !nextPrePreparedPreparing) {
                         maybePrePrepareNextTrack();
                     }
                 } else {
@@ -1550,21 +1566,51 @@ public class MusicPlaybackService extends Service {
             if (!takeoverActive || userExplicitlyPaused) {
                 return;
             }
-            if (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK
-                    || focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+            if (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) {
                 try {
                     isDucked = true;
                     cancelVolumeRamp();
-                    float duckVol = 0.25f;
+                    float duckVol = 0.2f;
                     synchronized (playerLock) {
                         if (nativePlayer != null) {
                             nativePlayer.setVolume(duckVol, duckVol);
                         }
                     }
                 } catch (Exception ignored) {}
+            } else if (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+                try {
+                    cancelVolumeRamp();
+                    boolean wasActive = isPlaying || playbackWanted;
+                    if (wasActive) {
+                        transientFocusPaused = true;
+                    }
+                    synchronized (playerLock) {
+                        if (nativePlayer != null && nativePlayerPrepared && nativePlayer.isPlaying()) {
+                            lastPositionMs = safeGetNativePosition();
+                            lastKnownPositionMs = Math.max(lastKnownPositionMs, lastPositionMs);
+                            lastPositionSyncedAtElapsed = SystemClock.elapsedRealtime();
+                            nativePlayer.pause();
+                        }
+                    }
+                    if (wasActive) {
+                        playbackState = PlaybackState.PAUSED;
+                        isPlaying = false;
+                        isLoading = false;
+                        isBuffering = false;
+                        stopPositionTicker();
+                        updateMediaSessionAndNotification();
+                        updateOutsideAppOverlay();
+                        emitStateToBridge("PAUSED", null);
+                    }
+                } catch (Exception ignored) {}
+            } else if (focusChange == AudioManager.AUDIOFOCUS_LOSS) {
+                transientFocusPaused = false;
+                pauseNativeTakeoverPlayback();
             } else if (focusChange == AudioManager.AUDIOFOCUS_GAIN) {
                 try {
                     isDucked = false;
+                    boolean shouldResumeTransient = transientFocusPaused;
+                    transientFocusPaused = false;
                     cancelVolumeRamp();
                     float targetVol = computeAudibleVolume();
                     currentVolume = targetVol;
@@ -1572,7 +1618,7 @@ public class MusicPlaybackService extends Service {
                     synchronized (playerLock) {
                         if (nativePlayer != null && nativePlayerPrepared) {
                             nativePlayer.setVolume(targetVol, targetVol);
-                            if (!isTransitioning && playbackWanted && !nativePlayer.isPlaying()) {
+                            if (!isTransitioning && (shouldResumeTransient || playbackWanted) && !nativePlayer.isPlaying()) {
                                 nativePlayer.start();
                                 playbackStartedAtElapsed = SystemClock.elapsedRealtime();
                                 restarted = true;
@@ -1580,6 +1626,7 @@ public class MusicPlaybackService extends Service {
                         }
                     }
                     if (restarted) {
+                        playbackWanted = true;
                         playbackState = PlaybackState.PLAYING;
                         isPlaying = true;
                         isLoading = false;
@@ -2398,6 +2445,8 @@ public class MusicPlaybackService extends Service {
             currentEngineMode = "native";
             takeoverActive = true;
             playbackWanted = true;
+            playbackState = PlaybackState.LOADING;
+            transientFocusPaused = false;
             isPlaying = true;
             isLoading = true;
             isBuffering = true;
@@ -2497,11 +2546,11 @@ public class MusicPlaybackService extends Service {
 
         ensureForegroundStarted();
         acquireLocks();
+        updateMediaSessionAndNotification();
+        updateOutsideAppOverlay();
         if (!streamCandidates.isEmpty()) {
             startNativeTakeoverPlayer(currentStreamUrl, positionMs, activePlaySessionId, activeTrackId);
         } else {
-            updateMediaSessionAndNotification();
-            updateOutsideAppOverlay();
             emitStateToBridge("LOADING", null);
         }
         emitTrackChangedToBridge();
@@ -4207,7 +4256,11 @@ public class MusicPlaybackService extends Service {
         awaitMediaPlayerSlot(MEDIA_PLAYER_SLOT_WAIT_MS);
         liveMediaPlayerCount.incrementAndGet();
         try {
-            return new MediaPlayer();
+            MediaPlayer mp = new MediaPlayer();
+            try {
+                mp.setWakeMode(getApplicationContext(), PowerManager.PARTIAL_WAKE_LOCK);
+            } catch (Throwable ignored) {}
+            return mp;
         } catch (Throwable ex) {
             liveMediaPlayerCount.decrementAndGet();
             synchronized (mediaPlayerSlotLock) {
@@ -5053,10 +5106,10 @@ public class MusicPlaybackService extends Service {
                                     } catch (Exception ignored) {}
                                     nativeAdvanceConfirmed = false;
                                     isTransitioning = false;
-                                    isLoading = !confirmedStarted;
-                                    isBuffering = !confirmedStarted;
+                                    isLoading = false;
+                                    isBuffering = false;
                                     isPlaying = true;
-                                    playbackState = confirmedStarted ? PlaybackState.PLAYING : PlaybackState.BUFFERING;
+                                    playbackState = PlaybackState.PLAYING;
                                     long preparedPos = Math.max(0L, safeGetNativePosition());
                                     if (seekTargetMs > 0L && preparedPos + 1500L < seekTargetMs) {
                                         preparedPos = seekTargetMs;
@@ -5087,7 +5140,7 @@ public class MusicPlaybackService extends Service {
                                             + " prepareMs=" + prepMs
                                             + " totalMs=" + totalMs
                                     );
-                                    emitStateToBridge(confirmedStarted ? "PLAYING" : "BUFFERING", null);
+                                    emitStateToBridge("PLAYING", null);
                                     startPositionTicker();
                                     updateMediaSessionAndNotification();
                                     updateOutsideAppOverlay();
@@ -5134,13 +5187,20 @@ public class MusicPlaybackService extends Service {
                             }
                             lastNativeSeekTargetMs = -1L;
                             lastNativeSeekAtElapsed = 0L;
+                            isLoading = false;
                             isBuffering = false;
+                            isTransitioning = false;
                             long actualPos = Math.max(0L, safeGetNativePosition());
                             lastPositionMs = actualPos;
                             lastKnownPositionMs = actualPos;
                             playbackBaselinePosMs = actualPos;
                             lastTickPosMs = actualPos;
                             lastPositionSyncedAtElapsed = SystemClock.elapsedRealtime();
+                            boolean playingNow = isPlaying && !userExplicitlyPaused;
+                            if (playingNow) {
+                                playbackState = PlaybackState.PLAYING;
+                            }
+                            emitStateToBridge(playingNow ? "PLAYING" : "PAUSED", null);
                             updateMediaSessionAndNotification();
                             updateOutsideAppOverlay();
                             emitSeekCompletedToBridge();
@@ -5210,7 +5270,7 @@ public class MusicPlaybackService extends Service {
                                 return;
                             }
                             lastBufferedPercent = Math.max(0, Math.min(100, percent));
-                            if (lastBufferedPercent >= 80) {
+                            if (lastBufferedPercent >= 85) {
                                 releaseWifiLockOnly();
                                 if (nativePlayerPrepared && isPlaying && !userExplicitlyPaused && !waitingForNetwork && !isShuttingDown) {
                                     maybePrePrepareNextTrack();
@@ -5796,7 +5856,7 @@ public class MusicPlaybackService extends Service {
             preMp.setOnBufferingUpdateListener((player, percent) -> {
                 if (currentGen != nativePlayGeneration.get() || player != nativePlayer) return;
                 lastBufferedPercent = Math.max(0, Math.min(100, percent));
-                if (lastBufferedPercent >= 80) {
+                if (lastBufferedPercent >= 85) {
                     releaseWifiLockOnly();
                 }
             });
@@ -5809,6 +5869,8 @@ public class MusicPlaybackService extends Service {
             lastObservedAudioPosMs = 0L;
             lastTickPosMs = -1L;
             playbackBaselinePosMs = 0L;
+            playbackState = PlaybackState.PLAYING;
+            transientFocusPaused = false;
             isTransitioning = false;
             isLoading = false;
             isBuffering = false;
@@ -6503,6 +6565,8 @@ public class MusicPlaybackService extends Service {
         detachAndReleasePlayerAsync();
         synchronized (playerLock) {
             isTransitioning = true;
+            playbackState = PlaybackState.LOADING;
+            transientFocusPaused = false;
             isLoading = true;
             isBuffering = true;
 
@@ -6629,6 +6693,7 @@ public class MusicPlaybackService extends Service {
         isDucked = false;
         isTransitioning = false;
         pendingAutoAdvanceOnRefill = false;
+        transientFocusPaused = false;
         playbackState = PlaybackState.PAUSED;
         userExplicitlyPaused = true;
         waitingForNetwork = false;
@@ -6679,6 +6744,7 @@ public class MusicPlaybackService extends Service {
         isDucked = false;
         isTransitioning = false;
         pendingAutoAdvanceOnRefill = false;
+        transientFocusPaused = false;
         waitingForNetwork = false;
         stalledDurationMs = 0L;
         playbackStartedAtElapsed = 0L;
@@ -6847,14 +6913,17 @@ public class MusicPlaybackService extends Service {
     }
 
     private Snapshot buildSnapshot() {
-        String stateName = (waitingForNetwork || isLoading || isTransitioning)
+        String stateName = playbackState == PlaybackState.ERROR
+            ? "ERROR"
+            : (waitingForNetwork || isLoading || isTransitioning)
             ? "LOADING"
             : isPlaying
             ? "PLAYING"
             : playbackWanted
             ? "PAUSED"
             : "IDLE";
-        boolean bufferingNow = isBuffering || isLoading || waitingForNetwork || isTransitioning;
+        boolean bufferingNow = playbackState != PlaybackState.ERROR
+            && (isBuffering || isLoading || waitingForNetwork || isTransitioning);
         return new Snapshot(
             stateName,
             takeoverActive,
@@ -10147,7 +10216,7 @@ public class MusicPlaybackService extends Service {
         } catch (Throwable ignored) {}
         try {
             if (wifiLock != null) {
-                if (lastBufferedPercent < 80 && isWifiNetworkActive()) {
+                if (lastBufferedPercent < 85 && isWifiNetworkActive()) {
                     if (!wifiLock.isHeld()) {
                         wifiLock.acquire();
                     }
