@@ -110,23 +110,13 @@ public class MainActivity extends BridgeActivity {
         } catch (Throwable t) {
             Log.e(TAG_BOOT, "Startup guard", t);
         }
-        try {
-            if (!isFinishing() && getBridge() != null && getBridge().getWebView() != null) {
-                getBridge().getWebView().onPause();
-            }
-        } catch (Throwable ignored) {}
+        // Keep WebView alive while in background/screen-off so audio, YouTube IFrame, and timers never auto-pause.
         super.onStop();
     }
 
     @Override
     public void onDestroy() {
-        try {
-            if (isFinishing() && MusicPlaybackService.isServiceRunningOrActive()) {
-                stopService(new Intent(this, MusicPlaybackService.class));
-            }
-        } catch (Throwable t) {
-            Log.e(TAG_BOOT, "Startup guard", t);
-        }
+        // Keep foreground MusicPlaybackService alive so playback continues uninterrupted when Activity finishes or screen turns off.
         super.onDestroy();
     }
 

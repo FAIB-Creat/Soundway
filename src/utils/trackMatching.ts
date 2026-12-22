@@ -61,6 +61,7 @@ const GENERIC_ARTIST_NAMES = new Set([
 
 export function normalizeMatchText(input: string): string {
   return input
+    .normalize('NFKC')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .normalize('NFC')
@@ -129,16 +130,27 @@ export function scoreStrictTrackMatch(
 
   const candTitleBaseTokens = tokenizeWords(stripParentheticals(candTitleClean));
   const candTitleAllTokens = tokenizeWords(candTitleClean);
-  const candTitleSet = new Set(candTitleAllTokens);
+  const candTitleCounts = new Map<string, number>();
+  for (const tok of candTitleAllTokens) {
+    candTitleCounts.set(tok, (candTitleCounts.get(tok) || 0) + 1);
+  }
   const candTitleJoined = candTitleAllTokens.join('');
+  const usedJoinedCounts = new Map<string, number>();
 
   let titleHits = 0;
   for (const token of expTitleTokens) {
-    if (
-      candTitleSet.has(token) ||
-      (token.length >= 4 && candTitleJoined.includes(token))
-    ) {
+    const exactLeft = candTitleCounts.get(token) || 0;
+    if (exactLeft > 0) {
+      candTitleCounts.set(token, exactLeft - 1);
       titleHits++;
+    } else if (token.length >= 4 && candTitleJoined.includes(token)) {
+      const totalOccurrences = candTitleJoined.split(token).length - 1;
+      const alreadyUsed = usedJoinedCounts.get(token) || 0;
+      const exactUsed = candTitleAllTokens.filter((t) => t === token).length;
+      if (totalOccurrences > exactUsed + alreadyUsed) {
+        usedJoinedCounts.set(token, alreadyUsed + 1);
+        titleHits++;
+      }
     }
   }
 
@@ -358,7 +370,8 @@ export function isExcludedNonStudioStreamCandidate(
   expectedArtist: string,
   candTitle: string,
   candUploader: string,
-  category?: string
+  category?: string,
+  allowOfficialMusicVideo = false
 ): boolean {
   if (
     isCompilationOrMultiSongCandidate(
@@ -389,14 +402,15 @@ export function isExcludedNonStudioStreamCandidate(
 
   if (
     !requestedVideo &&
-    (candLower.includes('official music video') ||
-      candLower.includes('music video') ||
-      candLower.includes('official video') ||
-      candLower.includes('video klip') ||
-      candLower.includes('short film') ||
-      /\bmv\b/i.test(candTitle) ||
-      /\bm\s*\/\s*v\b/i.test(candTitle) ||
-      /\bteaser\b/i.test(candCombined))
+    (candLower.includes('short film') ||
+      /\bteaser\b/i.test(candCombined) ||
+      (!allowOfficialMusicVideo &&
+        (candLower.includes('official music video') ||
+          candLower.includes('music video') ||
+          candLower.includes('official video') ||
+          candLower.includes('video klip') ||
+          /\bmv\b/i.test(candTitle) ||
+          /\bm\s*\/\s*v\b/i.test(candTitle))))
   ) {
     return true;
   }
@@ -423,6 +437,20 @@ export function isExcludedNonStudioStreamCandidate(
 const OFFICIAL_RECORD_LABELS = [
   'juni records',
   'hits records',
+  'starhits',
+  'dc production',
+  'dc. production',
+  'royal music',
+  'rc music',
+  'aneka safari',
+  'samudra record',
+  'perdana record',
+  'proaktif',
+  'hp music',
+  'black champ',
+  'pelita utama',
+  'musicblast',
+  'khatulistiwa',
   'musica studios',
   'musica studio',
   'trinity optima',
@@ -678,6 +706,150 @@ export function selectStudioAudioCandidates(
       duration: item.rawDuration >= 70 ? Math.round(item.rawDuration) : 0,
       score: baseScore + affinity + durationBonus,
     });
+  }
+
+  const nonOriginalRejectRe =
+    /\b(cover|covered|ai\s*cover|chord|kunci\s+gitar|tutorial|reaction|parody|tribute|karaoke|minus\s*one|instrumental|no\s*vocals|fingerstyle|piano|violin|biola|gitar|guitar|angklung|suling|sax|saxophone|flute|male\s*ver|female\s*ver|cewe|cowo|reggae|ska|punk|pop\s*punk|metal|rock|bossa|jazz|lofi|lo[\s-]?fi|koplo|dangdut|remix|rmx|dj|sped\s*up|speed\s*up|slowed|reverb|nightcore|8d|mashup|medley|bootleg|flip|chipmunk|pitched)\b/i;
+  const expectedTextLower = `${expectedTitle} ${expectedArtist}`;
+  const expectedAllowsNonOriginal = nonOriginalRejectRe.test(expectedTextLower);
+
+  const scoreLyricFallbackBonus = (title: string): number => {
+    const t = title.toLowerCase();
+    if (/\b(official\s+audio|audio\s+hd|hq\s+audio)\b/i.test(t)) return 30;
+    if (/\b(lirik|lyric|lyrics|audio)\b/i.test(t)) return 18;
+    return 0;
+  };
+
+  if (studioPool.length === 0 && expectedDuration > 20) {
+    // Tier 2: Official artist/label Music Videos whose runtime closely matches the studio track (<= 6s diff)
+    const mvMaxDiff = Math.min(6, effectiveMaxDiff);
+    for (const item of rawItems) {
+      if (!item.vid || !item.title || item.rawDuration < 70) continue;
+      const diff = Math.abs(item.rawDuration - expectedDuration);
+      if (diff > mvMaxDiff) continue;
+      const baseScore = scoreStrictTrackMatch(
+        expectedTitle,
+        expectedArtist,
+        item.title,
+        item.uploader,
+        category
+      );
+      if (baseScore < 0) continue;
+      if (!isOfficialArtistOrLabelChannel(item.uploader, expectedArtist, item.title)) {
+        continue;
+      }
+      if (
+        isExcludedNonStudioStreamCandidate(
+          expectedTitle,
+          expectedArtist,
+          item.title,
+          item.uploader,
+          category,
+          true
+        )
+      ) {
+        continue;
+      }
+      const durationBonus = diff <= 1.5 ? 70 : diff <= 4 ? 55 : 40;
+      const affinity = scoreAudioSourceAffinity(
+        item.title,
+        item.uploader,
+        expectedTitle
+      );
+      studioPool.push({
+        videoId: item.vid,
+        duration: Math.round(item.rawDuration),
+        score: baseScore + affinity + durationBonus,
+      });
+    }
+  }
+
+  if (studioPool.length === 0) {
+    // Tier 3: Exact-title + exact-artist clean lyric/audio re-uploads (any channel) strictly within <= 4s studio duration
+    const maxDiffTier3 = expectedDuration > 20 ? Math.min(4, effectiveMaxDiff) : effectiveMaxDiff;
+    for (const item of rawItems) {
+      if (!item.vid || !item.title) continue;
+      if (item.rawDuration > 0 && item.rawDuration < 70) continue;
+      if (expectedDuration > 20) {
+        if (item.rawDuration <= 0) continue;
+        if (Math.abs(item.rawDuration - expectedDuration) > maxDiffTier3) continue;
+      }
+      if (!expectedAllowsNonOriginal && nonOriginalRejectRe.test(`${item.title} ${item.uploader}`)) {
+        continue;
+      }
+      const baseScore = scoreStrictTrackMatch(
+        expectedTitle,
+        expectedArtist,
+        item.title,
+        item.uploader,
+        category
+      );
+      if (baseScore < 0) continue;
+      if (
+        isExcludedNonStudioStreamCandidate(
+          expectedTitle,
+          expectedArtist,
+          item.title,
+          item.uploader,
+          category,
+          false
+        )
+      ) {
+        continue;
+      }
+      const diff = expectedDuration > 20 ? Math.abs(item.rawDuration - expectedDuration) : 0;
+      const durationBonus = expectedDuration > 20 ? (diff <= 1.5 ? 70 : 55) : 10;
+      const lyricBonus = scoreLyricFallbackBonus(item.title);
+      const terjemahanPenalty = /\bterjemahan\b/i.test(item.title) ? -12 : 0;
+      studioPool.push({
+        videoId: item.vid,
+        duration: item.rawDuration >= 70 ? Math.round(item.rawDuration) : 0,
+        score: baseScore + durationBonus + lyricBonus + terjemahanPenalty,
+      });
+    }
+  }
+
+  if (studioPool.length === 0 && expectedDuration > 20) {
+    // Tier 4: Final safety net — clean lyric/audio uploads within <= 12s OR official channel MV within <= 25s
+    for (const item of rawItems) {
+      if (!item.vid || !item.title || item.rawDuration < 70) continue;
+      const diff = Math.abs(item.rawDuration - expectedDuration);
+      const isOfficial = isOfficialArtistOrLabelChannel(item.uploader, expectedArtist, item.title);
+      const maxAllowed = isOfficial ? Math.min(25, effectiveMaxDiff) : Math.min(12, effectiveMaxDiff);
+      if (diff > maxAllowed) continue;
+      if (!expectedAllowsNonOriginal && nonOriginalRejectRe.test(`${item.title} ${item.uploader}`)) {
+        continue;
+      }
+      const baseScore = scoreStrictTrackMatch(
+        expectedTitle,
+        expectedArtist,
+        item.title,
+        item.uploader,
+        category
+      );
+      if (baseScore < 0) continue;
+      if (
+        isExcludedNonStudioStreamCandidate(
+          expectedTitle,
+          expectedArtist,
+          item.title,
+          item.uploader,
+          category,
+          isOfficial
+        )
+      ) {
+        continue;
+      }
+      const durationBonus = Math.max(4, Math.round(45 - diff * 1.5));
+      const officialBonus = isOfficial ? 40 : 0;
+      const lyricBonus = scoreLyricFallbackBonus(item.title);
+      const terjemahanPenalty = /\bterjemahan\b/i.test(item.title) ? -12 : 0;
+      studioPool.push({
+        videoId: item.vid,
+        duration: Math.round(item.rawDuration),
+        score: baseScore + durationBonus + officialBonus + lyricBonus + terjemahanPenalty,
+      });
+    }
   }
 
   return studioPool.sort((a, b) => b.score - a.score);

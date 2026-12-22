@@ -77,11 +77,7 @@ function InstantCoverImage({
   iconSize?: number;
 }) {
   const [, setBlobTick] = useState(0);
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    setFailed(false);
-  }, [src]);
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
 
   useEffect(() => subscribeCoverBlobReady(() => setBlobTick((n) => n + 1)), []);
 
@@ -89,6 +85,7 @@ function InstantCoverImage({
   const resolvedSrc = cachedOrRaw.startsWith('blob:')
     ? cachedOrRaw
     : optimizeArtworkUrl(cachedOrRaw, 480) || cachedOrRaw;
+  const failed = Boolean(resolvedSrc && failedSrc === resolvedSrc);
   if (!resolvedSrc || failed) {
     return (
       <div
@@ -107,7 +104,7 @@ function InstantCoverImage({
       loading="eager"
       decoding="async"
       fetchPriority="high"
-      onError={() => setFailed(true)}
+      onError={() => setFailedSrc(resolvedSrc)}
       className={`object-cover bg-[#121216] ${className}`}
     />
   );
@@ -402,7 +399,11 @@ function FullPlayerScrubber({
         postSeekTargetRef.current = null;
       }
     }
-    lastPaintAtRef.current = 0;
+    const isInitialPaint = lastPaintAtRef.current === 0;
+    if (!isInitialPaint && Math.abs(clampedPropTime - liveTimeRef.current) < 1.0) {
+      return;
+    }
+    lastPaintAtRef.current = typeof performance !== 'undefined' ? performance.now() : Date.now();
     liveTimeRef.current = clampedPropTime;
     paintScrubberDom(clampedPropTime, liveDurationRef.current);
   }, [trackId, initialCurrentTime, paintScrubberDom]);
@@ -434,8 +435,10 @@ function FullPlayerScrubber({
       const prevTime = liveTimeRef.current;
       liveTimeRef.current = clampedIncoming;
       const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const wholeSecondChanged = Math.floor(clampedIncoming) !== Math.floor(prevTime);
       if (
-        now - lastPaintAtRef.current >= 48 ||
+        wholeSecondChanged ||
+        now - lastPaintAtRef.current >= 40 ||
         clampedIncoming <= 0.15 ||
         Math.abs(clampedIncoming - prevTime) > 0.25
       ) {
@@ -1371,8 +1374,8 @@ export const FullPlayer = memo(function FullPlayer({
       role="dialog"
       aria-label="Pemutar Lagu Penuh"
     >
-      <div className="relative z-10 w-full max-w-lg mx-auto h-full flex flex-col justify-between px-5 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))] gap-2.5 overflow-hidden">
-        <div className="flex items-center justify-between gap-2 shrink-0">
+      <div className="relative z-10 w-full max-w-lg mx-auto h-full flex flex-col justify-between px-5 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))] gap-2 sm:gap-2.5 overflow-hidden">
+        <div className="relative z-20 flex items-center justify-between gap-2 shrink-0">
           <button
             type="button"
             onClick={onClose}
@@ -1459,7 +1462,7 @@ export const FullPlayer = memo(function FullPlayer({
           </div>
         </div>
 
-        <div className="flex-1 min-h-0 relative w-full flex items-center justify-center">
+        <div className="flex-1 min-h-0 relative z-10 w-full flex items-center justify-center overflow-hidden">
           <div
             data-lyrics-panel={lyricsOpen ? 'open' : 'closed'}
             aria-hidden={!lyricsOpen}
@@ -1720,47 +1723,55 @@ export const FullPlayer = memo(function FullPlayer({
               backgroundImage:
                 'radial-gradient(64% 64% at 50% 45%, var(--accent-soft) 0%, transparent 72%)',
             }}
-            className="w-full h-full flex flex-col items-center justify-center gap-3 transition-opacity duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]"
+            className="w-full h-full flex flex-col items-center justify-center gap-2 overflow-hidden transition-opacity duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]"
           >
-            <div
-              onMouseMove={handleMouseMove}
-              onMouseLeave={handleMouseLeave}
-              className="relative aspect-square w-[min(64vw,29vh)] max-h-[33vh] max-w-[268px] rounded-[28px] overflow-hidden transition-transform duration-200 ease-[cubic-bezier(0.34,1.56,0.64,1)] cursor-pointer shrink-0 ring-1 ring-white/[0.06]"
-              style={{
-                transform: `perspective(800px) rotateX(${tiltStyle.rotateX}deg) rotateY(${tiltStyle.rotateY}deg) scale(${coverPlayingScale})`,
-              }}
-            >
-              <AnimatePresence mode="popLayout" initial={false}>
-                <motion.div
-                  key={track.id}
-                  variants={COVER_TRANSITION_VARIANTS}
-                  initial="enter"
-                  animate="center"
-                  exit="exit"
-                  transition={{
-                    duration: 0.24,
-                    ease: [0.22, 1, 0.36, 1],
-                  }}
-                  style={{ willChange: 'transform, opacity' }}
-                  className="w-full h-full"
-                >
-                  <InstantCoverImage
-                    src={track.artworkUrl}
-                    alt={track.title}
-                    className="w-full h-full object-cover"
-                    iconSize={48}
-                  />
-                </motion.div>
-              </AnimatePresence>
+            <div className="flex-1 min-h-0 w-full flex items-center justify-center overflow-hidden py-1">
+              <div
+                onMouseMove={handleMouseMove}
+                onMouseLeave={handleMouseLeave}
+                className="relative h-full max-h-[268px] max-w-full aspect-square mx-auto rounded-[28px] overflow-hidden transition-transform duration-200 ease-[cubic-bezier(0.34,1.56,0.64,1)] cursor-pointer ring-1 ring-white/[0.06]"
+                style={{
+                  transform: `perspective(800px) rotateX(${tiltStyle.rotateX}deg) rotateY(${tiltStyle.rotateY}deg) scale(${coverPlayingScale})`,
+                }}
+              >
+                <AnimatePresence mode="wait" initial={false}>
+                  <motion.div
+                    key={track.id}
+                    variants={COVER_TRANSITION_VARIANTS}
+                    initial="enter"
+                    animate={{
+                      opacity: 1,
+                      scale: 1,
+                      transition: { duration: 0.14, ease: [0.22, 1, 0.36, 1] },
+                    }}
+                    exit={{
+                      opacity: 0,
+                      scale: 0.98,
+                      transition: { duration: 0.06, ease: [0.22, 1, 0.36, 1] },
+                    }}
+                    style={{ willChange: 'transform, opacity' }}
+                    className="w-full h-full"
+                  >
+                    <InstantCoverImage
+                      src={track.artworkUrl}
+                      alt={track.title}
+                      className="w-full h-full object-cover"
+                      iconSize={48}
+                    />
+                  </motion.div>
+                </AnimatePresence>
+              </div>
             </div>
 
-            <OledEqualizerBars
-              isPlaying={Boolean(isPlaying && isPrepared && !isBuffering)}
-              isLoading={Boolean(showLoadingSpinner)}
-              paused={lyricsOpen || !isPlaying || showLoadingSpinner || isBuffering}
-              hasError={Boolean(hasPlaybackError)}
-              effect={effect}
-            />
+            <div className="shrink-0 w-full flex justify-center">
+              <OledEqualizerBars
+                isPlaying={Boolean(isPlaying && isPrepared && !isBuffering)}
+                isLoading={Boolean(showLoadingSpinner)}
+                paused={lyricsOpen || !isPlaying || showLoadingSpinner || isBuffering}
+                hasError={Boolean(hasPlaybackError)}
+                effect={effect}
+              />
+            </div>
           </div>
         </div>
 
@@ -1775,7 +1786,7 @@ export const FullPlayer = memo(function FullPlayer({
                   animate="center"
                   exit="exit"
                   transition={{
-                    duration: 0.22,
+                    duration: 0.14,
                     ease: [0.22, 1, 0.36, 1],
                   }}
                   style={{ transformOrigin: 'left center', willChange: 'transform, opacity' }}

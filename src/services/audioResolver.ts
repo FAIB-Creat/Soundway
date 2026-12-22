@@ -1781,15 +1781,15 @@ export function isAudibleStreamCandidate(
 
   const lowerUrl = cleanUrl.toLowerCase();
   if (
-    lowerUrl.includes('media-streaming.soundcloud.cloud') ||
     lowerUrl.includes('api-v2.soundcloud.com/media/') ||
-    lowerUrl.includes('preview-media.sndcdn.com')
+    lowerUrl.includes('preview-media.sndcdn.com') ||
+    lowerUrl.includes('cf-preview-media.sndcdn.com')
   ) {
     return false;
   }
   if (
     (lowerUrl.includes('soundcloud') || lowerUrl.includes('sndcdn.com')) &&
-    (lowerUrl.includes('.m3u8') || lowerUrl.includes('/stream/hls') || lowerUrl.includes('/playlist/') || lowerUrl.includes('/preview/'))
+    (lowerUrl.includes('/preview/') || lowerUrl.includes('/preview') || lowerUrl.includes('/snip'))
   ) {
     return false;
   }
@@ -3243,8 +3243,10 @@ async function resolveFromSoundCloud(
         title?: string;
         duration?: number;
         policy?: string;
+        genre?: string;
         playback_count?: number;
-        user?: { username?: string };
+        publisher_metadata?: { artist?: string };
+        user?: { username?: string; verified?: boolean };
         media?: {
           transcodings?: Array<{
             url?: string;
@@ -3264,25 +3266,98 @@ async function resolveFromSoundCloud(
 
     const items = Array.isArray(searchRes?.collection) ? searchRes.collection : [];
     const queryTokens = normalizeQueryTokens(searchTerm);
+    const normSc = (s: string) =>
+      s
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    const expectedArtistGroups = (opts?.expectedArtist || '')
+      .split(/,|&|\/|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|\bx\b/i)
+      .map((p) => normSc(p))
+      .filter((p) => p.length >= 2 && p !== 'various artists' && p !== 'unknown artist');
+    const artistMatchesSc = (cand: string): boolean => {
+      const c = normSc(cand);
+      if (!c) return false;
+      if (expectedArtistGroups.length === 0) return true;
+      const cCompact = c.replace(/\s+/g, '');
+      const cTokens = new Set(c.split(' ').filter(Boolean));
+      return expectedArtistGroups.some((grp) => {
+        const grpCompact = grp.replace(/\s+/g, '');
+        const grpTokens = grp.split(' ').filter(Boolean);
+        return (
+          c.includes(grp) ||
+          (grpCompact.length >= 4 && cCompact.includes(grpCompact)) ||
+          (grpTokens.length > 0 && grpTokens.every((t) => cTokens.has(t)))
+        );
+      });
+    };
+    const scRejectRe =
+      /\b(karaoke|instrumental|minus\s*one|no\s*vocals|cover|covered|remake|remix|rmx|flip|edit|bootleg|revision|mashup|sped\s*up|speed\s*up|slowed|slow\s*down|reverb|nightcore|8d|parody|tribute|pop\s*punk|punk|rock|metal|reggae|ska|koplo|dangdut|acoustic|akustik|live|tiktok|tik\s*tok|amapiano|circuit|afro\s*house|hardstyle|techno|dub|rocksteady|medley|1\s*hour|full\s*album|jazzy|lofi|lo\s*fi|pitched|chipmunk|male\s*ver|female\s*ver|response|balasan|answer|download|freakout|anthem|dj\s+remix|jedag\s+jedug|version\s+by|sung\s+by|piano\s+ver|guitar\s+ver|violin\s+ver|drum\s+cover)\b/i;
+    const scQueryWantsVariant = scRejectRe.test(`${requestedTitle} ${opts?.expectedArtist || ''}`);
+    const scParenByRe = /(?:\(|\[)[^)\]]*\bby\s+([^)\]]+)(?:\)|\])/i;
 
     const candidates = items
       .map((item) => {
         const durMs = Number(item.duration || 0);
         const durSec = Math.round(durMs / 1000);
         const channelName = item.user?.username || '';
-        const meta = `${item.title || ''} ${channelName}`.toLowerCase();
+        const pubArtist = (item.publisher_metadata?.artist || '').trim();
+        const genre = (item.genre || '').trim();
+        const combinedArtist = [pubArtist, channelName].filter(Boolean).join(' ');
+        const titleStr = (item.title || '').trim();
+        const meta = `${titleStr} ${combinedArtist}`.toLowerCase();
+        const rejectedByVariant =
+          !scQueryWantsVariant &&
+          scRejectRe.test(`${titleStr} ${channelName} ${pubArtist} ${genre}`);
+        const byMatch = titleStr.match(scParenByRe);
+        const rejectedByParenCredit = Boolean(
+          byMatch?.[1] && expectedArtistGroups.length > 0 && !artistMatchesSc(byMatch[1])
+        );
+        const rejectedByPublisher = Boolean(
+          pubArtist && expectedArtistGroups.length > 0 && !artistMatchesSc(pubArtist)
+        );
+        const uploaderMatches = expectedArtistGroups.length > 0 && artistMatchesSc(channelName);
+        const pubMatches = Boolean(
+          pubArtist && expectedArtistGroups.length > 0 && artistMatchesSc(pubArtist)
+        );
+        const rejectedByUnverified =
+          expectedArtistGroups.length > 0 &&
+          !pubMatches &&
+          !(Boolean(item.user?.verified) && uploaderMatches);
+        const expectedDur =
+          typeof opts?.expectedDurationSec === 'number' && opts.expectedDurationSec >= 60
+            ? Math.round(opts.expectedDurationSec)
+            : 0;
+        const rejectedByDur = expectedDur >= 60 && Math.abs(durSec - expectedDur) > 4;
         let matchedTokens = 0;
         for (const tok of queryTokens) {
           if (meta.includes(tok)) matchedTokens += 1;
         }
         const officialScore = evaluateOfficialArtistAndCover(
-          item.title || '',
-          channelName,
+          titleStr,
+          combinedArtist,
           requestedTitle,
           opts?.expectedArtist,
           opts?.category,
           true,
           false
+        );
+        const hasSupportedStream = Boolean(
+          item.media?.transcodings?.some((t) => {
+            if (!t?.url || t.snipped) return false;
+            const proto = (t.format?.protocol || '').toLowerCase();
+            const mime = (t.format?.mime_type || '').toLowerCase();
+            const u = t.url.toLowerCase();
+            if (u.includes('/preview') || u.includes('snip')) return false;
+            if (proto === 'progressive' && mime.includes('audio/mpeg')) return true;
+            if (proto === 'hls' && (mime.includes('audio/mp4') || mime.includes('audio/mpeg'))) {
+              return true;
+            }
+            return false;
+          })
         );
         const hasProgressive = Boolean(
           item.media?.transcodings?.some(
@@ -3297,24 +3372,41 @@ async function resolveFromSoundCloud(
           )
         );
         const durBonus =
-          typeof opts?.expectedDurationSec === 'number' &&
-          opts.expectedDurationSec >= MIN_FULL_TRACK_DURATION_SEC &&
-          durSec >= MIN_FULL_TRACK_DURATION_SEC
-            ? Math.max(0, 20 - Math.abs(durSec - Math.round(opts.expectedDurationSec)))
+          expectedDur >= 60 && durSec >= MIN_FULL_TRACK_DURATION_SEC
+            ? Math.max(0, 20 - Math.abs(durSec - expectedDur) * 3)
             : 0;
+        const pubBonus = pubMatches ? 24 : 0;
+        const verifiedBonus = item.user?.verified ? 14 : 0;
         return {
           item,
           durMs,
           durSec,
+          hasSupportedStream,
           hasProgressive,
+          rejectedByVariant,
+          rejectedByParenCredit,
+          rejectedByPublisher,
+          rejectedByUnverified,
+          rejectedByDur,
           matchedTokens,
           officialScore,
-          score: officialScore + matchedTokens * 10 + (hasProgressive ? 25 : 0) + durBonus,
+          score:
+            officialScore +
+            matchedTokens * 10 +
+            (hasProgressive ? 25 : 0) +
+            pubBonus +
+            verifiedBonus +
+            durBonus,
         };
       })
       .filter(
         (c) =>
-          c.hasProgressive &&
+          c.hasSupportedStream &&
+          !c.rejectedByVariant &&
+          !c.rejectedByParenCredit &&
+          !c.rejectedByPublisher &&
+          !c.rejectedByUnverified &&
+          !c.rejectedByDur &&
           c.item.policy !== 'SNIP' &&
           c.durMs >= MIN_FULL_TRACK_DURATION_MS &&
           c.officialScore >= 0 &&
@@ -3330,7 +3422,7 @@ async function resolveFromSoundCloud(
             },
             {
               title: c.item.title || '',
-              artist: c.item.user?.username || '',
+              artist: (c.item.publisher_metadata?.artist || c.item.user?.username || '').trim(),
               durationSec: c.durSec,
               formatMode: getCanonicalFormatMode(
                 c.item.title || '',
@@ -3356,26 +3448,32 @@ async function resolveFromSoundCloud(
         ? cand.item.media.transcodings
         : [];
       const seenTrans = new Set<string>();
-      const uniqueProgressiveTranscodings = transcodings.filter((t) => {
-        if (!t?.url || t.snipped === true || seenTrans.has(t.url)) return false;
-        if (t.format?.protocol !== 'progressive') return false;
-        const mimeLower = (t.format?.mime_type || '').toLowerCase();
-        if (!mimeLower.includes('audio/mpeg')) return false;
-        const tUrlLower = t.url.toLowerCase();
-        if (
-          tUrlLower.includes('/preview') ||
-          tUrlLower.includes('snip') ||
-          tUrlLower.includes('.m3u8') ||
-          tUrlLower.includes('/stream/hls') ||
-          tUrlLower.includes('media-streaming.soundcloud.cloud')
-        ) {
-          return false;
-        }
-        seenTrans.add(t.url);
-        return true;
-      });
+      const uniqueSupportedTranscodings = transcodings
+        .filter((t) => {
+          if (!t?.url || t.snipped === true || seenTrans.has(t.url)) return false;
+          const proto = (t.format?.protocol || '').toLowerCase();
+          const mimeLower = (t.format?.mime_type || '').toLowerCase();
+          const isProg = proto === 'progressive' && mimeLower.includes('audio/mpeg');
+          const isHlsAudio =
+            proto === 'hls' && (mimeLower.includes('audio/mp4') || mimeLower.includes('audio/mpeg'));
+          if (!isProg && !isHlsAudio) return false;
+          const tUrlLower = t.url.toLowerCase();
+          if (tUrlLower.includes('/preview') || tUrlLower.includes('snip')) {
+            return false;
+          }
+          seenTrans.add(t.url);
+          return true;
+        })
+        .sort((a, b) => {
+          const ap = (a.format?.protocol || '').toLowerCase() === 'progressive' ? 1 : 0;
+          const bp = (b.format?.protocol || '').toLowerCase() === 'progressive' ? 1 : 0;
+          if (ap !== bp) return bp - ap;
+          const am = (a.format?.mime_type || '').toLowerCase().includes('audio/mp4') ? 1 : 0;
+          const bm = (b.format?.mime_type || '').toLowerCase().includes('audio/mp4') ? 1 : 0;
+          return bm - am;
+        });
 
-      for (const transcoding of uniqueProgressiveTranscodings.slice(0, 2)) {
+      for (const transcoding of uniqueSupportedTranscodings.slice(0, 2)) {
         if (!transcoding?.url || opts?.signal?.aborted) continue;
         const sep = transcoding.url.includes('?') ? '&' : '?';
         const resolved = await httpGetJson<{ url?: string }>(
@@ -3389,13 +3487,10 @@ async function resolveFromSoundCloud(
         if (
           !streamUrl.startsWith('https://') ||
           streamLower.includes('api-v2.soundcloud.com/media/') ||
-          streamLower.includes('/media/') && streamLower.includes('soundcloud.com') ||
-          streamLower.includes('.m3u8') ||
-          streamLower.includes('/stream/hls') ||
-          streamLower.includes('/playlist/') ||
-          streamLower.includes('media-streaming.soundcloud.cloud') ||
+          (streamLower.includes('/media/') && streamLower.includes('soundcloud.com')) ||
           streamLower.includes('/preview/') ||
           streamLower.includes('preview-media.sndcdn.com') ||
+          streamLower.includes('cf-preview-media.sndcdn.com') ||
           streamLower.includes('snip') ||
           !isAudibleStreamCandidate(transcoding.format?.mime_type, streamUrl)
         ) {
@@ -3659,7 +3754,6 @@ async function resolveFromJioSaavn(
     const cleanJioId = (opts?.jiosaavnId || '').trim();
     const searchEndpoints = [
       `https://saavn.sumit.co/api/search/songs?query=${encodeURIComponent(searchQuery)}&limit=5`,
-      `https://jiosaavn-api-privatecvc2.vercel.app/search/songs?query=${encodeURIComponent(searchQuery)}`,
     ];
 
     type SaavnSongItem = {

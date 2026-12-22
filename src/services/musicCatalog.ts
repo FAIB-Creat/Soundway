@@ -6687,7 +6687,6 @@ async function resolveTrackInternal(
       if (!cleanQuery || raceSig?.aborted || signal?.aborted) return null;
       const saavnEndpoints = [
         `https://saavn.sumit.co/api/search/songs?query=${encodeURIComponent(cleanQuery)}&limit=5`,
-        `https://jiosaavn-api-privatecvc2.vercel.app/search/songs?query=${encodeURIComponent(cleanQuery)}`,
       ];
       try {
         return await raceParallelEndpoints(
@@ -6963,7 +6962,11 @@ async function resolveTrackInternal(
   }
 
   // 2.5 Guaranteed CapacitorHttp multi-source fallback if still unresolved (full-track >= 60s only)
-  if (collectedUrls.length === 0 && !signal?.aborted) {
+  if (
+    collectedUrls.length === 0 &&
+    !(isWebServerOrigin() && collectedVideoIds.length > 0) &&
+    !signal?.aborted
+  ) {
     try {
       const targetDurForFallback =
         officialDuration > 20

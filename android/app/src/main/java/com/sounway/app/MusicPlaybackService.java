@@ -1513,7 +1513,13 @@ public class MusicPlaybackService extends Service {
                         updateOutsideAppOverlay();
                     }
                     if (posAdvanced) {
+                        if (wakeLock != null && !wakeLock.isHeld() && playbackWanted && !userExplicitlyPaused) {
+                            acquireLocks();
+                        }
                         if (isScreenOff) {
+                            if (playbackWanted && !userExplicitlyPaused) {
+                                acquireLocks();
+                            }
                             if (mediaSession != null) {
                                 try {
                                     PlaybackStateCompat.Builder sb = new PlaybackStateCompat.Builder()
@@ -1749,12 +1755,15 @@ public class MusicPlaybackService extends Service {
                         cancelAutoCollapseTimer();
                         stopGameWatchdog();
                         removeOutsideAppOverlay();
-                        if (lastBufferedPercent >= 80) {
-                            releaseWifiLockOnly();
-                        }
-                        if (playbackWanted && isPlaying) {
+                        if (playbackWanted && !userExplicitlyPaused) {
+                            acquireLocks();
+                            if (!foregroundStarted) {
+                                ensureForegroundStarted();
+                            }
                             mainHandler.removeCallbacks(positionTicker);
                             mainHandler.postDelayed(positionTicker, 1000L);
+                        } else if (lastBufferedPercent >= 80) {
+                            releaseWifiLockOnly();
                         }
                         emitScreenStateChanged(false);
                     } else if (Intent.ACTION_SCREEN_ON.equals(act)) {
@@ -2052,7 +2061,9 @@ public class MusicPlaybackService extends Service {
                 stopSelf();
             }
         } catch (Throwable ignored) {}
-        return START_NOT_STICKY;
+        return (!isShuttingDown && hasActivePlaybackSession() && playbackWanted && !userExplicitlyPaused)
+            ? START_STICKY
+            : START_NOT_STICKY;
     }
 
     private void applyStreamHeadersJson(@Nullable String headersJson) {
@@ -2938,6 +2949,17 @@ public class MusicPlaybackService extends Service {
     @Override
     public void onTaskRemoved(Intent rootIntent) {
         super.onTaskRemoved(rootIntent);
+        // Keep music playing in background when user locks screen or OEM ROM trims the activity task
+        if (!isShuttingDown && hasActivePlaybackSession() && playbackWanted && !userExplicitlyPaused) {
+            try {
+                acquireLocks();
+                if (!foregroundStarted) {
+                    ensureForegroundStarted();
+                }
+                updateMediaSessionAndNotification();
+            } catch (Throwable ignored) {}
+            return;
+        }
         try {
             isShuttingDown = true;
             playbackWanted = false;
@@ -10216,7 +10238,7 @@ public class MusicPlaybackService extends Service {
         } catch (Throwable ignored) {}
         try {
             if (wifiLock != null) {
-                if (lastBufferedPercent < 85 && isWifiNetworkActive()) {
+                if (isWifiNetworkActive() && (playbackWanted || lastBufferedPercent < 85)) {
                     if (!wifiLock.isHeld()) {
                         wifiLock.acquire();
                     }

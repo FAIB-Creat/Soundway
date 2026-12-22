@@ -100,9 +100,9 @@ export interface LrclibRecord {
   lyricsfile?: string | null;
 }
 
-const LYRICS_CACHE_SCHEMA_VERSION = 4;
+const LYRICS_CACHE_SCHEMA_VERSION = 5;
 const MAX_LYRICS_CACHE = 100;
-export const STORAGE_LYRICS_CACHE_KEY = 'sw_lyrics_cache_v4';
+export const STORAGE_LYRICS_CACHE_KEY = 'sw_lyrics_cache_v5';
 const LYRICS_FOUND_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const LYRICS_NEGATIVE_TTL_MS = 3 * 24 * 60 * 60 * 1000;
 const MAX_TRANSLATION_CACHE = 25;
@@ -134,7 +134,8 @@ export function purgeLegacyLyricsCaches(): void {
         k.startsWith('soundclub_lyrics_cache') ||
         k.startsWith('sw_lyrics_cache_v1') ||
         k.startsWith('sw_lyrics_cache_v2') ||
-        k.startsWith('sw_lyrics_cache_v3')
+        k.startsWith('sw_lyrics_cache_v3') ||
+        k.startsWith('sw_lyrics_cache_v4')
       ) {
         toRemove.push(k);
       }

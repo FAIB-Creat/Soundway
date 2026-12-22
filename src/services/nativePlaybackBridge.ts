@@ -2301,15 +2301,29 @@ function tryHtml5CandidateOnCurrentUrl(seq: number, idx: number): void {
       const hls = new Hls({
         enableWorker: true,
         lowLatencyMode: false,
-        maxBufferLength: 22,
-        maxMaxBufferLength: 30,
+        startFragPrefetch: true,
+        maxBufferLength: 18,
+        maxMaxBufferLength: 45,
       });
+      let networkRetryCount = 0;
+      let mediaRetryCount = 0;
       fallbackHlsInstance = hls;
       hls.on(Hls.Events.ERROR, (_evt, data) => {
-        if (data?.fatal) {
-          destroyFallbackHls();
-          handleFailure(`HLS fatal error: ${data.type || 'network'}`);
+        if (!data?.fatal || seq !== bridgeSessionSeq || activeEngine !== 'html5' || candidateIndex !== idx) {
+          return;
         }
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR && networkRetryCount < 1) {
+          networkRetryCount += 1;
+          hls.startLoad();
+          return;
+        }
+        if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRetryCount < 1) {
+          mediaRetryCount += 1;
+          hls.recoverMediaError();
+          return;
+        }
+        destroyFallbackHls();
+        handleFailure(`HLS fatal error: ${data.type || 'network'}`);
       });
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
         if (seq !== bridgeSessionSeq || activeEngine !== 'html5' || candidateIndex !== idx) return;

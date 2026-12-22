@@ -52,11 +52,7 @@ function InstantCoverImage({
   iconSize?: number;
 }) {
   const [, setBlobTick] = useState(0);
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    setFailed(false);
-  }, [src]);
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
 
   useEffect(() => subscribeCoverBlobReady(() => setBlobTick((n) => n + 1)), []);
 
@@ -64,6 +60,7 @@ function InstantCoverImage({
   const resolvedSrc = cachedOrRaw.startsWith('blob:')
     ? cachedOrRaw
     : optimizeArtworkUrl(cachedOrRaw, 250) || cachedOrRaw;
+  const failed = Boolean(resolvedSrc && failedSrc === resolvedSrc);
   if (!resolvedSrc || failed) {
     return (
       <div
@@ -82,7 +79,7 @@ function InstantCoverImage({
       loading="eager"
       decoding="async"
       fetchPriority="high"
-      onError={() => setFailed(true)}
+      onError={() => setFailedSrc(resolvedSrc)}
       className={`object-cover bg-[#121216] ${className}`}
     />
   );
@@ -349,10 +346,11 @@ export const MiniPlayer = memo(function MiniPlayer({
     };
 
     updateActiveLine();
-    return soundclubEngine.subscribeProgress(({ currentTime, duration: progDur }) => {
+    return soundclubEngine.subscribeProgress(({ currentTime, duration: progDur, trackId: progTrackId }) => {
+      if (progTrackId && progTrackId !== track.id) return;
       updateActiveLine(currentTime, progDur);
     });
-  }, [lyricsData, isPlaying, isLoading, duration, track.duration]);
+  }, [lyricsData, isPlaying, isLoading, duration, track.duration, track.id]);
 
   useEffect(() => {
     if (!activeLyricLine || !isPlaying || isLoading) {
@@ -471,7 +469,7 @@ export const MiniPlayer = memo(function MiniPlayer({
                     initial={false}
                     animate={{ opacity: 1 }}
                     exit={{ opacity: 0 }}
-                    transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+                    transition={{ duration: 0.12, ease: [0.22, 1, 0.36, 1] }}
                     className="w-full h-full"
                   >
                     <InstantCoverImage

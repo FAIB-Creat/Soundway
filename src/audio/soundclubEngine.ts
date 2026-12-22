@@ -53,7 +53,13 @@ function isPreviewAudioUrl(url: string): boolean {
 function isHlsStreamUrl(url: string): boolean {
   if (!url) return false;
   const lower = url.toLowerCase();
-  return lower.includes('.m3u8') || lower.includes('manifest/hls') || lower.includes('hls_playlist');
+  return (
+    lower.includes('.m3u8') ||
+    lower.includes('manifest/hls') ||
+    lower.includes('hls_playlist') ||
+    lower.includes('/stream/hls') ||
+    lower.includes('media-streaming.soundcloud.cloud')
+  );
 }
 
 const STORAGE_8D_KEY = 'soundway_8d_enabled';
@@ -331,6 +337,8 @@ export interface EngineSnapshot {
   autoDjMixActive: boolean;
   smartHookActive: boolean;
   smartHookRemainingSec: number | null;
+  activeTrackId?: string | null;
+  activeSessionId?: number;
 }
 
 export interface VocalBandMetrics {
@@ -350,6 +358,7 @@ export interface EngineProgressSnapshot {
   currentTime: number;
   duration: number;
   smartHookRemainingSec: number | null;
+  trackId?: string | null;
 }
 
 type Listener = (snapshot: EngineSnapshot) => void;
@@ -533,6 +542,8 @@ class SoundclubAudioEngine {
   private fadeInDurationMs = MANUAL_ATTACK_FADEIN_MS;
   private fadeInCurve: 'linear' | 'exponential' = 'exponential';
   private ytVolumeRafId: number | null = null;
+  private silentKeepAliveEl: HTMLAudioElement | null = null;
+  private ytAutoResumeTimer: number | null = null;
 
   // Master Volume, Sleep Fade, Night Comfort, Auto-DJ Mix & Smart Hook (Reff Only) state
   private userMasterVolume = readStoredVolume();
@@ -568,6 +579,7 @@ class SoundclubAudioEngine {
   private nativeLastTickPerfMs = 0;
   private nativeAnchorPosSec = 0;
   private nativeProgressTimer: number | null = null;
+  private htmlProgressTimer: number | null = null;
   private nativeUnsubscribe: (() => void) | null = null;
 
   private state: EngineSnapshot = {
@@ -598,16 +610,41 @@ class SoundclubAudioEngine {
         this.nativeUnsubscribe = registerNativePlaybackStateListener((event) => {
           this.handleNativePlaybackEvent(event);
         });
+      } else {
+        window.setTimeout(() => {
+          void this.ensureYouTubePlayer();
+        }, 120);
       }
     }
   }
 
   public subscribe(listener: Listener): () => void {
     this.listeners.add(listener);
-    listener({ ...this.state, deviceStatus: { ...this.state.deviceStatus } });
+    listener(this.getSnapshot());
     return () => {
       this.listeners.delete(listener);
     };
+  }
+
+  public getSnapshot(): EngineSnapshot {
+    return {
+      ...this.state,
+      deviceStatus: { ...this.state.deviceStatus },
+      activeTrackId: this.getActiveTrackId(),
+      activeSessionId: this.activePlaySessionId,
+    };
+  }
+
+  public getActiveTrack(): Track | null {
+    return this.currentTrackMeta ? { ...this.currentTrackMeta } : null;
+  }
+
+  public getActiveTrackId(): string | null {
+    return this.loadedTrackId || this.currentTrackMeta?.id || null;
+  }
+
+  public getActiveSessionId(): number {
+    return this.activePlaySessionId;
   }
 
   public subscribeProgress(listener: ProgressListener): () => void {
@@ -616,6 +653,7 @@ class SoundclubAudioEngine {
       currentTime: this.state.currentTime,
       duration: this.state.duration,
       smartHookRemainingSec: this.state.smartHookRemainingSec,
+      trackId: this.getActiveTrackId(),
     });
     return () => {
       this.progressListeners.delete(listener);
@@ -728,21 +766,20 @@ class SoundclubAudioEngine {
   }
 
   private emitProgress(): void {
-    publishPlaybackProgress(this.state.currentTime, this.state.duration);
+    const activeTrackId = this.getActiveTrackId();
+    publishPlaybackProgress(this.state.currentTime, this.state.duration, activeTrackId || undefined);
     if (this.progressListeners.size === 0) return;
     const progress: EngineProgressSnapshot = {
       currentTime: this.state.currentTime,
       duration: this.state.duration,
       smartHookRemainingSec: this.state.smartHookRemainingSec,
+      trackId: activeTrackId,
     };
     this.progressListeners.forEach((cb) => cb(progress));
   }
 
   private emit(): void {
-    const snap = {
-      ...this.state,
-      deviceStatus: { ...this.state.deviceStatus },
-    };
+    const snap = this.getSnapshot();
     this.listeners.forEach((cb) => cb(snap));
     this.emitProgress();
   }
@@ -862,7 +899,11 @@ class SoundclubAudioEngine {
         this.state.isPlaying = true;
         this.clearStallWatchdog();
         this.startTrimAndOutroMonitor();
+        this.startHtmlProgressTicker();
         this.emit();
+      }
+      if (!el.paused && this.htmlProgressTimer === null) {
+        this.startHtmlProgressTicker();
       }
       const isActuallyPlaying = !el.paused && !this.state.isLoading && this.state.isPlaying;
       if (isActuallyPlaying && cur > 0.5) {
@@ -942,6 +983,14 @@ class SoundclubAudioEngine {
       }
       slot.awaitingMetadataIntroCheck = false;
       this.emit();
+    });
+
+    el.addEventListener('durationchange', () => {
+      if (!isSlotCurrent()) return;
+      if (Number.isFinite(el.duration) && el.duration > 1) {
+        this.state.duration = this.getEffectiveTrackDuration(el.duration);
+        this.emitProgress();
+      }
     });
 
     // Instant First-Byte Playback + Auto-Resume on canplay if userIntentPlay is active
@@ -1033,6 +1082,7 @@ class SoundclubAudioEngine {
       this.state.isPlaying = true;
       this.state.isLoading = false;
       this.startTrimAndOutroMonitor();
+      this.startHtmlProgressTicker();
       this.emit();
     });
 
@@ -1049,7 +1099,7 @@ class SoundclubAudioEngine {
       }
       // Anti Auto-Pause Guard: if userIntentPlay is true and song has NOT ended,
       // never flip isPlaying to false — resume cleanly only once audio is buffered (or wait for canplay).
-      if (this.userIntentPlay && this.wantsPlay && !el.ended && Boolean(el.getAttribute('src'))) {
+      if (this.userIntentPlay && this.wantsPlay && !el.ended && Boolean(slot.loadedStreamUrl || el.getAttribute('src'))) {
         if (!slot.awaitingMetadataIntroCheck && !this.isFadingOutForEnd) {
           if (el.readyState < 3) {
             this.state.isLoading = true;
@@ -1063,6 +1113,7 @@ class SoundclubAudioEngine {
         }
         return;
       }
+      this.stopHtmlProgressTicker();
       this.clearStallWatchdog();
       this.state.isPlaying = false;
       this.emit();
@@ -1072,6 +1123,7 @@ class SoundclubAudioEngine {
       if (!isSlotCurrent()) {
         return;
       }
+      this.stopHtmlProgressTicker();
       this.clearStallWatchdog();
       const alreadyTriggered = this.isFadingOutForEnd;
       this.isFadingOutForEnd = false;
@@ -1182,7 +1234,7 @@ class SoundclubAudioEngine {
     const slotB = this.ensureChannelSlot('B');
     if (!slotA || !slotB) return;
 
-    void this.loadYouTubeIframeApi();
+    void this.ensureYouTubePlayer();
 
     try {
       if (!this.ctx) {
@@ -2635,7 +2687,7 @@ class SoundclubAudioEngine {
             this.ytPlayerPromise = null;
             finish(null);
           }
-        }, 3500);
+        }, 7000);
 
         try {
           this.ytPlayer = new YT.Player(mountEl, {
@@ -2670,8 +2722,8 @@ class SoundclubAudioEngine {
               onStateChange: (ev) => {
                 this.handleYouTubeStateChange(ev.data, ev.target);
               },
-              onError: () => {
-                this.handleYouTubeError();
+              onError: (ev) => {
+                this.handleYouTubeError(ev?.data);
               },
             },
           });
@@ -2699,6 +2751,11 @@ class SoundclubAudioEngine {
 
   private stopYouTubePlayer(): void {
     this.clearYouTubeTimers();
+    if (this.ytAutoResumeTimer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(this.ytAutoResumeTimer);
+      this.ytAutoResumeTimer = null;
+    }
+    this.stopSilentKeepAliveAudio();
     if (this.ytPlayer && this.ytPlayerReady) {
       try {
         this.ytPlayer.stopVideo();
@@ -2723,6 +2780,12 @@ class SoundclubAudioEngine {
         const rawDur = this.ytPlayer.getDuration();
         if (Number.isFinite(cur) && cur >= 0) {
           this.state.currentTime = cur;
+          if (cur > 0.15 && (!this.state.isPlaying || this.state.isLoading || this.lastStreamErrorReason)) {
+            this.lastStreamErrorReason = '';
+            this.state.isPlaying = true;
+            this.state.isLoading = false;
+            this.emit();
+          }
         }
         const prevDur = this.state.duration;
         const effectiveDur = this.getEffectiveTrackDuration(rawDur);
@@ -2746,7 +2809,7 @@ class SoundclubAudioEngine {
       } catch {
         // ignore
       }
-    }, 250);
+    }, 100);
   }
 
   private handleYouTubeStateChange(ytState: number, player: YTPlayerInstance): void {
@@ -2802,8 +2865,14 @@ class SoundclubAudioEngine {
       } catch {
         // ignore
       }
+      this.lastStreamErrorReason = '';
       this.state.isPlaying = true;
       this.state.isLoading = false;
+      this.startSilentKeepAliveAudio();
+      if (this.ytAutoResumeTimer !== null && typeof window !== 'undefined') {
+        window.clearTimeout(this.ytAutoResumeTimer);
+        this.ytAutoResumeTimer = null;
+      }
       this.tryApplyLrcIntroSkipForActiveTrack();
       this.startYouTubeProgressLoop();
       this.emit();
@@ -2814,8 +2883,31 @@ class SoundclubAudioEngine {
         } catch {
           // ignore
         }
+        this.startSilentKeepAliveAudio();
+        if (this.ytAutoResumeTimer === null && typeof window !== 'undefined') {
+          this.ytAutoResumeTimer = window.setTimeout(() => {
+            this.ytAutoResumeTimer = null;
+            if (
+              this.userIntentPlay &&
+              this.wantsPlay &&
+              this.activeBackend === 'youtube_iframe' &&
+              this.ytPlayer &&
+              this.ytPlayerReady
+            ) {
+              try {
+                const st = this.ytPlayer.getPlayerState();
+                if (st === (window.YT?.PlayerState?.PAUSED ?? 2)) {
+                  this.ytPlayer.playVideo();
+                }
+              } catch {
+                // ignore
+              }
+            }
+          }, 350);
+        }
         return;
       }
+      this.stopSilentKeepAliveAudio();
       this.state.isPlaying = false;
       this.state.isLoading = false;
       this.emit();
@@ -2832,12 +2924,15 @@ class SoundclubAudioEngine {
     }
   }
 
-  private handleYouTubeError(): void {
+  private handleYouTubeError(errorCode?: number): void {
     if (
       this.activeBackend !== 'youtube_iframe' ||
       this.ytActiveToken !== this.activePlaybackToken
     ) {
       return;
+    }
+    if (typeof errorCode === 'number' && !this.lastStreamErrorReason) {
+      this.lastStreamErrorReason = `YT_ERROR_${errorCode}`;
     }
     const nextIdx = this.ytCandidateIndex + 1;
     void this.tryYouTubeFallback(nextIdx, this.ytActiveToken);
@@ -2850,6 +2945,38 @@ class SoundclubAudioEngine {
   ): Promise<void> {
     if (token !== this.activePlaybackToken) return;
     if (index >= this.ytCandidateIds.length) {
+      if (this.reconnectAttempts < 1 && this.backupStreamResolver && this.currentTrackMeta) {
+        this.reconnectAttempts += 1;
+        this.state.isLoading = true;
+        this.emit();
+        const backup = await this.backupStreamResolver(this.currentTrackMeta, {
+          excludeUrls: Array.from(this.failedUrlsForTrack),
+          excludeProviders: Array.from(this.failedProvidersForTrack),
+          bypassCache: true,
+          bypassCircuitBreaker: true,
+        }).catch(() => null);
+        if (token !== this.activePlaybackToken) return;
+        if (backup) {
+          const freshVids = (backup.videoIds || []).filter(
+            (v) => v && !this.ytCandidateIds.includes(v)
+          );
+          if (freshVids.length > 0) {
+            const resumeIdx = this.ytCandidateIds.length;
+            this.ytCandidateIds.push(...freshVids);
+            await this.tryYouTubeFallback(resumeIdx, token, resumeAtSec);
+            return;
+          }
+          const freshUrls = (backup.urls || []).filter(
+            (u) => u && !this.currentUrls.includes(u) && !this.failedUrlsForTrack.has(u)
+          );
+          if (freshUrls.length > 0) {
+            const nextUrlIdx = this.currentUrls.length;
+            this.currentUrls.push(...freshUrls);
+            await this.tryLoadUrlAtIndex(nextUrlIdx, token, resumeAtSec);
+            return;
+          }
+        }
+      }
       this.handleNoPlayableStream(
         token,
         this.lastStreamErrorReason || 'Semua sumber audio & cadangan gagal'
@@ -2880,15 +3007,17 @@ class SoundclubAudioEngine {
     }
 
     this.clearYouTubeTimers();
+    const hasMoreCandidates = index + 1 < this.ytCandidateIds.length;
     this.ytStallTimer = window.setTimeout(() => {
       if (
         token === this.activePlaybackToken &&
         this.activeBackend === 'youtube_iframe' &&
-        !this.state.isPlaying
+        !this.state.isPlaying &&
+        this.state.currentTime <= 0.15
       ) {
         void this.tryYouTubeFallback(index + 1, token, resumeAtSec);
       }
-    }, 3000);
+    }, hasMoreCandidates ? 5500 : 8000);
 
     try {
       if (token !== this.activePlaybackToken) return;
@@ -3342,6 +3471,56 @@ class SoundclubAudioEngine {
     }
   }
 
+  private stopHtmlProgressTicker(): void {
+    if (this.htmlProgressTimer !== null && typeof window !== 'undefined') {
+      window.clearInterval(this.htmlProgressTimer);
+      this.htmlProgressTimer = null;
+    }
+  }
+
+  private startHtmlProgressTicker(): void {
+    if (typeof window === 'undefined') return;
+    if (this.htmlProgressTimer !== null) return;
+    this.htmlProgressTimer = window.setInterval(() => {
+      if (this.activeBackend !== 'html_audio') {
+        this.stopHtmlProgressTicker();
+        return;
+      }
+      const slot = this.channels[this.activeChannelId];
+      if (!slot || slot.activeToken !== this.activePlaybackToken) {
+        this.stopHtmlProgressTicker();
+        return;
+      }
+      if (slot.el.ended) {
+        this.stopHtmlProgressTicker();
+        return;
+      }
+      if (slot.el.paused) {
+        return;
+      }
+      const rawTime = Number.isFinite(slot.el.currentTime) ? slot.el.currentTime : 0;
+      const rawDur =
+        Number.isFinite(slot.el.duration) && slot.el.duration > 0
+          ? slot.el.duration
+          : this.state.duration;
+      const dur = this.getEffectiveTrackDuration(rawDur);
+      if (rawTime >= 0) {
+        this.state.currentTime = dur > 0 ? Math.min(dur, rawTime) : rawTime;
+      }
+      if (dur > 0) {
+        this.state.duration = dur;
+      }
+      if (rawTime > 0.05 && this.state.isLoading && (this.wantsPlay || this.userIntentPlay)) {
+        this.hasStartedPlaybackForToken = true;
+        this.state.isLoading = false;
+        this.state.isPlaying = true;
+        this.clearStallWatchdog();
+      }
+      this.checkSponsorBlockSkip(this.state.currentTime);
+      this.emitProgress();
+    }, 80);
+  }
+
   private startNativeProgressTicker(): void {
     if (typeof window === 'undefined') return;
     if (this.nativeProgressTimer !== null) return;
@@ -3357,21 +3536,19 @@ class SoundclubAudioEngine {
       if (this.nativeLastTickPerfMs <= 0) return;
       const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
       const sinceLastNativeMs = nowPerf - this.nativeLastTickPerfMs;
-      if (sinceLastNativeMs > 250 || sinceLastNativeMs <= 0) {
-        this.stopNativeProgressTicker();
-        return;
-      }
+      if (sinceLastNativeMs < 0) return;
       const rate = getPlaybackRateForEffect(this.state.effect) * this.tempoBlendFactor;
-      const dtSec = Math.min(0.25, sinceLastNativeMs / 1000);
+      const dtSec = Math.min(1.5, sinceLastNativeMs / 1000);
       const nextTime = this.nativeAnchorPosSec + dtSec * rate;
       this.state.currentTime =
         this.state.duration > 0 ? Math.min(this.state.duration, nextTime) : nextTime;
       this.checkSponsorBlockSkip(this.state.currentTime);
       this.emitProgress();
-    }, 100);
+    }, 80);
   }
 
   private stopAndClearAllHtml5Audio(): void {
+    this.stopHtmlProgressTicker();
     this.clearStallWatchdog();
     this.stopYouTubePlayer();
     for (const channelId of ['A', 'B', 'PLAIN'] as const) {
@@ -3450,6 +3627,7 @@ class SoundclubAudioEngine {
     this.state.duration = nextDur;
     if (playing && !loading) {
       this.startBackgroundKeepAlive();
+      this.nativeAnchorPosSec = nextPos;
       this.nativeLastTickPerfMs =
         typeof performance !== 'undefined' ? performance.now() : Date.now();
       this.startNativeProgressTicker();
@@ -3487,6 +3665,7 @@ class SoundclubAudioEngine {
     this.state.duration = nextDur;
     if (nextPlaying && !nextLoading) {
       this.hasStartedPlaybackForToken = true;
+      this.nativeAnchorPosSec = nextPos;
       this.nativeLastTickPerfMs =
         typeof performance !== 'undefined' ? performance.now() : Date.now();
       this.startNativeProgressTicker();
@@ -4046,15 +4225,39 @@ class SoundclubAudioEngine {
             const hls = new Hls({
               enableWorker: true,
               lowLatencyMode: false,
-              maxBufferLength: 24,
+              startFragPrefetch: true,
+              maxBufferLength: 18,
+              maxMaxBufferLength: 45,
             });
+            let networkRecoveryAttempts = 0;
+            let mediaRecoveryAttempts = 0;
             slot.hls = hls;
-            hls.on(Hls.Events.ERROR, (_evt, data) => {
-              if (data?.fatal && slot.activeToken === token) {
-                this.destroySlotHls(slot);
-                this.lastStreamErrorReason = `HLS fatal: ${data.type || 'network'}`;
-                this.handleStreamError(token, slot.resumeAtSec);
+            hls.on(Hls.Events.MANIFEST_PARSED, (_evt, data) => {
+              if (slot.activeToken !== token || this.activePlaybackToken !== token) return;
+              const levelDur = (data as { totalduration?: number })?.totalduration;
+              if (typeof levelDur === 'number' && Number.isFinite(levelDur) && levelDur > 1) {
+                this.state.duration = this.getEffectiveTrackDuration(levelDur);
+                this.emitProgress();
               }
+              if ((this.wantsPlay || this.userIntentPlay) && el.paused && !el.ended) {
+                el.play().catch(() => {});
+              }
+            });
+            hls.on(Hls.Events.ERROR, (_evt, data) => {
+              if (!data?.fatal || slot.activeToken !== token) return;
+              if (data.type === Hls.ErrorTypes.NETWORK_ERROR && networkRecoveryAttempts < 1) {
+                networkRecoveryAttempts += 1;
+                hls.startLoad();
+                return;
+              }
+              if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRecoveryAttempts < 1) {
+                mediaRecoveryAttempts += 1;
+                hls.recoverMediaError();
+                return;
+              }
+              this.destroySlotHls(slot);
+              this.lastStreamErrorReason = `HLS fatal: ${data.type || 'network'}`;
+              this.handleStreamError(token, slot.resumeAtSec);
             });
             hls.loadSource(url);
             hls.attachMedia(el);
@@ -4324,6 +4527,7 @@ class SoundclubAudioEngine {
 
     if (this.activeBackend === 'native_android') {
       this.state.currentTime = clamped;
+      this.nativeAnchorPosSec = clamped;
       this.nativeLastTickPerfMs =
         typeof performance !== 'undefined' ? performance.now() : Date.now();
       seekNativeStream(clamped);
@@ -4365,6 +4569,11 @@ class SoundclubAudioEngine {
   public pausePlayback(): void {
     this.userIntentPlay = false;
     this.wantsPlay = false;
+    if (this.ytAutoResumeTimer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(this.ytAutoResumeTimer);
+      this.ytAutoResumeTimer = null;
+    }
+    this.stopSilentKeepAliveAudio();
     this.stopBackgroundKeepAlive();
     if (this.activeBackend === 'native_android') {
       markUserToggleAction();
@@ -4579,7 +4788,7 @@ class SoundclubAudioEngine {
       if (
         slot &&
         slot.activeToken === this.activePlaybackToken &&
-        Boolean(slot.el.getAttribute('src'))
+        Boolean(slot.loadedStreamUrl || slot.el.getAttribute('src'))
       ) {
         if (
           this.userIntentPlay &&
@@ -4587,7 +4796,7 @@ class SoundclubAudioEngine {
           slot.el.paused &&
           !slot.el.ended &&
           !slot.awaitingMetadataIntroCheck &&
-          slot.el.readyState >= 3
+          slot.el.readyState >= 2
         ) {
           slot.el.play().catch(() => {});
         }
@@ -4605,6 +4814,7 @@ class SoundclubAudioEngine {
       this.ytPlayer &&
       this.ytPlayerReady
     ) {
+      this.startSilentKeepAliveAudio();
       try {
         const PAUSED = window.YT?.PlayerState?.PAUSED ?? 2;
         if (this.ytPlayer.getPlayerState() === PAUSED) {
@@ -4629,6 +4839,60 @@ class SoundclubAudioEngine {
         undefined,
         rate
       );
+    }
+  }
+
+  private startSilentKeepAliveAudio(): void {
+    if (typeof window === 'undefined' || typeof Audio === 'undefined') return;
+    if (isNativeAndroidPlatform()) return;
+    try {
+      if (!this.silentKeepAliveEl) {
+        const sampleRate = 8000;
+        const numSamples = sampleRate; // 1.0s of pure silence to avoid loop churn on mobile lock screen
+        const buffer = new ArrayBuffer(44 + numSamples);
+        const view = new DataView(buffer);
+        const writeStr = (offset: number, str: string) => {
+          for (let i = 0; i < str.length; i += 1) view.setUint8(offset + i, str.charCodeAt(i));
+        };
+        writeStr(0, 'RIFF');
+        view.setUint32(4, 36 + numSamples, true);
+        writeStr(8, 'WAVE');
+        writeStr(12, 'fmt ');
+        view.setUint32(16, 16, true);
+        view.setUint16(20, 1, true); // PCM
+        view.setUint16(22, 1, true); // Mono
+        view.setUint32(24, sampleRate, true);
+        view.setUint32(28, sampleRate, true);
+        view.setUint16(32, 1, true);
+        view.setUint16(34, 8, true);
+        writeStr(36, 'data');
+        view.setUint32(40, numSamples, true);
+        new Uint8Array(buffer, 44).fill(128); // 8-bit unsigned silence = 128
+        const blobUrl = URL.createObjectURL(new Blob([buffer], { type: 'audio/wav' }));
+        this.ownedBlobUrls.add(blobUrl);
+
+        const el = new Audio(blobUrl);
+        el.loop = true;
+        el.volume = 0.01;
+        el.setAttribute('playsinline', 'true');
+        el.setAttribute('aria-hidden', 'true');
+        el.preload = 'auto';
+        this.silentKeepAliveEl = el;
+      }
+      if (this.silentKeepAliveEl.paused && this.wantsPlay) {
+        this.silentKeepAliveEl.play().catch(() => {});
+      }
+    } catch {
+      // ignore autoplay restrictions safely
+    }
+  }
+
+  private stopSilentKeepAliveAudio(): void {
+    if (!this.silentKeepAliveEl) return;
+    try {
+      this.silentKeepAliveEl.pause();
+    } catch {
+      // ignore
     }
   }
 
