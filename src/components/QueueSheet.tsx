@@ -34,13 +34,14 @@ export function QueueSheet({
     };
     const handleBack = (e: Event) => {
       e.preventDefault();
+      e.stopPropagation();
       onClose();
     };
     window.addEventListener('keydown', handleKeyDown);
-    window.addEventListener('soundway:back', handleBack);
+    window.addEventListener('soundway:back', handleBack, true);
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
-      window.removeEventListener('soundway:back', handleBack);
+      window.removeEventListener('soundway:back', handleBack, true);
     };
   }, [open, onClose]);
 

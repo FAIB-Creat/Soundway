@@ -5440,6 +5440,19 @@ function mergeTwoSearchTracks(existing: Track, incoming: Track): Track {
     secondaryTrack.duration ||
     200;
 
+  const primaryIsStudio = primaryTrack.source !== 'piped';
+  const secondaryIsPiped = secondaryTrack.source === 'piped';
+  const secondaryDurMismatch =
+    primaryIsStudio &&
+    secondaryIsPiped &&
+    bestDur > 45 &&
+    secondaryTrack.duration > 45 &&
+    Math.abs(secondaryTrack.duration - bestDur) > 20;
+
+  const filteredMergedVideoIds = secondaryDurMismatch
+    ? mergedVideoIds.filter((id) => id !== secondaryTrack.pipedVideoId)
+    : mergedVideoIds;
+
   return {
     ...primaryTrack,
     ...credits,
@@ -5447,10 +5460,13 @@ function mergeTwoSearchTracks(existing: Track, incoming: Track): Track {
     streamUrl: '',
     duration: bestDur,
     officialDuration: primaryTrack.officialDuration || secondaryTrack.officialDuration || bestDur,
-    ...(mergedVideoIds.length > 0
+    ...(filteredMergedVideoIds.length > 0
       ? {
-          pipedVideoId: primaryTrack.pipedVideoId || secondaryTrack.pipedVideoId || mergedVideoIds[0],
-          candidateVideoIds: mergedVideoIds,
+          pipedVideoId:
+            primaryTrack.pipedVideoId ||
+            (!secondaryDurMismatch ? secondaryTrack.pipedVideoId : undefined) ||
+            filteredMergedVideoIds[0],
+          candidateVideoIds: filteredMergedVideoIds,
         }
       : {}),
     ...(existing.jiosaavnId || incoming.jiosaavnId
@@ -7071,6 +7087,7 @@ async function resolveTrackInternal(
       ...(resolvedStreamHeaders ? { streamHeaders: resolvedStreamHeaders } : {}),
       ...(resolvedStreamHeadersByUrl ? { streamHeadersByUrl: resolvedStreamHeadersByUrl } : {}),
       ...(resolvedSkipSegments?.length ? { skipSegments: resolvedSkipSegments } : {}),
+      ...(collectedVideoIds.length > 0 ? { pipedVideoId: collectedVideoIds[0] } : {}),
       candidateVideoIds: collectedVideoIds,
       duration: finalDuration,
       ...(finalOfficialDuration ? { officialDuration: finalOfficialDuration } : {}),
@@ -7083,6 +7100,7 @@ async function resolveTrackInternal(
       ...track,
       streamUrl: '',
       fallbackUrls: [],
+      pipedVideoId: collectedVideoIds[0],
       candidateVideoIds: collectedVideoIds,
       duration: finalDuration,
       ...(finalOfficialDuration ? { officialDuration: finalOfficialDuration } : {}),
@@ -7115,6 +7133,7 @@ export function getCachedPlayableTrack(track: Track): Track | null {
     ...(cached.streamHeaders ? { streamHeaders: cached.streamHeaders } : {}),
     ...(cached.streamHeadersByUrl ? { streamHeadersByUrl: cached.streamHeadersByUrl } : {}),
     ...(cached.skipSegments?.length ? { skipSegments: cached.skipSegments } : {}),
+    ...(cached.candidateVideoIds?.length ? { pipedVideoId: cached.candidateVideoIds[0] } : {}),
     candidateVideoIds: mergeVideoIds(
       cached.candidateVideoIds,
       track.candidateVideoIds,

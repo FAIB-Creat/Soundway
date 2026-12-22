@@ -23,7 +23,6 @@ import {
 } from 'lucide-react';
 import { soundclubEngine } from '../audio/soundclubEngine';
 import {
-  extractIntroSkipSec,
   isAppIdlePaused,
   optimizeArtworkUrl,
 } from '../services/audioResolver';
@@ -41,7 +40,6 @@ import {
   isIndonesianLyricsOrTrack,
   isSpeedAlteredTrackOrMode,
   normalizeSyncedLyricLines,
-  shiftLyricsByIntroSkip,
   translateLyricsToIndonesian,
   type LyricsResult,
   type LyricsTranslationResult,
@@ -1172,7 +1170,6 @@ export const FullPlayer = memo(function FullPlayer({
       normalizeFullPlayerDurationSec(track.duration) ||
       0;
     const expectedDur = audioDur || expectedDurationRef.current || refTrackDur || 0;
-    const skipIntroSec = extractIntroSkipSec(track.skipSegments);
     const cached = getCachedLyrics(
       track.title,
       track.artist,
@@ -1187,7 +1184,7 @@ export const FullPlayer = memo(function FullPlayer({
         !cached.matchedDuration ||
         Math.abs(cached.matchedDuration - expectedDur) <= 6)
     ) {
-      setLyricsData(skipIntroSec > 0.25 ? shiftLyricsByIntroSkip(cached, skipIntroSec) : cached);
+      setLyricsData(cached);
       setLyricsLoading(false);
       setLyricsFetchedOnce(true);
       return;
@@ -1204,7 +1201,7 @@ export const FullPlayer = memo(function FullPlayer({
     const controller = new AbortController();
     setLyricsLoading(true);
 
-    fetchTrackLyrics(track.title, track.artist, controller.signal, expectedDur, skipIntroSec, {
+    fetchTrackLyrics(track.title, track.artist, controller.signal, expectedDur, 0, {
       trackId: track.id,
     })
       .then((res) => {

@@ -2,7 +2,6 @@ import { Capacitor } from '@capacitor/core';
 import Hls from 'hls.js';
 import type { AudioDeviceStatus, SoundEffectMode, Track } from '../types/music';
 import {
-  computeSmartIntroTarget,
   type LyricBoundaryTimes,
 } from '../services/lyricsService';
 import { reinforceActiveMediaSession } from '../services/mediaSessionService';
@@ -544,6 +543,8 @@ class SoundclubAudioEngine {
   private ytVolumeRafId: number | null = null;
   private silentKeepAliveEl: HTMLAudioElement | null = null;
   private ytAutoResumeTimer: number | null = null;
+  private ytResumeWatchdogTimer: number | null = null;
+  private pausedAtSec = 0;
 
   // Master Volume, Sleep Fade, Night Comfort, Auto-DJ Mix & Smart Hook (Reff Only) state
   private userMasterVolume = readStoredVolume();
@@ -596,7 +597,7 @@ class SoundclubAudioEngine {
     usingFallbackSynth: false,
     masterVolume: readStoredVolume(),
     nightComfortActive: readStoredFlag(STORAGE_NIGHT_COMFORT_KEY, false),
-    autoSkipIntroOutro: readStoredFlag(STORAGE_AUTO_SKIP_KEY, true),
+    autoSkipIntroOutro: readStoredFlag(STORAGE_AUTO_SKIP_KEY, false),
     autoDjMixActive: false,
     smartHookActive: false,
     smartHookRemainingSec: null,
@@ -917,6 +918,9 @@ class SoundclubAudioEngine {
       this.state.duration = dur;
       if (
         !el.paused &&
+        this.userIntentPlay &&
+        this.wantsPlay &&
+        this.state.isPlaying &&
         !this.state.smartHookActive &&
         !this.isFadingOutForEnd &&
         cur > OUTRO_MIN_ELAPSED_SEC &&
@@ -978,6 +982,14 @@ class SoundclubAudioEngine {
           // ignore seek error
         }
       } else if (!this.hasStartedPlaybackForToken && !this.introSeekResolvedForToken) {
+        if (!this.userSeekedManually && !this.state.smartHookActive && el.currentTime > 0.25) {
+          try {
+            el.currentTime = 0;
+            this.state.currentTime = 0;
+          } catch {
+            // ignore seek error
+          }
+        }
         this.tryApplyLrcIntroSkipForActiveTrack();
         this.introSeekResolvedForToken = true;
       }
@@ -1068,6 +1080,8 @@ class SoundclubAudioEngine {
         return;
       }
       this.reconnectAttempts = 0;
+      this.failoverTotalStartMs = 0;
+      this.lastStreamErrorReason = '';
       this.isFadingOutForEnd = false;
       el.muted = false;
       if (this.needsFadeIn) {
@@ -1125,6 +1139,40 @@ class SoundclubAudioEngine {
       }
       this.stopHtmlProgressTicker();
       this.clearStallWatchdog();
+      const cur = Number.isFinite(el.currentTime) ? el.currentTime : this.state.currentTime;
+      const rawDur =
+        Number.isFinite(el.duration) && el.duration > 0 ? el.duration : this.state.duration;
+      const effectiveDur = this.getEffectiveTrackDuration(rawDur);
+      const isPrematureEnd =
+        !this.state.smartHookActive &&
+        effectiveDur > 45 &&
+        cur < effectiveDur - 12;
+
+      if (isPrematureEnd) {
+        const resumeSec = Math.max(cur, slot.resumeAtSec || 0, this.pausedAtSec || 0);
+        this.pausedAtSec = resumeSec;
+        if (!this.userIntentPlay || !this.wantsPlay) {
+          this.state.isPlaying = false;
+          this.state.isLoading = false;
+          this.emit();
+          return;
+        }
+        // Stream cut off / expired early (common after long pause) -> reconnect instead of skipping song
+        this.failoverTotalStartMs = Date.now();
+        this.reconnectAttempts = 0;
+        this.state.isLoading = true;
+        this.emit();
+        void this.reconnectStreamAtPosition(slot.activeToken, resumeSec);
+        return;
+      }
+
+      if (!this.userIntentPlay && !this.wantsPlay && !this.isFadingOutForEnd) {
+        this.state.isPlaying = false;
+        this.state.isLoading = false;
+        this.emit();
+        return;
+      }
+
       const alreadyTriggered = this.isFadingOutForEnd;
       this.isFadingOutForEnd = false;
       this.state.isPlaying = false;
@@ -1922,53 +1970,13 @@ class SoundclubAudioEngine {
     );
   }
 
-  private resolveInitialSkipIntroSec(track: Track | null): number {
-    if (!this.state.autoSkipIntroOutro || this.userSeekedManually || !track) return 0;
-    const durCap = Math.max(45, track.officialDuration || track.duration || this.state.duration || 210);
-    const segments = track.skipSegments || [];
-    let targetSec = 0;
-    for (const seg of segments) {
-      if (
-        !seg ||
-        !Number.isFinite(seg.start) ||
-        !Number.isFinite(seg.end) ||
-        seg.end <= seg.start + 0.5
-      ) {
-        continue;
-      }
-      const key = `${seg.start.toFixed(2)}:${seg.end.toFixed(2)}`;
-      if (seg.start <= 1.5 && seg.end < durCap - 5) {
-        this.skippedSegmentKeys.add(key);
-        targetSec = Math.max(targetSec, seg.end);
-      }
-    }
-    return targetSec;
+  private resolveInitialSkipIntroSec(_track: Track | null): number {
+    // Always start newly loaded tracks from 0:00 so playback never jumps ahead unexpectedly
+    return 0;
   }
 
-  private checkSponsorBlockSkip(curSec: number): boolean {
-    if (!this.state.autoSkipIntroOutro) return false;
-    const segments = this.currentTrackMeta?.skipSegments;
-    if (!segments || segments.length === 0) return false;
-    for (const seg of segments) {
-      if (
-        !seg ||
-        !Number.isFinite(seg.start) ||
-        !Number.isFinite(seg.end) ||
-        seg.end <= seg.start + 0.5
-      ) {
-        continue;
-      }
-      const key = `${seg.start.toFixed(2)}:${seg.end.toFixed(2)}`;
-      if (this.skippedSegmentKeys.has(key)) continue;
-      // Forward-only mid-track/outro SponsorBlock skip; intro (<= 1.5s) is resolved once before playback begins
-      if (seg.start > 1.5 && curSec >= seg.start && curSec < seg.end - 0.35 && seg.end > curSec + 0.5) {
-        this.skippedSegmentKeys.add(key);
-        const wasUserSeeked = this.userSeekedManually;
-        this.seekTo(seg.end);
-        this.userSeekedManually = wasUserSeeked;
-        return true;
-      }
-    }
+  private checkSponsorBlockSkip(_curSec: number): boolean {
+    // Do not auto-jump mid-track via SponsorBlock segments
     return false;
   }
 
@@ -1994,6 +2002,7 @@ class SoundclubAudioEngine {
     this.state.smartHookRemainingSec = null;
     this.hasObservedWebAudioSignal = false;
     this.lastTrimMonitorAt = 0;
+    this.pausedAtSec = 0;
   }
 
   public crossfadeToNextTrack(): void {
@@ -2064,53 +2073,9 @@ class SoundclubAudioEngine {
         return;
       }
     }
-    if (!this.state.autoSkipIntroOutro || this.introTrimApplied || this.userSeekedManually) return;
-    const firstLyricTime = this.lyricBounds.firstLyricTime;
-    if (typeof firstLyricTime !== 'number') return;
-
-    if (this.activeBackend === 'youtube_iframe' && this.ytPlayer && this.ytPlayerReady) {
-      try {
-        const cur = this.ytPlayer.getCurrentTime();
-        const dur = this.ytPlayer.getDuration() || this.state.duration;
-        const target = computeSmartIntroTarget(firstLyricTime, dur);
-        if (target === null) {
-          this.introTrimApplied = true;
-          return;
-        }
-        if (cur < target - 0.8) {
-          this.ytPlayer.seekTo(target, true);
-          this.state.currentTime = target;
-          this.emit();
-        }
-        this.introTrimApplied = true;
-      } catch {
-        // ignore
-      }
-      return;
-    }
-
-    const slot = this.getActiveSlot();
-    if (!slot || !slot.el.getAttribute('src') || slot.el.readyState < 1) return;
-    const dur =
-      Number.isFinite(slot.el.duration) && slot.el.duration > 0
-        ? slot.el.duration
-        : this.state.duration;
-    const target = computeSmartIntroTarget(firstLyricTime, dur);
-    if (target === null) {
-      this.introTrimApplied = true;
-      return;
-    }
-
-    if ((slot.el.currentTime || 0) < target - 0.8) {
-      try {
-        slot.el.currentTime = target;
-        this.state.currentTime = target;
-        this.emit();
-      } catch {
-        return;
-      }
-    }
+    // Always play from 0:00 unless the user explicitly enabled "Putar Reff Saja" (Smart Hook)
     this.introTrimApplied = true;
+    this.introSeekResolvedForToken = true;
   }
 
   private syncOfficialDurationFromTrack(track: Track): void {
@@ -2214,6 +2179,8 @@ class SoundclubAudioEngine {
     const step = () => {
       if (
         this.activeBackend !== 'html_audio' ||
+        !this.userIntentPlay ||
+        !this.wantsPlay ||
         !this.state.isPlaying ||
         this.state.isLoading ||
         this.isFadingOutForEnd
@@ -2747,6 +2714,10 @@ class SoundclubAudioEngine {
       window.clearTimeout(this.ytStallTimer);
       this.ytStallTimer = null;
     }
+    if (this.ytResumeWatchdogTimer !== null) {
+      window.clearTimeout(this.ytResumeWatchdogTimer);
+      this.ytResumeWatchdogTimer = null;
+    }
   }
 
   private stopYouTubePlayer(): void {
@@ -2779,9 +2750,20 @@ class SoundclubAudioEngine {
         const cur = this.ytPlayer.getCurrentTime();
         const rawDur = this.ytPlayer.getDuration();
         if (Number.isFinite(cur) && cur >= 0) {
+          if (cur > 0.25 && this.state.isPlaying) {
+            this.pausedAtSec = cur;
+          }
           this.state.currentTime = cur;
-          if (cur > 0.15 && (!this.state.isPlaying || this.state.isLoading || this.lastStreamErrorReason)) {
+          if (
+            cur > 0.15 &&
+            this.userIntentPlay &&
+            this.wantsPlay &&
+            (!this.state.isPlaying || this.state.isLoading || this.lastStreamErrorReason)
+          ) {
             this.lastStreamErrorReason = '';
+            this.failoverTotalStartMs = 0;
+            this.reconnectAttempts = 0;
+            this.hasStartedPlaybackForToken = true;
             this.state.isPlaying = true;
             this.state.isLoading = false;
             this.emit();
@@ -2793,6 +2775,8 @@ class SoundclubAudioEngine {
           this.state.duration = effectiveDur;
         }
         if (
+          this.userIntentPlay &&
+          this.wantsPlay &&
           effectiveDur > OUTRO_MIN_ELAPSED_SEC &&
           cur > OUTRO_MIN_ELAPSED_SEC &&
           this.state.isPlaying &&
@@ -2831,6 +2815,12 @@ class SoundclubAudioEngine {
     }
 
     if (ytState === CUED) {
+      if (!this.userIntentPlay || !this.wantsPlay) {
+        this.state.isLoading = false;
+        this.state.isPlaying = false;
+        this.emit();
+        return;
+      }
       try {
         player.setPlaybackRate(getPlaybackRateForEffect(this.state.effect));
         player.playVideo();
@@ -2845,7 +2835,13 @@ class SoundclubAudioEngine {
         window.clearTimeout(this.ytStallTimer);
         this.ytStallTimer = null;
       }
+      if (this.ytResumeWatchdogTimer !== null) {
+        window.clearTimeout(this.ytResumeWatchdogTimer);
+        this.ytResumeWatchdogTimer = null;
+      }
       this.isFadingOutForEnd = false;
+      this.failoverTotalStartMs = 0;
+      this.reconnectAttempts = 0;
       if (this.needsFadeIn) {
         this.needsFadeIn = false;
         this.completeCrossfadeToIncoming(this.fadeInDurationMs, this.fadeInCurve);
@@ -2860,11 +2856,28 @@ class SoundclubAudioEngine {
         player.setPlaybackRate(getPlaybackRateForEffect(this.state.effect));
         const dur = player.getDuration();
         if (Number.isFinite(dur) && dur > 0) {
+          const trackTitleLower = (this.currentTrackMeta?.title || '').toLowerCase();
+          const allowsExtended =
+            /\b(official\s+(music\s+)?video|music\s+video|video\s+klip|mv|live|concert|extended|medley|mix|mashup|slowed|sped|nightcore)\b/i.test(
+              trackTitleLower
+            );
+          if (
+            !this.hasStartedPlaybackForToken &&
+            !allowsExtended &&
+            this.officialDurationSec > 45 &&
+            dur > 45 &&
+            Math.abs(dur - this.officialDurationSec) > 35 &&
+            this.ytCandidateIndex + 1 < this.ytCandidateIds.length
+          ) {
+            void this.tryYouTubeFallback(this.ytCandidateIndex + 1, this.ytActiveToken);
+            return;
+          }
           this.state.duration = this.getEffectiveTrackDuration(dur);
         }
       } catch {
         // ignore
       }
+      this.hasStartedPlaybackForToken = true;
       this.lastStreamErrorReason = '';
       this.state.isPlaying = true;
       this.state.isLoading = false;
@@ -2877,6 +2890,15 @@ class SoundclubAudioEngine {
       this.startYouTubeProgressLoop();
       this.emit();
     } else if (ytState === PAUSED) {
+      try {
+        const curYt = player.getCurrentTime();
+        if (Number.isFinite(curYt) && curYt > 0.25) {
+          this.pausedAtSec = curYt;
+          this.state.currentTime = curYt;
+        }
+      } catch {
+        // ignore
+      }
       if (this.userIntentPlay && this.wantsPlay) {
         try {
           player.playVideo();
@@ -2907,21 +2929,139 @@ class SoundclubAudioEngine {
         }
         return;
       }
+      if (this.ytResumeWatchdogTimer !== null) {
+        window.clearTimeout(this.ytResumeWatchdogTimer);
+        this.ytResumeWatchdogTimer = null;
+      }
       this.stopSilentKeepAliveAudio();
       this.state.isPlaying = false;
       this.state.isLoading = false;
       this.emit();
     } else if (ytState === BUFFERING) {
+      if (!this.userIntentPlay || !this.wantsPlay) {
+        this.state.isLoading = false;
+        this.state.isPlaying = false;
+        this.emit();
+        return;
+      }
       this.state.isLoading = true;
       this.emit();
     } else if (ytState === ENDED) {
       this.clearYouTubeTimers();
+      let cur = this.state.currentTime;
+      let rawDur = this.state.duration;
+      try {
+        const ytCur = player.getCurrentTime();
+        const ytDur = player.getDuration();
+        if (Number.isFinite(ytCur) && ytCur >= 0) cur = ytCur;
+        if (Number.isFinite(ytDur) && ytDur > 0) rawDur = ytDur;
+      } catch {
+        // ignore
+      }
+      const effectiveDur = this.getEffectiveTrackDuration(rawDur);
+      const isPrematureEnd =
+        !this.state.smartHookActive &&
+        effectiveDur > 45 &&
+        cur < effectiveDur - 15;
+
+      if (!this.userIntentPlay || !this.wantsPlay) {
+        this.isFadingOutForEnd = false;
+        this.state.isPlaying = false;
+        this.state.isLoading = false;
+        if (cur > 0.25 && isPrematureEnd) {
+          this.pausedAtSec = cur;
+        }
+        this.emit();
+        return;
+      }
+
+      if (isPrematureEnd && this.ytCandidateIds.length > 0) {
+        // Spurious YouTube session-expiry ENDED after long pause -> reload same song at saved position!
+        const resumeSec = Math.max(cur, this.pausedAtSec, this.state.currentTime);
+        this.pausedAtSec = resumeSec;
+        this.failoverTotalStartMs = Date.now();
+        this.reconnectAttempts = 0;
+        this.state.isLoading = true;
+        this.emit();
+        const videoId = this.ytCandidateIds[this.ytCandidateIndex] || this.ytCandidateIds[0];
+        if (videoId) {
+          try {
+            player.loadVideoById({
+              videoId,
+              startSeconds: Math.floor(Math.max(0, resumeSec)),
+            });
+            player.setPlaybackRate(getPlaybackRateForEffect(this.state.effect));
+            player.playVideo();
+            this.scheduleYouTubeResumeWatchdog(this.ytActiveToken, resumeSec);
+            return;
+          } catch {
+            void this.tryYouTubeFallback(this.ytCandidateIndex + 1, this.ytActiveToken, resumeSec);
+            return;
+          }
+        }
+      }
+
       this.isFadingOutForEnd = false;
       this.state.isPlaying = false;
       this.state.isLoading = false;
       this.emit();
       this.onEndedCallback?.();
     }
+  }
+
+  private scheduleYouTubeResumeWatchdog(token: number, resumeSec: number): void {
+    if (this.ytResumeWatchdogTimer !== null) {
+      window.clearTimeout(this.ytResumeWatchdogTimer);
+      this.ytResumeWatchdogTimer = null;
+    }
+    this.ytResumeWatchdogTimer = window.setTimeout(() => {
+      this.ytResumeWatchdogTimer = null;
+      if (
+        token !== this.activePlaybackToken ||
+        this.activeBackend !== 'youtube_iframe' ||
+        !this.userIntentPlay ||
+        !this.wantsPlay ||
+        !this.ytPlayer ||
+        !this.ytPlayerReady
+      ) {
+        return;
+      }
+      const PLAYING = window.YT?.PlayerState?.PLAYING ?? 1;
+      try {
+        const st = this.ytPlayer.getPlayerState();
+        if (st === PLAYING) {
+          this.state.isPlaying = true;
+          this.state.isLoading = false;
+          this.startYouTubeProgressLoop();
+          this.emit();
+          return;
+        }
+        const videoId = this.ytCandidateIds[this.ytCandidateIndex] || this.ytCandidateIds[0];
+        if (videoId) {
+          this.ytPlayer.loadVideoById({
+            videoId,
+            startSeconds: Math.floor(Math.max(0, resumeSec)),
+          });
+          this.ytPlayer.setPlaybackRate(getPlaybackRateForEffect(this.state.effect));
+          this.ytPlayer.playVideo();
+          this.ytStallTimer = window.setTimeout(() => {
+            if (
+              token === this.activePlaybackToken &&
+              this.activeBackend === 'youtube_iframe' &&
+              this.userIntentPlay &&
+              this.wantsPlay &&
+              !this.state.isPlaying
+            ) {
+              void this.tryYouTubeFallback(this.ytCandidateIndex + 1, token, resumeSec);
+            }
+          }, 5500);
+        } else {
+          void this.tryYouTubeFallback(0, token, resumeSec);
+        }
+      } catch {
+        void this.tryYouTubeFallback(this.ytCandidateIndex + 1, token, resumeSec);
+      }
+    }, 2600);
   }
 
   private handleYouTubeError(errorCode?: number): void {
@@ -2934,8 +3074,15 @@ class SoundclubAudioEngine {
     if (typeof errorCode === 'number' && !this.lastStreamErrorReason) {
       this.lastStreamErrorReason = `YT_ERROR_${errorCode}`;
     }
+    if (!this.userIntentPlay || !this.wantsPlay) {
+      this.state.isLoading = false;
+      this.state.isPlaying = false;
+      this.emit();
+      return;
+    }
+    const resumeSec = Math.max(this.pausedAtSec, this.state.currentTime);
     const nextIdx = this.ytCandidateIndex + 1;
-    void this.tryYouTubeFallback(nextIdx, this.ytActiveToken);
+    void this.tryYouTubeFallback(nextIdx, this.ytActiveToken, resumeSec);
   }
 
   private async tryYouTubeFallback(
@@ -3021,19 +3168,10 @@ class SoundclubAudioEngine {
 
     try {
       if (token !== this.activePlaybackToken) return;
-      const ytIntroTarget =
-        resumeAtSec > 1
-          ? null
-          : computeSmartIntroTarget(this.lyricBounds.firstLyricTime, this.state.duration);
-      if (ytIntroTarget !== null) {
-        this.introTrimApplied = true;
-      }
+      // Only resume past 0s when recovering an already-playing stream mid-track
       const startSeconds =
-        resumeAtSec > 1
-          ? Math.floor(resumeAtSec)
-          : ytIntroTarget !== null
-          ? Math.floor(ytIntroTarget)
-          : 0;
+        this.hasStartedPlaybackForToken && resumeAtSec > 1 ? Math.floor(resumeAtSec) : 0;
+      this.introTrimApplied = true;
       player.setVolume?.(
         this.needsFadeIn ? 0 : Math.round(this.getMasterVolumeScale() * 100)
       );
@@ -3900,7 +4038,7 @@ class SoundclubAudioEngine {
     this.currentUrls = this.buildCandidateUrls(track);
     this.urlIndex = 0;
     this.ytCandidateIds = Array.from(
-      new Set([track.pipedVideoId, ...(track.candidateVideoIds || [])].filter((v): v is string => Boolean(v)))
+      new Set([...(track.candidateVideoIds || []), track.pipedVideoId].filter((v): v is string => Boolean(v)))
     );
     this.ytCandidateIndex = 0;
 
@@ -4276,6 +4414,10 @@ class SoundclubAudioEngine {
         if (slot.resumeAtSec >= 0.25 && Number.isFinite(el.duration) && el.duration > slot.resumeAtSec + 0.4) {
           el.currentTime = slot.resumeAtSec;
         } else {
+          if (!this.hasStartedPlaybackForToken && !this.userSeekedManually && !this.state.smartHookActive && el.currentTime > 0.25) {
+            el.currentTime = 0;
+            this.state.currentTime = 0;
+          }
           this.tryApplyLrcIntroSkipForActiveTrack();
         }
         slot.awaitingMetadataIntroCheck = false;
@@ -4331,6 +4473,14 @@ class SoundclubAudioEngine {
             // ignore
           }
         } else {
+          if (!this.hasStartedPlaybackForToken && !this.userSeekedManually && !this.state.smartHookActive && el.currentTime > 0.25) {
+            try {
+              el.currentTime = 0;
+              this.state.currentTime = 0;
+            } catch {
+              // ignore
+            }
+          }
           this.tryApplyLrcIntroSkipForActiveTrack();
         }
       }
@@ -4439,7 +4589,9 @@ class SoundclubAudioEngine {
   }
 
   public togglePlayPause(): void {
-    if (this.state.isLoading) {
+    // Only ignore taps while a brand-new track is still performing its initial load;
+    // if a track already started playing before and got stuck buffering after pause, let user toggle!
+    if (this.state.isLoading && !this.hasStartedPlaybackForToken) {
       return;
     }
 
@@ -4449,17 +4601,23 @@ class SoundclubAudioEngine {
       if (this.state.isPlaying) {
         this.userIntentPlay = false;
         this.wantsPlay = false;
+        this.pausedAtSec = Math.max(0, this.state.currentTime);
         this.stopBackgroundKeepAlive();
         this.stopNativeProgressTicker();
+        this.state.isLoading = false;
         this.state.isPlaying = false;
         pauseNativeStream();
         this.emit();
       } else {
+        this.failoverTotalStartMs = Date.now();
+        this.reconnectAttempts = 0;
+        this.lastStreamErrorReason = '';
         this.userIntentPlay = true;
         this.wantsPlay = true;
         this.startBackgroundKeepAlive();
+        this.state.isLoading = false;
         this.state.isPlaying = true;
-        this.nativeAnchorPosSec = this.state.currentTime;
+        this.nativeAnchorPosSec = Math.max(this.pausedAtSec, this.state.currentTime);
         this.nativeLastTickPerfMs =
           typeof performance !== 'undefined' ? performance.now() : Date.now();
         this.startNativeProgressTicker();
@@ -4474,53 +4632,162 @@ class SoundclubAudioEngine {
       try {
         const ytState = this.ytPlayer.getPlayerState();
         const PLAYING = window.YT?.PlayerState?.PLAYING ?? 1;
-        if (ytState === PLAYING || this.state.isPlaying) {
+        const UNSTARTED = window.YT?.PlayerState?.UNSTARTED ?? -1;
+        const ENDED = window.YT?.PlayerState?.ENDED ?? 0;
+        const CUED = window.YT?.PlayerState?.CUED ?? 5;
+        let curYt = 0;
+        try {
+          const rawYt = this.ytPlayer.getCurrentTime();
+          if (Number.isFinite(rawYt) && rawYt > 0) curYt = rawYt;
+        } catch {
+          // ignore
+        }
+
+        if (this.state.isPlaying || (ytState === PLAYING && this.userIntentPlay)) {
           this.userIntentPlay = false;
           this.wantsPlay = false;
+          if (curYt > 0.25) {
+            this.pausedAtSec = curYt;
+            this.state.currentTime = curYt;
+          } else if (this.state.currentTime > 0.25) {
+            this.pausedAtSec = this.state.currentTime;
+          }
+          if (this.ytAutoResumeTimer !== null && typeof window !== 'undefined') {
+            window.clearTimeout(this.ytAutoResumeTimer);
+            this.ytAutoResumeTimer = null;
+          }
+          this.clearYouTubeTimers();
+          this.stopSilentKeepAliveAudio();
           this.stopBackgroundKeepAlive();
+          this.state.isLoading = false;
+          this.state.isPlaying = false;
           this.ytPlayer.pauseVideo();
+          this.emit();
         } else {
+          const resumeSec = Math.max(this.pausedAtSec, this.state.currentTime, curYt);
+          this.pausedAtSec = resumeSec;
+          this.failoverTotalStartMs = Date.now();
+          this.reconnectAttempts = 0;
+          this.lastStreamErrorReason = '';
           this.userIntentPlay = true;
           this.wantsPlay = true;
           this.startBackgroundKeepAlive();
-          this.ytPlayer.playVideo();
+          this.startSilentKeepAliveAudio();
+          this.state.isLoading = true;
+          this.emit();
+
+          const currentVid = this.ytCandidateIds[this.ytCandidateIndex] || this.ytCandidateIds[0];
+          if ((ytState === UNSTARTED || ytState === ENDED || ytState === CUED) && currentVid) {
+            // YouTube unloaded the paused iframe session -> reload exact same video at saved paused timestamp
+            this.ytPlayer.loadVideoById({
+              videoId: currentVid,
+              startSeconds: Math.floor(Math.max(0, resumeSec)),
+            });
+            this.ytPlayer.setPlaybackRate(getPlaybackRateForEffect(this.state.effect));
+            this.ytPlayer.playVideo();
+          } else {
+            this.ytPlayer.setPlaybackRate(getPlaybackRateForEffect(this.state.effect));
+            this.ytPlayer.playVideo();
+          }
+          this.scheduleYouTubeResumeWatchdog(this.ytActiveToken, resumeSec);
         }
       } catch {
-        // ignore
+        const resumeSec = Math.max(this.pausedAtSec, this.state.currentTime);
+        void this.tryYouTubeFallback(this.ytCandidateIndex, this.activePlaybackToken, resumeSec);
       }
       return;
     }
 
     const slot = this.getActiveSlot();
     if (!slot || !slot.el.getAttribute('src')) return;
-    if (slot.el.paused) {
+    if (slot.el.paused || !this.state.isPlaying) {
+      const resumeSec = Math.max(
+        this.pausedAtSec,
+        Number.isFinite(slot.el.currentTime) ? slot.el.currentTime : 0,
+        slot.resumeAtSec || 0,
+        this.state.currentTime || 0
+      );
+      this.pausedAtSec = resumeSec;
+      slot.resumeAtSec = resumeSec;
+      this.failoverTotalStartMs = Date.now();
+      this.reconnectAttempts = 0;
+      this.lastStreamErrorReason = '';
       this.userIntentPlay = true;
       this.wantsPlay = true;
       this.startBackgroundKeepAlive();
       if (this.ctx && (this.ctx.state === 'suspended' || (this.ctx.state as string) === 'interrupted')) {
         this.ctx.resume().catch(() => {});
       }
-      if (slot.el.readyState >= 3) {
-        slot.el.play().catch(() => {
-          this.emitPlaybackError('Gagal memutar audio di perangkat. Ketuk Putar untuk mencoba lagi.');
-        });
-      } else {
+      const token = slot.activeToken > 0 ? slot.activeToken : this.activePlaybackToken;
+      slot.activeToken = token;
+
+      // If the paused stream URL died, errored, or ended early, reconnect immediately at saved position
+      if (slot.el.error || slot.el.ended || slot.el.networkState === 3) {
         this.state.isLoading = true;
         this.emit();
-        slot.el.play().catch(() => {});
+        void this.reconnectStreamAtPosition(token, resumeSec);
+        return;
       }
+
+      this.state.isLoading = slot.el.readyState < 3;
+      this.emit();
+      this.scheduleStallReconnectWatchdog(token, resumeSec, slot.el.readyState >= 3 ? 3000 : 3500);
+      slot.el
+        .play()
+        .then(() => {
+          if (token !== this.activePlaybackToken || !this.userIntentPlay) return;
+          if (!slot.el.paused) {
+            this.hasStartedPlaybackForToken = true;
+            this.state.isPlaying = true;
+            this.state.isLoading = false;
+            this.clearStallWatchdog();
+            this.startTrimAndOutroMonitor();
+            this.startHtmlProgressTicker();
+            this.emit();
+          }
+        })
+        .catch((err) => {
+          if (token !== this.activePlaybackToken || !this.userIntentPlay) return;
+          if (err instanceof DOMException && err.name === 'NotAllowedError') {
+            this.clearStallWatchdog();
+            this.state.isLoading = false;
+            this.state.isPlaying = false;
+            this.emit();
+            this.emitPlaybackError('Ketuk tombol Putar untuk memulai pemutaran audio.');
+            return;
+          }
+          if (err instanceof DOMException && err.name === 'AbortError' && !slot.el.error) {
+            this.scheduleStallReconnectWatchdog(token, resumeSec, 3500);
+            return;
+          }
+          void this.reconnectStreamAtPosition(token, resumeSec);
+        });
     } else {
       this.userIntentPlay = false;
       this.wantsPlay = false;
+      if (Number.isFinite(slot.el.currentTime) && slot.el.currentTime > 0.25) {
+        this.pausedAtSec = slot.el.currentTime;
+        slot.resumeAtSec = slot.el.currentTime;
+        this.state.currentTime = slot.el.currentTime;
+      } else if (this.state.currentTime > 0.25) {
+        this.pausedAtSec = this.state.currentTime;
+      }
+      this.clearStallWatchdog();
+      this.stopHtmlProgressTicker();
+      this.stopTrimAndOutroMonitor();
+      this.stopSilentKeepAliveAudio();
       this.stopBackgroundKeepAlive();
-      this.fadeOutOutgoing(200);
+      this.state.isLoading = false;
+      this.state.isPlaying = false;
       slot.el.pause();
+      this.emit();
     }
   }
 
   public seekTo(seconds: number): void {
     const clamped = Math.max(0, Math.min(seconds, this.state.duration || 0));
     this.userSeekedManually = true;
+    this.pausedAtSec = clamped;
     this.outroSilenceMs = 0;
     this.preEndFadeStarted = false;
     this.isFadingOutForEnd = false;
@@ -4559,6 +4826,7 @@ class SoundclubAudioEngine {
     this.enforceSlotVolumeLock(slot);
     try {
       slot.el.currentTime = clamped;
+      slot.resumeAtSec = clamped;
       this.state.currentTime = clamped;
       this.emitProgress();
     } catch {
@@ -4573,6 +4841,10 @@ class SoundclubAudioEngine {
       window.clearTimeout(this.ytAutoResumeTimer);
       this.ytAutoResumeTimer = null;
     }
+    this.clearYouTubeTimers();
+    this.clearStallWatchdog();
+    this.stopHtmlProgressTicker();
+    this.stopTrimAndOutroMonitor();
     this.stopSilentKeepAliveAudio();
     this.stopBackgroundKeepAlive();
     if (this.activeBackend === 'native_android') {
@@ -4580,26 +4852,45 @@ class SoundclubAudioEngine {
       this.stopAndClearAllHtml5Audio();
       this.stopNativeProgressTicker();
       this.nativeLastTickPerfMs = 0;
+      if (this.state.currentTime > 0.25) {
+        this.pausedAtSec = this.state.currentTime;
+      }
       pauseNativeStream();
+      this.state.isLoading = false;
       this.state.isPlaying = false;
       this.emit();
       return;
     }
     if (this.activeBackend === 'youtube_iframe' && this.ytPlayer && this.ytPlayerReady) {
       try {
+        const curYt = this.ytPlayer.getCurrentTime();
+        if (Number.isFinite(curYt) && curYt > 0.25) {
+          this.pausedAtSec = curYt;
+          this.state.currentTime = curYt;
+        } else if (this.state.currentTime > 0.25) {
+          this.pausedAtSec = this.state.currentTime;
+        }
         this.ytPlayer.pauseVideo();
       } catch {
         // ignore
       }
     }
     const slot = this.getActiveSlot();
-    if (slot && !slot.el.paused) {
-      try {
-        slot.el.pause();
-      } catch {
-        // ignore
+    if (slot) {
+      if (Number.isFinite(slot.el.currentTime) && slot.el.currentTime > 0.25) {
+        this.pausedAtSec = slot.el.currentTime;
+        slot.resumeAtSec = slot.el.currentTime;
+        this.state.currentTime = slot.el.currentTime;
+      }
+      if (!slot.el.paused) {
+        try {
+          slot.el.pause();
+        } catch {
+          // ignore
+        }
       }
     }
+    this.state.isLoading = false;
     this.state.isPlaying = false;
     this.emit();
   }
@@ -4708,6 +4999,7 @@ class SoundclubAudioEngine {
   }
 
   public setEffect(effect: SoundEffectMode): void {
+    this.ensureAudioContext();
     this.state.effect = effect;
     this.applyEffectGraph();
     this.emit();
@@ -4768,7 +5060,7 @@ class SoundclubAudioEngine {
   }
 
   public ensureBackgroundAudioKeepAlive(): void {
-    if (!this.wantsPlay || this.isFadingOutForEnd) return;
+    if (!this.userIntentPlay || !this.wantsPlay || this.isFadingOutForEnd) return;
     if (this.activeBackend === 'native_android') {
       return;
     }
@@ -4793,6 +5085,7 @@ class SoundclubAudioEngine {
         if (
           this.userIntentPlay &&
           this.wantsPlay &&
+          !slot.el.error &&
           slot.el.paused &&
           !slot.el.ended &&
           !slot.awaitingMetadataIntroCheck &&
@@ -4817,7 +5110,7 @@ class SoundclubAudioEngine {
       this.startSilentKeepAliveAudio();
       try {
         const PAUSED = window.YT?.PlayerState?.PAUSED ?? 2;
-        if (this.ytPlayer.getPlayerState() === PAUSED) {
+        if (this.ytPlayer.getPlayerState() === PAUSED && this.userIntentPlay && this.wantsPlay) {
           this.ytPlayer.playVideo();
         }
         const t = this.ytPlayer.getCurrentTime();

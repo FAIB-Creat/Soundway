@@ -324,7 +324,10 @@ export const PlayerSettingsSheet = memo(function PlayerSettingsSheet({
             className="w-full max-w-md max-h-[88dvh] rounded-t-[30px] sm:rounded-[30px] bg-[#0E0E13] border-t sm:border border-white/[0.06] flex flex-col overflow-hidden"
           >
             <div
-              onPointerDown={(e) => dragControls.start(e)}
+              onPointerDown={(e) => {
+                if ((e.target as HTMLElement | null)?.closest('button')) return;
+                dragControls.start(e);
+              }}
               className="pt-3 pb-3.5 px-5 shrink-0 touch-none select-none cursor-grab active:cursor-grabbing border-b border-white/[0.06]"
             >
               <button

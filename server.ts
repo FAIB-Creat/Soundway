@@ -260,10 +260,10 @@ async function probeAudioStreamUrl(
 }
 
 const PIPED_INSTANCES = [
+  'https://api.piped.private.coffee',
   'https://pipedapi.kavin.rocks',
   'https://pipedapi.adminforge.de',
   'https://api.piped.yt',
-  'https://api.piped.private.coffee',
   'https://pipedapi.moomoo.me',
 ];
 
@@ -998,7 +998,13 @@ async function resolveFullAudioStreams(
       )
     : Promise.resolve(hintDurationRounded);
 
-  type RawCandidate = { vid: string; title: string; uploader: string; rawDuration: number };
+  type RawCandidate = {
+    vid: string;
+    title: string;
+    uploader: string;
+    rawDuration: number;
+    fromMusicSongs?: boolean;
+  };
 
   const collectRawPoolForQueries = async (
     queries: string[],
@@ -1055,6 +1061,7 @@ async function resolveFullAudioStreams(
                     title: item.title,
                     uploader: item.uploaderName || '',
                     rawDuration: item.duration || 0,
+                    fromMusicSongs: true,
                   });
                 }
               }
@@ -1092,10 +1099,12 @@ async function resolveFullAudioStreams(
     }
 
     if (tasks.length === 0) return rawPool;
-    // Resolve quickly (60ms) once direct YouTube candidates arrive so dead/slow proxy instances never stall startup
+    // Wait briefly (450ms) so official YouTube Music (filter=music_songs) studio tracks can join the pool
+    // before falling back to regular web YouTube results; finish early (60ms) once a music_songs item arrives.
     await new Promise<void>((resolve) => {
       let finished = 0;
       let earlyTimer: ReturnType<typeof setTimeout> | null = null;
+      let earlyTimerIsFast = false;
       const done = () => {
         if (earlyTimer) {
           clearTimeout(earlyTimer);
@@ -1108,8 +1117,17 @@ async function resolveFullAudioStreams(
           finished += 1;
           if (finished >= tasks.length) {
             done();
+            return;
+          }
+          const hasMusicSong = rawPool.some((item) => item.fromMusicSongs);
+          if (hasMusicSong) {
+            if (!earlyTimerIsFast) {
+              if (earlyTimer) clearTimeout(earlyTimer);
+              earlyTimerIsFast = true;
+              earlyTimer = setTimeout(done, 60);
+            }
           } else if (rawPool.length > 0 && !earlyTimer) {
-            earlyTimer = setTimeout(done, 60);
+            earlyTimer = setTimeout(done, healthyPiped.length > 0 ? 1200 : 60);
           }
         });
       }
@@ -1131,12 +1149,20 @@ async function resolveFullAudioStreams(
       : rawPool.filter((item) => !ytVariantRejectRe.test(item.title || ''));
     const poolToRank = filteredRawPool.length > 0 ? filteredRawPool : rawPool;
 
+    const musicSongVids = new Set(
+      poolToRank.filter((item) => item.fromMusicSongs).map((item) => item.vid)
+    );
+
     const ranked = selectStudioAudioCandidates(
       poolToRank,
       expectedTitle,
       expectedArtist,
       officialDur,
       maxDiffSec
+    ).map((entry) =>
+      musicSongVids.has(entry.videoId)
+        ? { ...entry, score: entry.score + 120 }
+        : entry
     );
 
     if (officialDur > 20) {
@@ -1148,6 +1174,14 @@ async function resolveFullAudioStreams(
         if (aHasDur && bHasDur) {
           const diffA = Math.abs(a.duration - officialDur);
           const diffB = Math.abs(b.duration - officialDur);
+          if (Math.abs(diffA - diffB) > 2) {
+            return diffA - diffB;
+          }
+          const aMusic = musicSongVids.has(a.videoId);
+          const bMusic = musicSongVids.has(b.videoId);
+          if (aMusic !== bMusic) {
+            return aMusic ? -1 : 1;
+          }
           if (Math.abs(diffA - diffB) > 0.5) {
             return diffA - diffB;
           }
@@ -1156,7 +1190,7 @@ async function resolveFullAudioStreams(
       });
     }
 
-    return ranked;
+    return ranked.sort((a, b) => b.score - a.score);
   };
 
   const VIDEO_ONLY_ITAG_RE =
@@ -4308,7 +4342,17 @@ async function startServer() {
       exactRes = await fetchJsonWithTimeout<LrclibRecord>(getUrl, 3500);
     }
     if (exactRes && isStrictLyricRecordMatch(exactRes, cleanTitle, cleanArtist, officialDuration)) {
-      return exactRes;
+      const exactParsed = exactRes.syncedLyrics ? parseLrcLyrics(exactRes.syncedLyrics) : [];
+      const exactRefDur = officialDuration > 20 ? officialDuration : exactRes.duration || 0;
+      const exactLastTime = exactParsed.length > 0 ? exactParsed[exactParsed.length - 1].time : 0;
+      const exactDeadTail =
+        exactParsed.length >= 3 &&
+        exactRefDur > 90 &&
+        exactRefDur - exactLastTime > 60 &&
+        exactLastTime / exactRefDur < 0.78;
+      if (!exactDeadTail) {
+        return exactRes;
+      }
     }
 
     const searchParams = new URLSearchParams({ track_name: cleanTitle });
@@ -4520,11 +4564,24 @@ async function startServer() {
       filterMandarinPlainLyrics(lrclibRecord?.plainLyrics || '', rawTitle, rawArtist)
     );
     const lrclibHasEnhanced = lrclibLines.some((l) => Boolean(l.words && l.words.length > 0));
+    const hasDeadTailMismatch = (lines: SyncedLyricLine[], claimedDur: number): boolean => {
+      if (lines.length < 3 || !Number.isFinite(claimedDur) || claimedDur <= 90) return false;
+      const lastTime = lines[lines.length - 1].time;
+      return claimedDur - lastTime > 60 && lastTime / claimedDur < 0.78;
+    };
+    const lrclibClaimedDur =
+      officialDuration > 20
+        ? officialDuration
+        : typeof lrclibRecord?.duration === 'number' && lrclibRecord.duration > 20
+        ? lrclibRecord.duration
+        : 0;
+    const lrclibDeadTail = hasDeadTailMismatch(lrclibLines, lrclibClaimedDur);
     const lrclibDurValid =
-      officialDuration <= 20 ||
-      !lrclibRecord?.duration ||
-      lrclibRecord.duration <= 20 ||
-      isWithinStrictDurationTolerance(lrclibRecord.duration, officialDuration, 3);
+      !lrclibDeadTail &&
+      (officialDuration <= 20 ||
+        !lrclibRecord?.duration ||
+        lrclibRecord.duration <= 20 ||
+        isWithinStrictDurationTolerance(lrclibRecord.duration, officialDuration, 3));
     const hasTrustedLrclibRef = lrclibDurValid && lrclibLines.length >= 3;
 
     const reconcileWithLrclib = (
@@ -4612,7 +4669,7 @@ async function startServer() {
       artistName = lrclibRecord?.artistName || cleanArtist;
     }
     // Source 3: LRCLIB exact studio Line-Only LRC (strictly whole lines, ZERO guessed per-word timestamps)
-    else if (lrclibLines.length > 0) {
+    else if (lrclibLines.length > 0 && !lrclibDeadTail) {
       chosenLines = lrclibLines.map((l) => ({ time: l.time, text: l.text }));
       chosenPlain = lrclibPlainClean;
       chosenMatchedDur =

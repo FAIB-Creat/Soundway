@@ -2410,10 +2410,23 @@ export function pickBestSearchMatch(
       const rTitle = normalizeLyricPlain(r.trackName || '');
       const rArtist = normalizeLyricPlain(r.artistName || '');
 
-      const parsedSyncedCount = r.syncedLyrics
-        ? parseLrcLyrics(r.syncedLyrics, r.duration, cleanTitle, cleanArtist).length
-        : 0;
+      const parsedSynced = r.syncedLyrics
+        ? parseLrcLyrics(r.syncedLyrics, r.duration, cleanTitle, cleanArtist)
+        : [];
+      const parsedSyncedCount = parsedSynced.length;
       const hasValidSynced = parsedSyncedCount > 0;
+      const claimedDur =
+        hasExpectedDuration
+          ? (expectedDuration as number)
+          : typeof r.duration === 'number' && r.duration > 0
+          ? r.duration
+          : 0;
+      if (parsedSyncedCount >= 3 && claimedDur > 90) {
+        const lastLyricSec = parsedSynced[parsedSyncedCount - 1].time;
+        if (claimedDur - lastLyricSec > 60 && lastLyricSec / claimedDur < 0.78) {
+          return null;
+        }
+      }
       const hasAngleWordTags = /<\d{1,2}:\d{2}(?:[.:]\d{1,3})?>/.test(r.syncedLyrics || '');
       const isEnhanced = hasValidSynced && hasAngleWordTags;
 

@@ -99,7 +99,6 @@ import {
   extractLyricBoundaryTimes,
   fetchTrackLyrics,
   getCachedLyrics,
-  shiftLyricsByIntroSkip,
   type SyncedLyricLine,
 } from './services/lyricsService';
 import {
@@ -168,7 +167,6 @@ import {
   abortAllBackgroundNetworkRequests,
   DEFAULT_STREAM_MAX_AGE_MS,
   evictStreamCacheUrl,
-  extractIntroSkipSec,
   inferAudioProviderFromUrl,
   isAppIdlePaused,
   isResolvedStreamStale,
@@ -612,15 +610,7 @@ export default function App() {
     trackId: string;
     sec: number;
     expiresAt: number;
-  } | null>(
-    initialLastPlayback && initialLastPlayback.positionSec > 2
-      ? {
-          trackId: initialLastPlayback.track.id,
-          sec: initialLastPlayback.positionSec,
-          expiresAt: 0,
-        }
-      : null
-  );
+  } | null>(null);
   const preserveQueueOnRestoreRef = useRef(false);
   const lastPlaybackPersistAtRef = useRef(0);
 
@@ -1026,7 +1016,7 @@ export default function App() {
   const [engineState, setEngineState] = useState<EngineSnapshot>({
     isPlaying: false,
     isLoading: false,
-    currentTime: initialLastPlayback?.positionSec || 0,
+    currentTime: 0,
     duration: initialLastPlayback?.durationSec || 0,
     effect: initialLastPlayback?.effect || 'original',
     deviceStatus: {
@@ -1037,7 +1027,7 @@ export default function App() {
     usingFallbackSynth: false,
     masterVolume: masterVolumeRef.current,
     nightComfortActive: false,
-    autoSkipIntroOutro: true,
+    autoSkipIntroOutro: false,
     autoDjMixActive: false,
     smartHookActive: false,
     smartHookRemainingSec: null,
@@ -1578,14 +1568,14 @@ export default function App() {
     playbackRate: number;
   }>({
     trackId: initialLastPlayback?.track.id || '',
-    posSec: initialLastPlayback?.positionSec || 0,
+    posSec: 0,
     atMs: typeof performance !== 'undefined' ? performance.now() : Date.now(),
     durationSec: initialLastPlayback?.durationSec || 0,
     isPlaying: false,
     isAudioFlowing: false,
     playbackRate: 1,
   });
-  const [displayTimeSec, setDisplayTimeSec] = useState(() => initialLastPlayback?.positionSec || 0);
+  const [displayTimeSec, setDisplayTimeSec] = useState(0);
   const updateClockAnchor = useCallback(
     (patch: Partial<{
       trackId: string;
@@ -1840,15 +1830,11 @@ export default function App() {
         engineTrack.id,
         nextTrackDur > 20 ? nextTrackDur : undefined
       );
-      const shifted =
-        cached && extractIntroSkipSec(engineTrack.skipSegments) > 0.25
-          ? shiftLyricsByIntroSkip(cached, extractIntroSkipSec(engineTrack.skipSegments))
-          : cached;
-      const lines = shifted?.syncedLines || [];
+      const lines = cached?.syncedLines || [];
       activeTrackLyricsRef.current = lines;
-      activeMatchedLyricDurationRef.current = shifted?.matchedDuration;
+      activeMatchedLyricDurationRef.current = cached?.matchedDuration;
       setActiveTrackLyrics(lines);
-      setActiveMatchedLyricDuration(shifted?.matchedDuration);
+      setActiveMatchedLyricDuration(cached?.matchedDuration);
       syncMediaSessionMetadata(engineTrack, Boolean(isPlayingHint));
       return true;
     },
@@ -3386,7 +3372,7 @@ export default function App() {
       const trackWithOptDur = track as Track & { durationSec?: number };
       const optimisticDur =
         trackWithOptDur.durationSec || track.officialDuration || track.duration || 0;
-      const initialIntroSkipSec = extractIntroSkipSec(track.skipSegments);
+      const initialIntroSkipSec = 0;
 
       lastUserActionAtRef.current = Date.now();
       lastEngineTimePushAtRef.current = Date.now();
@@ -3398,18 +3384,13 @@ export default function App() {
       markUserToggleAction(true);
       setTrackTransitionDir(options?.direction ?? 1);
       restoredSessionTrackIdRef.current = null;
-      if (pendingResumeSeekRef.current && pendingResumeSeekRef.current.trackId !== track.id) {
-        pendingResumeSeekRef.current = null;
-      }
+      pendingResumeSeekRef.current = null;
       if (playbackErrorRef.current && playbackErrorRef.current.trackId !== track.id) {
         updatePlaybackError(null);
       }
       currentTrackRef.current = track;
       setCurrentTrack(track);
-      persistLastPlaybackNow(
-        pendingResumeSeekRef.current?.trackId === track.id ? pendingResumeSeekRef.current.sec : 0,
-        track
-      );
+      persistLastPlaybackNow(0, track);
       engineDurationRef.current = optimisticDur;
       engineIsLoadingRef.current = true;
       engineIsPlayingRef.current = true;
@@ -3436,12 +3417,9 @@ export default function App() {
         track.id,
         track.officialDuration || track.duration
       );
-      const immediateCachedLyrics =
-        rawImmediateLyrics && initialIntroSkipSec > 0.25
-          ? shiftLyricsByIntroSkip(rawImmediateLyrics, initialIntroSkipSec)
-          : rawImmediateLyrics;
+      const immediateCachedLyrics = rawImmediateLyrics;
       const immediateLines = immediateCachedLyrics?.syncedLines || [];
-      let appliedIntroShift = rawImmediateLyrics ? initialIntroSkipSec : 0;
+      let appliedIntroShift = 0;
       activeTrackLyricsRef.current = immediateLines;
       activeMatchedLyricDurationRef.current = immediateCachedLyrics?.matchedDuration;
       setActiveTrackLyrics(immediateLines);
@@ -3494,18 +3472,14 @@ export default function App() {
           track.id,
           track.officialDuration || track.duration
         );
-        const cachedLyrics =
-          immediateCachedLyrics ||
-          (rawCachedLyrics && initialIntroSkipSec > 0.25
-            ? shiftLyricsByIntroSkip(rawCachedLyrics, initialIntroSkipSec)
-            : rawCachedLyrics);
+        const cachedLyrics = immediateCachedLyrics || rawCachedLyrics;
         let lockedLyricDuration =
           cachedLyrics?.matchedDuration && cachedLyrics.matchedDuration > 45
             ? cachedLyrics.matchedDuration
             : 0;
         let lyricsReadyPromise: Promise<number> | null = null;
         if (cachedLyrics && cachedLyrics.syncedLines.length > 0) {
-          appliedIntroShift = initialIntroSkipSec;
+          appliedIntroShift = 0;
           soundclubEngine.setTrackLyricBounds(
             track.id,
             extractLyricBoundaryTimes(cachedLyrics),
@@ -3551,14 +3525,8 @@ export default function App() {
                       sessionId === playSessionIdRef.current &&
                       currentTrackRef.current?.id === track.id
                     ) {
-                      const postResolveShift = extractIntroSkipSec(
-                        currentTrackRef.current?.skipSegments
-                      );
-                      const finalRes =
-                        postResolveShift > 0.25 && initialIntroSkipSec <= 0.25
-                          ? shiftLyricsByIntroSkip(res, postResolveShift)
-                          : res;
-                      appliedIntroShift = Math.max(initialIntroSkipSec, postResolveShift);
+                      const finalRes = res;
+                      appliedIntroShift = 0;
                       activeTrackLyricsRef.current = finalRes.syncedLines || [];
                       setActiveTrackLyrics(finalRes.syncedLines || []);
                       setActiveMatchedLyricDuration(finalRes.matchedDuration);
@@ -3590,34 +3558,9 @@ export default function App() {
           });
         }
 
-        const applyPostStreamIntroShiftIfNeeded = (resolvedTrack: Track) => {
-          const resolvedShift = extractIntroSkipSec(resolvedTrack.skipSegments);
-          if (
-            resolvedShift > 0.25 &&
-            appliedIntroShift <= 0.25 &&
-            activeTrackLyricsRef.current.length > 0 &&
-            requestGen === playGenerationRef.current &&
-            sessionId === playSessionIdRef.current
-          ) {
-            appliedIntroShift = resolvedShift;
-            const shifted = shiftLyricsByIntroSkip(
-              {
-                syncedLines: activeTrackLyricsRef.current,
-                plainLyrics: '',
-                matchedDuration: activeMatchedLyricDurationRef.current,
-              },
-              resolvedShift
-            );
-            activeTrackLyricsRef.current = shifted.syncedLines;
-            setActiveTrackLyrics(shifted.syncedLines);
-            soundclubEngine.setTrackLyricBounds(
-              resolvedTrack.id,
-              extractLyricBoundaryTimes(shifted),
-              sessionId,
-              shifted.syncedLines,
-              resolvedTrack.officialDuration || lockedLyricDuration || undefined
-            );
-          }
+        const applyPostStreamIntroShiftIfNeeded = (_resolvedTrack: Track) => {
+          void appliedIntroShift;
+          void initialIntroSkipSec;
         };
 
         try {
@@ -3876,7 +3819,12 @@ export default function App() {
       isCustomPlaylist = false
     ) => {
       if (currentTrackRef.current?.id === track.id && !soundclubEngine.hasErrorForTrack(track.id)) {
-        if (skipDebounceTimerRef.current === null && soundclubEngine.isTrackLoading(track.id)) {
+        const hasActiveSource = soundclubEngine.hasActiveSourceForTrack(track.id);
+        if (
+          skipDebounceTimerRef.current === null &&
+          soundclubEngine.isTrackLoading(track.id) &&
+          !hasActiveSource
+        ) {
           playGenerationRef.current += 1;
           playAbortControllerRef.current?.abort();
           clearSafetyWatchdog();
@@ -3901,7 +3849,7 @@ export default function App() {
           soundclubEngine.pausePlayback();
           return;
         }
-        if (soundclubEngine.hasActiveSourceForTrack(track.id)) {
+        if (hasActiveSource) {
           const isCurrentlyPlaying = soundclubEngine.getLiveLyricsClock().isPlaying;
           const nextPlaying = !isCurrentlyPlaying;
           lastUserActionAtRef.current = Date.now();
@@ -4072,7 +4020,7 @@ export default function App() {
           firstNext.artist,
           signal,
           firstNext.officialDuration || firstNext.duration,
-          extractIntroSkipSec(firstNext.skipSegments),
+          0,
           { trackId: firstNext.id }
         ).catch(() => {});
       }
@@ -4321,7 +4269,8 @@ export default function App() {
       handleRetryCurrentTrack();
       return;
     }
-    if (skipDebounceTimerRef.current !== null || soundclubEngine.isTrackLoading()) {
+    const hasActiveSource = soundclubEngine.hasActiveSourceForTrack(activeTrack?.id);
+    if (skipDebounceTimerRef.current !== null || (soundclubEngine.isTrackLoading() && !hasActiveSource)) {
       if (skipDebounceTimerRef.current !== null) {
         window.clearTimeout(skipDebounceTimerRef.current);
         skipDebounceTimerRef.current = null;
@@ -4350,8 +4299,9 @@ export default function App() {
       soundclubEngine.pausePlayback();
       return;
     }
-    if (soundclubEngine.hasActiveSourceForTrack(activeTrack?.id)) {
-      const isCurrentlyPlaying = soundclubEngine.getLiveLyricsClock().isPlaying;
+    if (hasActiveSource) {
+      const liveClock = soundclubEngine.getLiveLyricsClock();
+      const isCurrentlyPlaying = liveClock.isPlaying;
       const nextPlaying = !isCurrentlyPlaying;
       lastUserActionAtRef.current = Date.now();
       userActionIntentRef.current = nextPlaying;
@@ -4364,6 +4314,7 @@ export default function App() {
       } else {
         userIntentPlayRef.current = true;
         shouldAutoPlayRef.current = true;
+        soundclubEngine.setUserIntentPlay(true);
         soundclubEngine.unlockAudioForUserGesture();
       }
       soundclubEngine.togglePlayPause();
@@ -5279,19 +5230,15 @@ export default function App() {
         durSec > 20 ? durSec : hydratedTrack.officialDuration || hydratedTrack.duration
       );
       if (cachedLyric) {
-        const shifted = shiftLyricsByIntroSkip(
-          cachedLyric,
-          extractIntroSkipSec(hydratedTrack.skipSegments)
-        );
-        activeTrackLyricsRef.current = shifted.syncedLines;
-        activeMatchedLyricDurationRef.current = shifted.matchedDuration;
-        setActiveTrackLyrics(shifted.syncedLines);
-        setActiveMatchedLyricDuration(shifted.matchedDuration);
+        activeTrackLyricsRef.current = cachedLyric.syncedLines;
+        activeMatchedLyricDurationRef.current = cachedLyric.matchedDuration;
+        setActiveTrackLyrics(cachedLyric.syncedLines);
+        setActiveMatchedLyricDuration(cachedLyric.matchedDuration);
         soundclubEngine.setTrackLyricBounds(
           hydratedTrack.id,
-          extractLyricBoundaryTimes(shifted),
+          extractLyricBoundaryTimes(cachedLyric),
           newSessionId,
-          shifted.syncedLines,
+          cachedLyric.syncedLines,
           durSec > 45 ? durSec : undefined
         );
       } else {
@@ -5302,7 +5249,7 @@ export default function App() {
           hydratedTrack.artist,
           lyricsController.signal,
           durSec > 20 ? durSec : hydratedTrack.officialDuration || hydratedTrack.duration,
-          extractIntroSkipSec(hydratedTrack.skipSegments),
+          0,
           { trackId: hydratedTrack.id }
         )
           .then((res) => {
