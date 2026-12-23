@@ -894,7 +894,7 @@ export const FullPlayer = memo(function FullPlayer({
 
   const paintLyricsAtTime = useCallback(
     (audioSec: number, applyLead: boolean) => {
-      const effectiveTime = Math.max(0, (audioSec + (applyLead ? 0.045 : 0)) * autoTimelineScale);
+      const effectiveTime = Math.max(0, (audioSec + (applyLead ? 0.06 : 0)) * autoTimelineScale);
       let nextIdx = -1;
       for (let i = activeSyncedLines.length - 1; i >= 0; i--) {
         if (activeSyncedLines[i].time <= effectiveTime + 0.08) {
@@ -904,6 +904,21 @@ export const FullPlayer = memo(function FullPlayer({
       }
 
       if (nextIdx !== activeLineIndexRef.current) {
+        const prevIdx = activeLineIndexRef.current;
+        if (prevIdx >= 0) {
+          const prevLineEl = lyricLineRefs.current[prevIdx];
+          const prevWordEls = prevLineEl?.querySelectorAll<HTMLElement>('[data-karaoke-word]');
+          if (prevWordEls) {
+            for (let pw = 0; pw < prevWordEls.length; pw++) {
+              const pEl = prevWordEls[pw];
+              pEl.style.backgroundImage = '';
+              pEl.style.webkitBackgroundClip = '';
+              pEl.style.backgroundClip = '';
+              pEl.style.color = '';
+              pEl.style.transform = '';
+            }
+          }
+        }
         activeLineIndexRef.current = nextIdx;
         setActiveLineIndexState(nextIdx);
       }
@@ -932,6 +947,10 @@ export const FullPlayer = memo(function FullPlayer({
       let nextWordIdx = -1;
       if (nextIdx >= 0 && nextIdx < wordMetaPerLine.length) {
         const activeMeta = wordMetaPerLine[nextIdx];
+        const activeLineEl = lyricLineRefs.current[nextIdx];
+        const wordEls = activeLineEl
+          ? activeLineEl.querySelectorAll<HTMLElement>('[data-karaoke-word]')
+          : null;
         if (activeMeta && Array.isArray(activeMeta.words) && activeMeta.words.length > 0) {
           for (let w = 0; w < activeMeta.words.length; w++) {
             const wSlot = activeMeta.words[w];
@@ -939,6 +958,31 @@ export const FullPlayer = memo(function FullPlayer({
             const wp = computeExactEnhancedWordProgress(wSlot, effectiveTime);
             if (wp > 0.01) {
               nextWordIdx = w;
+            }
+            const wEl = wordEls?.[w];
+            if (wEl) {
+              const pct = Math.max(0, Math.min(100, wp * 100));
+              if (pct <= 0.5) {
+                wEl.style.backgroundImage = 'none';
+                wEl.style.webkitBackgroundClip = 'border-box';
+                wEl.style.backgroundClip = 'border-box';
+                wEl.style.color = 'rgba(255,255,255,0.48)';
+                wEl.style.transform = 'translate3d(0,0,0)';
+              } else if (pct >= 99.5) {
+                wEl.style.backgroundImage = 'none';
+                wEl.style.webkitBackgroundClip = 'border-box';
+                wEl.style.backgroundClip = 'border-box';
+                wEl.style.color = '#FFFFFF';
+                wEl.style.transform = 'translate3d(0,0,0)';
+              } else {
+                const softEdge = Math.min(100, pct + 14);
+                const liftPx = (-1.6 * Math.sin(wp * Math.PI)).toFixed(2);
+                wEl.style.backgroundImage = `linear-gradient(90deg, #FFFFFF 0%, #FFFFFF ${pct.toFixed(1)}%, rgba(255,255,255,0.48) ${softEdge.toFixed(1)}%, rgba(255,255,255,0.48) 100%)`;
+                wEl.style.webkitBackgroundClip = 'text';
+                wEl.style.backgroundClip = 'text';
+                wEl.style.color = 'transparent';
+                wEl.style.transform = `translate3d(0,${liftPx}px,0)`;
+              }
             }
           }
         }
@@ -1649,7 +1693,8 @@ export const FullPlayer = memo(function FullPlayer({
                                     return (
                                       <span
                                         key={tIdx}
-                                        className="inline-block transition-colors duration-150 ease-out"
+                                        data-karaoke-word={wIdx}
+                                        className="inline-block will-change-transform"
                                         style={{
                                           color: wordColor,
                                           fontWeight: isWordActive ? 700 : isLineActive ? 600 : 500,

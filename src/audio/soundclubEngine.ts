@@ -72,6 +72,15 @@ function isHlsStreamUrl(url: string): boolean {
   );
 }
 
+function isAppleIosDevice(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  return (
+    /iPad|iPhone|iPod/i.test(ua) ||
+    (navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1)
+  );
+}
+
 const STORAGE_8D_KEY = 'soundway_8d_enabled';
 const STORAGE_VOLUME_KEY = 'soundway_volume';
 const STORAGE_NIGHT_COMFORT_KEY = 'soundway_night_comfort';
@@ -756,8 +765,24 @@ class SoundclubAudioEngine {
       }
     }
 
-    // Synchronous HTMLAudioElement unlock inside user gesture BEFORE async fetch(...) runs
+    // Synchronous HTMLAudioElement unlock inside user gesture BEFORE async fetch(...) runs.
+    // On web/mobile, playback routes through the 'PLAIN' slot, so unlock BOTH 'PLAIN' and idle slot.
     if (!this.audioElementUnlocked) {
+      const silentWav =
+        'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+      const plainSlot = this.ensureChannelSlot('PLAIN');
+      if (plainSlot && !plainSlot.el.getAttribute('src')) {
+        try {
+          plainSlot.activeToken = -1;
+          plainSlot.el.muted = false;
+          plainSlot.el.volume = this.getMasterVolumeScale();
+          plainSlot.el.src = silentWav;
+          plainSlot.el.play().catch(() => {});
+          this.audioElementUnlocked = true;
+        } catch {
+          // ignore unlock edge errors
+        }
+      }
       const idleChannelId: ChannelId = this.activeChannelId === 'A' ? 'B' : 'A';
       const idleSlot = this.ensureChannelSlot(idleChannelId);
       if (idleSlot && !idleSlot.el.getAttribute('src')) {
@@ -765,15 +790,13 @@ class SoundclubAudioEngine {
           idleSlot.activeToken = -1;
           idleSlot.el.muted = false;
           idleSlot.el.volume = this.getMasterVolumeScale();
-          idleSlot.el.src =
-            'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+          idleSlot.el.src = silentWav;
           idleSlot.el.play().catch(() => {});
           this.audioElementUnlocked = true;
         } catch {
           // ignore unlock edge errors
         }
       }
-      this.ensureChannelSlot('PLAIN');
     }
   }
 
@@ -4414,18 +4437,25 @@ class SoundclubAudioEngine {
           }
           if (
             isHlsStreamUrl(url) &&
-            !el.canPlayType('application/vnd.apple.mpegurl') &&
-            Hls.isSupported()
+            Hls.isSupported() &&
+            (!el.canPlayType('application/vnd.apple.mpegurl') || !isAppleIosDevice())
           ) {
             const hls = new Hls({
               enableWorker: true,
               lowLatencyMode: false,
               startFragPrefetch: true,
+              startLevel: -1,
+              abrEwmaDefaultEstimate: 600000,
+              maxBufferHole: 0.5,
+              backBufferLength: 15,
               maxBufferLength: 30,
               maxMaxBufferLength: 90,
               manifestLoadingMaxRetry: 3,
               levelLoadingMaxRetry: 3,
               fragLoadingMaxRetry: 4,
+              manifestLoadingRetryDelay: 350,
+              levelLoadingRetryDelay: 350,
+              fragLoadingRetryDelay: 350,
               manifestLoadingTimeOut: 12000,
               levelLoadingTimeOut: 12000,
               fragLoadingTimeOut: 15000,
@@ -4441,7 +4471,24 @@ class SoundclubAudioEngine {
                 this.emitProgress();
               }
               if ((this.wantsPlay || this.userIntentPlay) && el.paused && !el.ended) {
-                el.play().catch(() => {});
+                el.play().then(() => {
+                  if (slot.activeToken !== token || this.activePlaybackToken !== token) return;
+                  if (!el.paused) {
+                    this.hasStartedPlaybackForToken = true;
+                    this.state.isPlaying = true;
+                    this.state.isLoading = false;
+                    this.clearStallWatchdog();
+                    this.emit();
+                  }
+                }).catch((playErr: unknown) => {
+                  if (slot.activeToken !== token || this.activePlaybackToken !== token) return;
+                  if (playErr instanceof DOMException && playErr.name === 'NotAllowedError') {
+                    this.state.isLoading = false;
+                    this.state.isPlaying = false;
+                    this.emit();
+                    this.emitPlaybackError('Ketuk tombol Putar untuk memulai pemutaran audio.');
+                  }
+                });
               }
             });
             hls.on(Hls.Events.ERROR, (_evt, data) => {
@@ -4548,10 +4595,13 @@ class SoundclubAudioEngine {
         }
       }
 
-      // Call play() immediately to preserve user-gesture continuity and avoid readyState deadlocks.
+      // Call play() immediately for progressive audio; for Hls.js, wait for MANIFEST_PARSED so MSE doesn't throw NotSupportedError
       this.state.isLoading = true;
-      this.scheduleStallReconnectWatchdog(token, slot.resumeAtSec, 5500);
+      this.scheduleStallReconnectWatchdog(token, slot.resumeAtSec, slot.hls ? 7500 : 5500);
       this.emit();
+      if (slot.hls && el.readyState === 0) {
+        return;
+      }
       await el.play();
       if (token !== this.activePlaybackToken) {
         this.stopAndResetSlot(slot);

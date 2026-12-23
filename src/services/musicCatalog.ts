@@ -412,9 +412,12 @@ function isPreviewAudioUrl(rawUrl: string): boolean {
     lower.includes('dzcdn.net') ||
     lower.includes('cdnt-preview') ||
     lower.includes('cdns-preview') ||
-    lower.includes('akamaized.net') ||
-    lower.includes('api.audius.co') ||
-    lower.includes('audius.co')
+    lower.includes('preview-media.sndcdn.com') ||
+    lower.includes('cf-preview-media.sndcdn.com') ||
+    lower.includes('p.scdn.co') ||
+    lower.includes('/mp3-preview/') ||
+    lower.includes('/preview/') ||
+    lower.includes('/snip')
   );
 }
 

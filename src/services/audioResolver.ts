@@ -1407,10 +1407,7 @@ function isPreviewAudioHostOrUrl(rawUrl: string): boolean {
     lower.includes('p.scdn.co') ||
     lower.includes('/mp3-preview/') ||
     lower.includes('/preview/') ||
-    lower.includes('/snip') ||
-    lower.includes('akamaized.net') ||
-    lower.includes('api.audius.co') ||
-    lower.includes('audius.co')
+    lower.includes('/snip')
   );
 }
 

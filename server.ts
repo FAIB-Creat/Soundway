@@ -66,6 +66,7 @@ const ALLOWED_AUDIO_HOST_SUFFIXES = [
   '.bilivideo.cn',
   '.biliapi.net',
   '.mirrorakam.akamaized.net',
+  '.audius.co',
 ];
 
 function isBilibiliAudioHost(hostname: string): boolean {
@@ -805,7 +806,7 @@ async function resolveOfficialStudioDurationServer(
   }
 
   const term = `${cleanTitle} ${cleanArtist}`.trim();
-  const [itunesIdRes, itunesUsRes, deezerRes, lrclibRes] = await Promise.allSettled([
+  const [itunesIdRes, itunesUsRes, deezerRes, kugouRes, lrclibRes] = await Promise.allSettled([
     fetchJsonWithTimeout<{
       results?: Array<{
         trackName?: string;
@@ -835,6 +836,20 @@ async function resolveOfficialStudioDurationServer(
         artist?: { name?: string };
       }>;
     }>(`https://api.deezer.com/search?q=${encodeURIComponent(term)}&limit=6`, 2200),
+    fetchJsonWithTimeout<{
+      data?: {
+        info?: Array<{
+          songname?: string;
+          singername?: string;
+          duration?: number;
+        }>;
+      };
+    }>(
+      `http://mobilecdn.kugou.com/api/v3/search/song?format=json&keyword=${encodeURIComponent(
+        term
+      )}&page=1&pagesize=5`,
+      2200
+    ),
     fetchJsonWithTimeout<
       Array<{
         trackName?: string;
@@ -882,6 +897,22 @@ async function resolveOfficialStudioDurationServer(
       const sc = scoreStrictTrackMatch(cleanTitle, cleanArtist, cTitle, cArtist);
       if (sc >= 0 && sc + 12 > bestScore) {
         bestScore = sc + 12;
+        bestOfficialDuration = dur;
+      }
+    }
+  }
+
+  // KuGou audio catalog provides accurate studio master duration even when iTunes/Deezer are blocked and LRCLIB has MV length
+  if (bestOfficialDuration <= 45 && kugouRes.status === 'fulfilled' && Array.isArray(kugouRes.value?.data?.info)) {
+    for (const item of kugouRes.value.data.info) {
+      const cTitle = item.songname?.trim() || '';
+      const cArtist = item.singername?.trim() || '';
+      const dur = typeof item.duration === 'number' && item.duration > 45 ? Math.round(item.duration) : 0;
+      if (!cTitle || dur <= 45) continue;
+      if (isKaraokeOrCoverSpam(cTitle, cArtist, '', term)) continue;
+      const sc = scoreStrictTrackMatch(cleanTitle, cleanArtist, cTitle, cArtist);
+      if (sc >= 0 && sc + 10 > bestScore) {
+        bestScore = sc + 10;
         bestOfficialDuration = dur;
       }
     }
@@ -1077,30 +1108,34 @@ async function resolveBilibiliStreamCandidate(
     const queries = Array.from(
       new Set(
         [
-          expectedArtist ? `${expectedArtist} ${cleanTitle} official` : `${cleanTitle} official`,
           expectedArtist ? `${expectedArtist} ${cleanTitle}` : cleanTitle,
+          expectedArtist ? `${expectedArtist} ${cleanTitle} official` : `${cleanTitle} official`,
         ].filter(Boolean)
       )
     );
 
     const seenBvid = new Set<string>();
     const rawItems: BiliSearchItem[] = [];
-    for (const q of queries) {
-      const searchRes = await fetchJsonWithTimeout<{ data?: { result?: BiliSearchItem[] } }>(
-        `https://api.bilibili.com/x/web-interface/search/type?search_type=video&keyword=${encodeURIComponent(
-          q
-        )}&page_size=20`,
-        3800,
-        headers
-      );
-      const batch = Array.isArray(searchRes?.data?.result) ? searchRes.data.result : [];
+    const searchResults = await Promise.allSettled(
+      queries.map((q) =>
+        fetchJsonWithTimeout<{ data?: { result?: BiliSearchItem[] } }>(
+          `https://api.bilibili.com/x/web-interface/search/type?search_type=video&keyword=${encodeURIComponent(
+            q
+          )}&page_size=20`,
+          3800,
+          headers
+        )
+      )
+    );
+    for (const sr of searchResults) {
+      if (sr.status !== 'fulfilled') continue;
+      const batch = Array.isArray(sr.value?.data?.result) ? sr.value.data.result : [];
       for (const it of batch) {
         if (it?.bvid && !seenBvid.has(it.bvid)) {
           seenBvid.add(it.bvid);
           rawItems.push(it);
         }
       }
-      if (rawItems.length >= 20) break;
     }
 
     if (rawItems.length === 0) return null;
@@ -1142,12 +1177,12 @@ async function resolveBilibiliStreamCandidate(
         .filter((x): x is NonNullable<typeof x> => x !== null)
         .sort((a, b) => b.score - a.score);
 
-    let ranked = scoreBili(4);
-    if (ranked.length === 0) {
-      ranked = scoreBili(8);
-    }
+    const rankedTight = scoreBili(4);
+    const tightIds = new Set(rankedTight.map((c) => c.bvid));
+    const rankedWide = scoreBili(8).filter((c) => !tightIds.has(c.bvid));
+    const ranked = [...rankedTight, ...rankedWide];
 
-    for (const cand of ranked.slice(0, 5)) {
+    for (const cand of ranked.slice(0, 6)) {
       const viewRes = await fetchJsonWithTimeout<{
         code?: number;
         data?: { cid?: number; duration?: number };
@@ -1200,20 +1235,129 @@ async function resolveBilibiliStreamCandidate(
           }
         }
       }
-      const uniqueUrls = Array.from(new Set(candidateUrls));
-      const verifiedUrls: string[] = [];
-      for (const u of uniqueUrls.slice(0, 3)) {
-        const probe = await probeAudioStreamUrl(u, 3200);
-        if (probe.ok) {
-          verifiedUrls.push(u);
+      const uniqueUrls = Array.from(new Set(candidateUrls)).slice(0, 3);
+      if (uniqueUrls.length > 0) {
+        try {
+          const firstValid = await Promise.any(
+            uniqueUrls.map(async (u) => {
+              const probe = await probeAudioStreamUrl(u, 3500);
+              if (!probe.ok) throw new Error('Probe failed');
+              return u;
+            })
+          );
+          const allUrls = [firstValid, ...uniqueUrls.filter((u) => u !== firstValid)];
+          return {
+            vid: `bili_${cand.bvid}`,
+            urls: allUrls,
+            duration: Math.round(realDur),
+          };
+        } catch {
+          // try next candidate
         }
       }
-      if (verifiedUrls.length > 0) {
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveAudiusStreamCandidate(
+  expectedTitle: string,
+  expectedArtist: string,
+  officialDuration: number
+): Promise<{ vid: string; urls: string[]; duration: number } | null> {
+  if (!expectedTitle) return null;
+  try {
+    const query = [expectedArtist, expectedTitle].filter(Boolean).join(' ').trim();
+    const requestAllowsVariant =
+      /\b(remix|rmx|dj|bootleg|flip|edit|cover|live|acoustic|slowed|sped\s*up|nightcore|karaoke|instrumental|8d|reverb)\b/i.test(
+        `${expectedTitle} ${expectedArtist}`
+      );
+    const badRe =
+      /\b(remix|rmx|dj|bootleg|flip|mashup|medley|cover|covered|karaoke|instrumental|minus\s*one|no\s*vocals|slowed|sped\s*up|speed\s*up|nightcore|8d|reverb|live|concert|reaction|parody|tribute|teaser|snippet|preview|demo|ringtone|lofi|lo[\s-]?fi|acoustic|akustik|koplo|dangdut|jedag)\b/i;
+
+    const data = await fetchJsonWithTimeout<{
+      data?: Array<{
+        id?: string;
+        title?: string;
+        duration?: number;
+        user?: { name?: string };
+      }>;
+    }>(
+      `https://api.audius.co/v1/tracks/search?query=${encodeURIComponent(query)}&app_name=soundway`,
+      3200
+    );
+    const items = Array.isArray(data?.data) ? data.data : [];
+    if (items.length === 0) return null;
+
+    const norm = (s: string) =>
+      (s || '')
+        .normalize('NFKD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    const targetTitleNorm = norm(expectedTitle.replace(/\(.*?\)|\[.*?\]/g, ' '));
+    const artistTokens = expectedArtist
+      .split(/\s*(?:,|&|\bx\b|\bfeat\.?\b|\bft\.?\b|\/)\s*/i)
+      .map((p) => norm(p))
+      .filter((p) => p.length >= 2);
+
+    const scoreItems = (maxDiff: number) =>
+      items
+        .map((it) => {
+          const id = (it.id || '').trim();
+          const title = (it.title || '').trim();
+          const uploader = (it.user?.name || '').trim();
+          const durSec = Math.round(Number(it.duration || 0));
+          if (!id || !title || durSec < 60 || durSec > 600) return null;
+          if (!requestAllowsVariant && badRe.test(`${title} ${uploader}`)) return null;
+          if (officialDuration >= 60 && Math.abs(durSec - officialDuration) > maxDiff) return null;
+          const combined = norm(`${title} ${uploader}`);
+          if (targetTitleNorm && !combined.includes(targetTitleNorm)) return null;
+          if (artistTokens.length > 0 && !artistTokens.some((tok) => combined.includes(tok))) {
+            return null;
+          }
+          const durPenalty = officialDuration >= 60 ? Math.abs(durSec - officialDuration) * 4 : 0;
+          const officialBonus = /official|lyric|audio|320/i.test(title) ? 10 : 0;
+          return { id, durSec, score: 50 + officialBonus - durPenalty };
+        })
+        .filter((x): x is NonNullable<typeof x> => x !== null)
+        .sort((a, b) => b.score - a.score);
+
+    const tight = scoreItems(4);
+    const tightIds = new Set(tight.map((c) => c.id));
+    const ranked = [...tight, ...scoreItems(12).filter((c) => !tightIds.has(c.id))];
+
+    for (const cand of ranked.slice(0, 3)) {
+      const apiUrl = `https://api.audius.co/v1/tracks/${encodeURIComponent(cand.id)}/stream?app_name=soundway`;
+      try {
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), 3200);
+        let resolvedUrl = '';
+        try {
+          const r = await fetch(apiUrl, { redirect: 'manual', signal: ctrl.signal });
+          const loc = r.headers.get('location') || '';
+          if (loc) {
+            resolvedUrl = new URL(loc, apiUrl).toString().replace(/^http:\/\//i, 'https://');
+          } else if (r.ok && (r.headers.get('content-type') || '').toLowerCase().includes('audio/')) {
+            resolvedUrl = apiUrl;
+          }
+        } finally {
+          clearTimeout(t);
+        }
+        if (!resolvedUrl || !isAllowedExternalAudioUrl(resolvedUrl)) continue;
+        const probe = await probeAudioStreamUrl(resolvedUrl, 3200);
+        if (!probe.ok) continue;
         return {
-          vid: `bili_${cand.bvid}`,
-          urls: verifiedUrls,
-          duration: Math.round(realDur),
+          vid: `audius_${cand.id}`,
+          urls: [resolvedUrl],
+          duration: cand.durSec,
         };
+      } catch {
+        // try next candidate
       }
     }
     return null;
@@ -1851,7 +1995,14 @@ async function resolveFullAudioStreams(
               return null;
             }
 
-            if (pubArtist && expectedArtistGroups.length > 0 && !artistMatchesExpected(pubArtist)) {
+            const pubIsJustUploader =
+              Boolean(pubArtist && uploader) && norm(pubArtist) === norm(uploader);
+            if (
+              pubArtist &&
+              !(allowCommunityUploads && pubIsJustUploader) &&
+              expectedArtistGroups.length > 0 &&
+              !artistMatchesExpected(pubArtist)
+            ) {
               return null;
             }
 
@@ -1932,7 +2083,7 @@ async function resolveFullAudioStreams(
           .filter((x): x is NonNullable<typeof x> => x !== null)
           .sort((a, b) => b.score - a.score);
 
-      // Prefer Tier 1 verified/official ±4s, then clean community full-length ±4s, then ±10s
+      // Prefer Tier 1 verified/official ±4s, then clean community full-length ±4s, ±10s, then ±22s
       let scored = scorePool(items, false, 4);
       if (scored.length === 0) {
         scored = scorePool(items, true, 4);
@@ -1940,15 +2091,18 @@ async function resolveFullAudioStreams(
       if (scored.length === 0) {
         scored = scorePool(items, true, 10);
       }
+      if (scored.length === 0) {
+        scored = scorePool(items, true, 22).filter((c) => c.durSec >= 120);
+      }
       if (scored.length === 0 && expectedTitle) {
         const altQuery = expectedArtist
-          ? `${expectedTitle} ${expectedArtist} full`
+          ? `${expectedTitle} ${expectedArtist}`
           : `${expectedTitle} full`;
         if (altQuery.toLowerCase() !== cleanQuery.toLowerCase()) {
           const altData = await runScSearch(altQuery);
           const altItems = Array.isArray(altData?.collection) ? altData.collection : [];
           if (altItems.length > 0) {
-            scored = scorePool(altItems, true, 10);
+            scored = scorePool(altItems, true, 22).filter((c) => c.durSec >= 120);
           }
         }
       }
@@ -1961,34 +2115,48 @@ async function resolveFullAudioStreams(
           .sort((a, b) => scoreTranscodingPriority(b) - scoreTranscodingPriority(a))
           .slice(0, 3);
 
-        const resolvedPairs = await Promise.allSettled(
-          transcodings.map(async (tr) => {
-            if (!tr?.url) return '';
-            const sep = tr.url.includes('?') ? '&' : '?';
-            const resolved = await fetchJsonWithTimeout<{ url?: string }>(
-              `${tr.url}${sep}client_id=${encodeURIComponent(clientId)}`,
-              2600
-            );
-            const finalUrl = (resolved?.url || '').replace(/^http:\/\//i, 'https://');
-            if (!finalUrl.startsWith('https://')) return '';
-            if (!isAllowedExternalAudioUrl(finalUrl)) return '';
-            const probe = await probeAudioStreamUrl(finalUrl, 2600);
-            return probe.ok ? finalUrl : '';
-          })
-        );
+        if (transcodings.length === 0) continue;
+        // Resolve transcoding URLs in parallel and return fast as soon as the first verified stream succeeds
+        const resolvedPromises = transcodings.map(async (tr) => {
+          if (!tr?.url) throw new Error('No transcoding url');
+          const sep = tr.url.includes('?') ? '&' : '?';
+          const resolved = await fetchJsonWithTimeout<{ url?: string }>(
+            `${tr.url}${sep}client_id=${encodeURIComponent(clientId)}`,
+            2400
+          );
+          const finalUrl = (resolved?.url || '').replace(/^http:\/\//i, 'https://');
+          if (!finalUrl.startsWith('https://')) throw new Error('Non-https');
+          if (!isAllowedExternalAudioUrl(finalUrl)) throw new Error('Disallowed host');
+          const probe = await probeAudioStreamUrl(finalUrl, 2400);
+          if (!probe.ok) throw new Error('Probe failed');
+          return { url: finalUrl, priority: scoreTranscodingPriority(tr) };
+        });
 
-        const verifiedUrls: string[] = [];
-        for (const r of resolvedPairs) {
-          if (r.status === 'fulfilled' && r.value && !verifiedUrls.includes(r.value)) {
-            verifiedUrls.push(r.value);
+        try {
+          const winner = await Promise.any(resolvedPromises);
+          // Collect any already-settled backup URLs without waiting
+          const settled = await Promise.race([
+            Promise.allSettled(resolvedPromises),
+            new Promise<null>((r) => setTimeout(() => r(null), 180)),
+          ]);
+          const verifiedUrls: string[] = [winner.url];
+          if (Array.isArray(settled)) {
+            const extras = settled
+              .filter(
+                (r): r is PromiseFulfilledResult<{ url: string; priority: number }> =>
+                  r.status === 'fulfilled' && r.value.url !== winner.url
+              )
+              .sort((a, b) => b.value.priority - a.value.priority)
+              .map((r) => r.value.url);
+            verifiedUrls.push(...extras);
           }
-        }
-        if (verifiedUrls.length > 0) {
           return {
             vid: `sc_${cand.item.id || 'stream'}`,
-            urls: verifiedUrls,
+            urls: Array.from(new Set(verifiedUrls)),
             duration: cand.durSec,
           };
+        } catch {
+          // try next candidate
         }
       }
       return null;
@@ -2005,16 +2173,19 @@ async function resolveFullAudioStreams(
   const verifiedVideoIds: string[] = [];
   let bestVerifiedStream: { urls: string[]; duration: number; vid: string } | null = null;
 
-  // Launch SoundCloud, officialDuration AND direct YouTube official search ALL IN PARALLEL at t=0ms
+  // Only spawn dead Piped/Invidious search when healthy proxies actually exist
+  const hasHealthyProxiesAtStart =
+    getHealthyProxyInstances(PIPED_INSTANCES).length > 0 ||
+    getHealthyProxyInstances(INVIDIOUS_INSTANCES).length > 0;
   const soundCloudPromise = expectedTitle
     ? resolveSoundCloudStreamCandidate(officialDurationPromise)
     : Promise.resolve(null);
   const tier1RawPoolPromise =
-    query || studioQueries.length > 0
+    hasHealthyProxiesAtStart && (query || studioQueries.length > 0)
       ? collectRawPoolForQueries([topicQuery], rejectedVideoIds)
       : Promise.resolve([] as RawCandidate[]);
 
-  // Fast exit if verified official SoundCloud HLS/MP3 wins before YouTube fallback finishes
+  // Fast exit if verified SoundCloud HLS/MP3 wins without waiting for slow fallback pools
   let scResolvedEarly: { urls: string[]; duration: number; vid: string } | null = null;
   const scFastCheck = soundCloudPromise.then((res) => {
     if (res && res.urls.length > 0) scResolvedEarly = res;
@@ -2023,14 +2194,13 @@ async function resolveFullAudioStreams(
 
   const [officialDuration, tier1RawPool] = await Promise.all([
     officialDurationPromise,
-    tier1RawPoolPromise,
+    hasHealthyProxiesAtStart ? tier1RawPoolPromise : Promise.resolve([] as RawCandidate[]),
   ]);
 
   if (!scResolvedEarly) {
     const hasHealthyProxiesNow =
       getHealthyProxyInstances(PIPED_INSTANCES).length > 0 ||
       getHealthyProxyInstances(INVIDIOUS_INSTANCES).length > 0;
-    // Wait up to 4200ms when proxies are unavailable so SoundCloud can finish cleanly instead of returning urls:[]
     await Promise.race([
       scFastCheck,
       new Promise<void>((r) => setTimeout(r, hasHealthyProxiesNow ? 1200 : 4200)),
@@ -2174,19 +2344,55 @@ async function resolveFullAudioStreams(
     }
   }
 
-  // Fallback to Bilibili full-length DASH AAC when SoundCloud only has 30s SNIP (major labels) and Piped/Invidious are down
+  // Fallback in parallel across Audius (320kbps progressive MP3) and Bilibili (full-length DASH AAC) when SoundCloud lacks a clean full match
   if (urls.length === 0 && expectedTitle) {
-    const biliWinner = await resolveBilibiliStreamCandidate(
-      expectedTitle,
-      expectedArtist,
-      officialDuration
-    );
-    if (biliWinner && biliWinner.urls.length > 0) {
-      urls.push(...biliWinner.urls);
-      duration = biliWinner.duration || officialDuration || 0;
-      if (!verifiedVideoIds.includes(biliWinner.vid)) {
-        verifiedVideoIds.push(biliWinner.vid);
+    try {
+      const winner = await Promise.any([
+        resolveAudiusStreamCandidate(expectedTitle, expectedArtist, officialDuration).then((r) => {
+          if (!r || r.urls.length === 0) throw new Error('No Audius match');
+          return r;
+        }),
+        resolveBilibiliStreamCandidate(expectedTitle, expectedArtist, officialDuration).then((r) => {
+          if (!r || r.urls.length === 0) throw new Error('No Bilibili match');
+          return r;
+        }),
+      ]);
+      urls.push(...winner.urls);
+      duration = winner.duration || officialDuration || 0;
+      if (!verifiedVideoIds.includes(winner.vid)) {
+        verifiedVideoIds.push(winner.vid);
       }
+    } catch {
+      // neither provider returned a clean full-length studio match
+    }
+  }
+
+  // Second-pass fallback when KuGou/LRCLIB returned an extended MV/live duration that differs >20s from the client's real song duration hint
+  if (
+    urls.length === 0 &&
+    expectedTitle &&
+    hintDurationRounded >= 90 &&
+    officialDuration >= 60 &&
+    Math.abs(hintDurationRounded - officialDuration) > 20
+  ) {
+    try {
+      const hintWinner = await Promise.any([
+        resolveSoundCloudStreamCandidate(Promise.resolve(hintDurationRounded)).then((r) => {
+          if (!r || r.urls.length === 0) throw new Error('No SC hint match');
+          return r;
+        }),
+        resolveAudiusStreamCandidate(expectedTitle, expectedArtist, hintDurationRounded).then((r) => {
+          if (!r || r.urls.length === 0) throw new Error('No Audius hint match');
+          return r;
+        }),
+      ]);
+      urls.push(...hintWinner.urls);
+      duration = hintWinner.duration || hintDurationRounded;
+      if (!verifiedVideoIds.includes(hintWinner.vid)) {
+        verifiedVideoIds.push(hintWinner.vid);
+      }
+    } catch {
+      // no clean match at client duration hint either
     }
   }
 
@@ -3223,31 +3429,55 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  const refreshHomeViralIdInBg = () => {
+    if (inFlightHomeViralId) return inFlightHomeViralId;
+    inFlightHomeViralId = fetchServerHomeViralIdCandidates()
+      .then((candidates) => {
+        if (candidates.length > 0) {
+          homeViralIdCache = {
+            candidates,
+            expiresAt: Date.now() + 20 * 60 * 1000,
+          };
+        }
+        return candidates;
+      })
+      .finally(() => {
+        inFlightHomeViralId = null;
+      });
+    return inFlightHomeViralId;
+  };
+
+  const refreshViralTikTokInBg = () => {
+    if (inFlightViralTikTok) return inFlightViralTikTok;
+    inFlightViralTikTok = fetchLiveViralTikTokAggregated()
+      .then((fresh) => {
+        if (fresh.tracks.length > 0) {
+          viralTikTokCache = fresh;
+        }
+        return fresh;
+      })
+      .finally(() => {
+        inFlightViralTikTok = null;
+      });
+    return inFlightViralTikTok;
+  };
+
   app.get('/api/home-viral-id', async (req, res) => {
     const forceRefresh = req.query.refresh === '1';
     const now = Date.now();
-    if (!forceRefresh && homeViralIdCache && homeViralIdCache.expiresAt > now && homeViralIdCache.candidates.length > 0) {
-      res.setHeader('Cache-Control', 'public, max-age=1200');
+    // Stale-While-Revalidate: return cached list instantaneously (<10ms) and refresh silently in background
+    if (homeViralIdCache && homeViralIdCache.candidates.length > 0) {
+      if (forceRefresh || homeViralIdCache.expiresAt <= now) {
+        void refreshHomeViralIdInBg().catch(() => {});
+      }
+      res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=1800');
       res.json({ candidates: homeViralIdCache.candidates, cached: true });
       return;
     }
     try {
-      if (!inFlightHomeViralId) {
-        inFlightHomeViralId = fetchServerHomeViralIdCandidates().finally(() => {
-          inFlightHomeViralId = null;
-        });
-      }
-      const candidates = await inFlightHomeViralId;
-      if (candidates.length > 0) {
-        homeViralIdCache = {
-          candidates,
-          expiresAt: Date.now() + 20 * 60 * 1000,
-        };
-        res.setHeader('Cache-Control', 'public, max-age=1200');
-        res.json({ candidates, cached: false });
-        return;
-      }
-      res.json({ candidates: homeViralIdCache?.candidates || [], cached: Boolean(homeViralIdCache) });
+      const candidates = await refreshHomeViralIdInBg();
+      res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=1800');
+      res.json({ candidates: candidates.length > 0 ? candidates : homeViralIdCache?.candidates || [], cached: false });
     } catch {
       res.json({ candidates: homeViralIdCache?.candidates || [], cached: Boolean(homeViralIdCache) });
     }
@@ -3256,13 +3486,12 @@ async function startServer() {
   app.get('/api/viral-tiktok', async (req, res) => {
     const forceRefresh = req.query.refresh === '1';
     const now = Date.now();
-    if (
-      !forceRefresh &&
-      viralTikTokCache &&
-      viralTikTokCache.expiresAt > now &&
-      viralTikTokCache.tracks.length > 0
-    ) {
-      res.setHeader('Cache-Control', 'public, max-age=1800');
+    // Stale-While-Revalidate: never block Home refresh for 5.5s when cached viral songs exist
+    if (viralTikTokCache && viralTikTokCache.tracks.length > 0) {
+      if (forceRefresh || viralTikTokCache.expiresAt <= now) {
+        void refreshViralTikTokInBg().catch(() => {});
+      }
+      res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=1800');
       res.json({
         tracks: viralTikTokCache.tracks,
         updatedAt: viralTikTokCache.updatedAt,
@@ -3274,20 +3503,10 @@ async function startServer() {
     }
 
     try {
-      if (!inFlightViralTikTok) {
-        inFlightViralTikTok = fetchLiveViralTikTokAggregated().finally(() => {
-          inFlightViralTikTok = null;
-        });
-      }
-      const fresh = await inFlightViralTikTok;
+      const fresh = await refreshViralTikTokInBg();
       if (fresh.tracks.length > 0) {
-        viralTikTokCache = fresh;
-        res.setHeader('Cache-Control', 'public, max-age=1800');
+        res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=1800');
         res.json({ ...fresh, cached: false });
-        return;
-      }
-      if (viralTikTokCache && viralTikTokCache.tracks.length > 0) {
-        res.json({ ...viralTikTokCache, cached: true });
         return;
       }
       res.json({
@@ -3298,10 +3517,6 @@ async function startServer() {
         cached: false,
       });
     } catch {
-      if (viralTikTokCache && viralTikTokCache.tracks.length > 0) {
-        res.json({ ...viralTikTokCache, cached: true });
-        return;
-      }
       res.status(502).json({
         tracks: [],
         updatedAt: Date.now(),
@@ -3501,11 +3716,20 @@ async function startServer() {
 
   app.get('/api/deezer-chart', async (_req, res) => {
     const cached = getCachedServerChart('deezer_chart_id_v2');
-    if (cached) {
+    if (cached && cached.length > 0) {
+      res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=1800');
       res.json({ items: cached });
       return;
     }
-    const candidates = await fetchServerHomeViralIdCandidates().catch(() => []);
+    const candidates =
+      homeViralIdCache && homeViralIdCache.candidates.length > 0
+        ? (() => {
+            if (homeViralIdCache.expiresAt <= Date.now()) {
+              void refreshHomeViralIdInBg().catch(() => {});
+            }
+            return homeViralIdCache.candidates;
+          })()
+        : await refreshHomeViralIdInBg().catch(() => []);
     const dzItems: ServerChartItem[] = candidates
       .filter((c) => c.platform === 'deezer_id_playlist' && !SERVER_HOME_VIRAL_BLOCK_RE.test(`${c.title} ${c.artist}`))
       .slice(0, 30)
@@ -3517,7 +3741,10 @@ async function startServer() {
         rank: c.rank > 0 ? c.rank : idx + 1,
       }));
 
-    setCachedServerChart('deezer_chart_id_v2', dzItems);
+    if (dzItems.length > 0) {
+      setCachedServerChart('deezer_chart_id_v2', dzItems);
+    }
+    res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=1800');
     res.json({ items: dzItems });
   });
 
@@ -4587,7 +4814,7 @@ async function startServer() {
         const withinStrict =
           officialDuration <= 20 ||
           candDurSec <= 20 ||
-          isWithinStrictDurationTolerance(candDurSec, officialDuration, 3);
+          isWithinStrictDurationTolerance(candDurSec, officialDuration, 5);
         return { cand: c, candDurSec, matchScore, durDiff, withinStrict };
       })
       .filter((entry) => entry.withinStrict && entry.matchScore >= 0)
@@ -4680,7 +4907,7 @@ async function startServer() {
         const withinStrict =
           officialDuration <= 20 ||
           songDurSec <= 20 ||
-          isWithinStrictDurationTolerance(songDurSec, officialDuration, 3);
+          isWithinStrictDurationTolerance(songDurSec, officialDuration, 5);
         return { song: s, songArtist, songDurSec, matchScore, durDiff, withinStrict };
       })
       .filter((entry) => entry.matchScore > 0 && entry.withinStrict)
@@ -4936,7 +5163,12 @@ async function startServer() {
     const computeOffsetVsReference = (
       candLines: SyncedLyricLine[],
       refLines: SyncedLyricLine[]
-    ): { matchedPairs: number; medianSignedOffset: number; medianAbsOffset: number } | null => {
+    ): {
+      matchedPairs: number;
+      medianSignedOffset: number;
+      medianAbsOffset: number;
+      medianAbsResidual: number;
+    } | null => {
       const diffs: number[] = [];
       let lastRefIdx = 0;
       const candSlice = candLines.slice(0, 12);
@@ -4973,7 +5205,19 @@ async function startServer() {
         diffs.length % 2 === 1
           ? sortedAbs[mid]
           : (sortedAbs[mid - 1] + sortedAbs[mid]) / 2;
-      return { matchedPairs: diffs.length, medianSignedOffset, medianAbsOffset };
+      const sortedResiduals = diffs
+        .map((d) => Math.abs(d - medianSignedOffset))
+        .sort((a, b) => a - b);
+      const medianAbsResidual =
+        diffs.length % 2 === 1
+          ? sortedResiduals[mid]
+          : (sortedResiduals[mid - 1] + sortedResiduals[mid]) / 2;
+      return {
+        matchedPairs: diffs.length,
+        medianSignedOffset,
+        medianAbsOffset,
+        medianAbsResidual,
+      };
     };
 
     const krcLinesRaw = krcRes
@@ -5020,8 +5264,12 @@ async function startServer() {
       if (!hasTrustedLrclibRef) return { accepted: true, lines: candLines };
       const cmp = computeOffsetVsReference(candLines, lrclibLines);
       if (cmp && cmp.matchedPairs >= 2) {
-        if (cmp.medianAbsOffset > 1.5) {
-          // Large timing divergence from studio LRCLIB (e.g., wrong intro offset in KRC) -> prefer exact LRCLIB
+        const isConsistentConstantShift =
+          cmp.matchedPairs >= 4 &&
+          cmp.medianAbsOffset <= 12 &&
+          cmp.medianAbsResidual <= 1.2;
+        if (cmp.medianAbsOffset > 1.5 && !isConsistentConstantShift) {
+          // Large/inconsistent timing divergence from studio LRCLIB -> prefer exact LRCLIB
           return { accepted: false };
         }
         if (cmp.medianAbsOffset >= 0.25) {
@@ -5368,8 +5616,13 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Soundway server listening on http://0.0.0.0:${PORT}`);
-    // Pre-warm SoundCloud client_id so the very first track tap has zero scraping delay
+    // Pre-warm SoundCloud client_id, Bilibili cookie, and Home charts in the background so taps & refresh are instant
     void resolveServerSoundCloudClientId().catch(() => {});
+    void getBilibiliCookie().catch(() => {});
+    setTimeout(() => {
+      void refreshHomeViralIdInBg().catch(() => {});
+      void refreshViralTikTokInBg().catch(() => {});
+    }, 1500);
   });
 }
 
