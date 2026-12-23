@@ -1055,7 +1055,7 @@ function parseBiliDurationSec(raw: unknown): number {
 }
 
 const BILI_BAD_TITLE_RE =
-  /(鼓谱|琴谱|伴奏|卡拉|教学|教唱|翻唱|现场|舞力全开|串烧|合集|歌单|盘点|混剪|\blive\b|\bconcert\b|\bcover\b|\bremix\b|\bslowed\b|\bsped\s*up\b|\bnightcore\b|\b8d\b|\breverb\b|\bkaraoke\b|\binstrumental\b|\bdrum\b|\bpiano\b|\bguitar\b|\btutorial\b|\breaction\b|\bdance\b|\bmashup\b|\bbootleg\b|\bloop\b|\b1\s*hour\b|\bhours\b|\bcircuit\b|\bremake\b|\bteaser\b|\bsnippet\b|\bpreview\b|\bringtone\b)/i;
+  /(鼓谱|琴谱|简谱|乐谱|曲谱|歌谱|五线谱|吉他|贝斯|架子鼓|钢琴|小提琴|萨克斯|二胡|古筝|笛子|纯音乐|伴奏|消音|人声|调教|鬼畜|二创|卡拉|教学|教唱|翻唱|翻跳|合唱|直拍|饭拍|打歌|舞台|安可|演唱会|音乐节|现场|舞力全开|串烧|合集|歌单|盘点|混剪|\bai\b|\bstage\b|\bfancam\b|\blive\b|\bconcert\b|\bcover\b|\bremix\b|\bslowed\b|\bsped\s*up\b|\bnightcore\b|\b8d\b|\breverb\b|\bkaraoke\b|\binstrumental\b|\bdrum\b|\bpiano\b|\bguitar\b|\btutorial\b|\breaction\b|\bdance\b|\bmashup\b|\bbootleg\b|\bloop\b|\b1\s*hour\b|\bhours\b|\bcircuit\b|\bremake\b|\bteaser\b|\bsnippet\b|\bpreview\b|\bringtone\b|\bscore\b|\bsheet\b|\bmidi\b|\bmusic\s*box\b|\bvocal\s*only\b|\bacapella\b|\bcounter\b|\bpov\b|\btiny\s*desk\b)/i;
 
 async function resolveBilibiliStreamCandidate(
   expectedTitle: string,
@@ -1275,7 +1275,7 @@ async function resolveAudiusStreamCandidate(
         `${expectedTitle} ${expectedArtist}`
       );
     const badRe =
-      /\b(remix|rmx|dj|bootleg|flip|mashup|medley|cover|covered|karaoke|instrumental|minus\s*one|no\s*vocals|slowed|sped\s*up|speed\s*up|nightcore|8d|reverb|live|concert|reaction|parody|tribute|teaser|snippet|preview|demo|ringtone|lofi|lo[\s-]?fi|acoustic|akustik|koplo|dangdut|jedag)\b/i;
+      /\b(remix|rmx|dj|bootleg|flip|edit|rework|remake|mashup|medley|cover|covered|ai\s*cover|aicover|counter|malepov|femalepov|male\s*pov|female\s*pov|karaoke|instrumental|minus\s*one|no\s*vocals|slowed|sped\s*up|speed\s*up|nightcore|8d|reverb|live|tiny\s*desk|concert|unplugged|reaction|parody|tribute|teaser|snippet|preview|demo|ringtone|lofi|lo[\s-]?fi|acoustic|akustik|koplo|dangdut|jedag|vers\.?|piano|guitar|violin)\b/i;
 
     const data = await fetchJsonWithTimeout<{
       data?: Array<{
@@ -1874,6 +1874,7 @@ async function resolveFullAudioStreams(
             policy?: string;
             genre?: string;
             tag_list?: string;
+            description?: string;
             playback_count?: number;
             publisher_metadata?: { artist?: string };
             user?: { username?: string; verified?: boolean };
@@ -1933,9 +1934,14 @@ async function resolveFullAudioStreams(
       };
 
       const rejectRe =
-        /\b(karaoke|instrumental|minus\s*one|no\s*vocals|cover|covered|remake|remix|rmx|flip|edit|bootleg|revision|mashup|sped\s*up|speed\s*up|slowed|slow\s*down|reverb|nightcore|8d|parody|tribute|pop\s*punk|punk|rock|metal|reggae|ska|koplo|dangdut|acoustic|akustik|live|tiktok|tik\s*tok|amapiano|circuit|afro\s*house|hardstyle|techno|dub|rocksteady|medley|1\s*hour|full\s*album|jazzy|lofi|lo\s*fi|pitched|chipmunk|male\s*ver|female\s*ver|response|balasan|answer|download|freakout|anthem|dj\s+remix|jedag\s+jedug|version\s+by|sung\s+by|piano\s+ver|guitar\s+ver|violin\s+ver|drum\s+cover)\b/i;
+        /\b(karaoke|instrumental|minus\s*one|no\s*vocals|backing\s*track|off\s*vocal|vocal\s*only|acapella|a\s*cappella|cover|covered|ai\s*cover|aicover|remake|rework|redrum|remix|rmx|flip|edit|bootleg|revision|mashup|sped\s*up|speed\s*up|slowed|slow\s*down|reverb|nightcore|8d|parody|tribute|pop\s*punk|punk|metal|reggae|ska|koplo|dangdut|acoustic|akustik|unplugged|stripped|demo|live|live\s*session|tiny\s*desk|npr|first\s*take|colors\s*show|bbc\s*radio|capital\s*fm|concert|festival|tiktok|tik\s*tok|amapiano|circuit|afro\s*house|hardstyle|techno|dubstep|future\s*bass|slap\s*house|tech\s*house|club\s*mix|house\s*mix|trap|phonk|edm|dub|rocksteady|medley|1\s*hour|full\s*album|jazzy|lofi|lo\s*fi|pitched|chipmunk|male\s*ver|female\s*ver|male\s*pov|female\s*pov|malepov|femalepov|counter|response|balasan|answer|download|freakout|anthem|dj\s+remix|jedag\s+jedug|version\s+by|sung\s+by|sang\s+by|piano|guitar|gitar|violin|biola|ukulele|flute|suling|saxophone|angklung|fingerstyle|drum\s+cover|band\s+ver|music\s*box|lullaby|ringtone|orchestra|vers\.?)\b/i;
+      const rejectTagRe =
+        /\b(cover|covered|ai\s*cover|aicover|remix|rmx|bootleg|mashup|flip|counter|malepov|femalepov|male\s*pov|female\s*pov|karaoke|instrumental|minus\s*one|slowed|sped\s*up|speed\s*up|nightcore|8d|tiny\s*desk|concert|live\s*session|trap|dubstep|future\s*bass|hardstyle|phonk|edm|parody|tribute|reggae|koplo|unplugged|acoustic|akustik)\b/i;
       const queryRequestsVariant = rejectRe.test(`${expectedTitle} ${expectedArtist}`);
-      const parenByArtistRe = /(?:\(|\[)[^)\]]*\bby\s+([^)\]]+)(?:\)|\])/i;
+      const parenByArtistRe = /(?:\(|\[)[^)\]]*\bby\.?\s+([^)\]]+)(?:\)|\])/i;
+      const mashupPairRe = /\s-\s+.+\s+[x×]\s+.+\s-\s/i;
+      const safeParenWordsRe =
+        /\b(official|audio|lyric|lyrics|lirik|original|studio|full|mp3|hq|hd|music|video|ost|track|song|single|album|bonus|clean|explicit|radio|remaster|remastered|mv|from|movie|film|series|version|ver|feat|ft|featuring|pt|part|vol|side)\b/gi;
 
       const isSupportedTranscoding = (t: {
         url?: string;
@@ -1980,12 +1986,16 @@ async function resolveFullAudioStreams(
             const uploader = (item.user?.username || '').trim();
             const pubArtist = (item.publisher_metadata?.artist || '').trim();
             const genre = (item.genre || '').trim();
+            const tagList = (item.tag_list || '').trim();
+            const descSnippet = (item.description || '').slice(0, 240).trim();
             const durSec = Math.round(Number(item.duration || 0) / 1000);
             if (!title || item.policy === 'SNIP' || durSec < 55 || durSec > 900) return null;
 
             if (
               !queryRequestsVariant &&
-              rejectRe.test(`${title} ${uploader} ${pubArtist} ${genre}`)
+              (rejectRe.test(`${title} ${uploader} ${pubArtist} ${genre}`) ||
+                rejectTagRe.test(`${tagList} ${descSnippet}`) ||
+                mashupPairRe.test(title))
             ) {
               return null;
             }
@@ -1993,6 +2003,51 @@ async function resolveFullAudioStreams(
             const byMatch = title.match(parenByArtistRe);
             if (byMatch?.[1] && expectedArtistGroups.length > 0 && !artistMatchesExpected(byMatch[1])) {
               return null;
+            }
+
+            // Block foreign-singer titles like "Yerin Baek - Die With A Smile (Lady Gaga)" or "Yeji ITZY- Cruel Summer (by. Taylor Swift)"
+            if (expectedArtistGroups.length > 0 && targetTitleNorm) {
+              const hyphenIdx = title.search(/\s+-\s+|\s*-\s+/);
+              if (hyphenIdx >= 2) {
+                const leftPart = title.slice(0, hyphenIdx).replace(/\(.*?\)|\[.*?\]/g, ' ').trim();
+                const leftNorm = norm(leftPart);
+                const titleTokensAll = targetTitleNorm.split(' ').filter((w) => w.length >= 2);
+                const leftMatchesTitle =
+                  leftNorm.length >= 2 &&
+                  (targetTitleNorm.includes(leftNorm) ||
+                    leftNorm.includes(targetTitleNorm) ||
+                    (titleTokensAll.length > 0 &&
+                      titleTokensAll.filter((t) => leftNorm.includes(t)).length >=
+                        Math.ceil(titleTokensAll.length * 0.6)));
+                const leftMatchesArtist = leftNorm.length >= 2 && artistMatchesExpected(leftPart);
+                if (!leftMatchesTitle && !leftMatchesArtist) {
+                  return null;
+                }
+              }
+            }
+
+            // Block unexplained collaborator/remix parentheticals like "(Coopex & EBEN & Tim Moyo)"
+            if (!queryRequestsVariant) {
+              const parens = Array.from(title.matchAll(/[([]\s*([^)\]]+?)\s*[)\]]/g)).map((m) =>
+                m[1].trim()
+              );
+              for (const inner of parens) {
+                const innerNorm = norm(inner);
+                if (!innerNorm) continue;
+                const mentionsExpectedArtist = artistMatchesExpected(inner);
+                const mentionsExpectedTitle =
+                  targetTitleNorm.length >= 3 && innerNorm.includes(targetTitleNorm);
+                if (mentionsExpectedArtist || mentionsExpectedTitle) continue;
+                const leftover = innerNorm
+                  .replace(safeParenWordsRe, ' ')
+                  .replace(/\s+/g, ' ')
+                  .trim();
+                const leftoverWords = leftover.split(' ').filter((w) => w.length >= 2);
+                const hasCollabMarker = /[&/+]|\b(?:x|vs|prod|by)\b/i.test(inner);
+                if (hasCollabMarker || leftoverWords.length >= 2) {
+                  return null;
+                }
+              }
             }
 
             const pubIsJustUploader =
@@ -2060,7 +2115,14 @@ async function resolveFullAudioStreams(
             )
               ? 12
               : 0;
-            const exactTitleBonus = titleNorm === targetTitleNorm ? 12 : 0;
+            const pureTitleNoParens = norm(title.replace(/\(.*?\)|\[.*?\]/g, ' '));
+            const exactTitleBonus =
+              titleNorm === targetTitleNorm ||
+              pureTitleNoParens === targetTitleNorm ||
+              pureTitleNoParens === norm(`${expectedArtist} ${expectedTitle}`) ||
+              pureTitleNoParens === norm(`${expectedTitle} ${expectedArtist}`)
+                ? 24
+                : 0;
             const popularityBonus =
               typeof item.playback_count === 'number' && item.playback_count > 1000
                 ? Math.min(10, Math.log10(item.playback_count))
