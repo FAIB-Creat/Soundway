@@ -62,7 +62,50 @@ const ALLOWED_AUDIO_HOST_SUFFIXES = [
   '.saavncdn.com',
   '.soundcloud.cloud',
   '.sndcdn.com',
+  '.bilivideo.com',
+  '.bilivideo.cn',
+  '.biliapi.net',
+  '.mirrorakam.akamaized.net',
 ];
+
+function isBilibiliAudioHost(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  return (
+    h === 'bilivideo.com' ||
+    h.endsWith('.bilivideo.com') ||
+    h === 'bilivideo.cn' ||
+    h.endsWith('.bilivideo.cn') ||
+    h === 'biliapi.net' ||
+    h.endsWith('.biliapi.net') ||
+    h.endsWith('.mirrorakam.akamaized.net')
+  );
+}
+
+function getAudioUpstreamHeaders(target: URL, rangeHeader?: string): Record<string, string> {
+  const host = target.hostname.toLowerCase();
+  const headers: Record<string, string> = {
+    'User-Agent':
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+  };
+  if (isBilibiliAudioHost(host)) {
+    headers['Referer'] = 'https://www.bilibili.com/';
+    headers['Origin'] = 'https://www.bilibili.com';
+  } else if (
+    host.includes('soundcloud.com') ||
+    host.includes('soundcloud.cloud') ||
+    host.includes('sndcdn.com')
+  ) {
+    headers['Referer'] = 'https://soundcloud.com/';
+  } else if (host.includes('googlevideo.com')) {
+    headers['Referer'] = 'https://www.youtube.com/';
+  } else if (host.includes('saavncdn.com')) {
+    headers['Referer'] = 'https://www.jiosaavn.com/';
+  }
+  if (rangeHeader && rangeHeader.trim()) {
+    headers['Range'] = rangeHeader.trim();
+  }
+  return headers;
+}
 
 function isShortPreviewAudioUrl(rawUrl: string): boolean {
   const lower = rawUrl.toLowerCase();
@@ -142,10 +185,7 @@ async function probeAudioStreamUrl(
     let res: Response | null = null;
     for (let hop = 0; hop < 4; hop++) {
       const candidateRes = await fetch(currentTarget.toString(), {
-        headers: {
-          'User-Agent': 'Soundway/1.0',
-          Range: 'bytes=0-1023',
-        },
+        headers: getAudioUpstreamHeaders(currentTarget, 'bytes=0-1023'),
         signal: controller.signal,
         redirect: 'manual',
       });
@@ -227,6 +267,16 @@ async function probeAudioStreamUrl(
     if (Number.isFinite(totalBytes) && totalBytes > 0 && totalBytes < 4096) {
       res.body?.cancel().catch(() => {});
       return { ok: false, status: 502, contentLength: totalBytes };
+    }
+    // Reject short (~30s) progressive/DASH preview files (< 650 KB when total file size is known)
+    if (
+      (rangeTotalMatch || res.status === 200) &&
+      Number.isFinite(totalBytes) &&
+      totalBytes > 0 &&
+      totalBytes < 650_000
+    ) {
+      res.body?.cancel().catch(() => {});
+      return { ok: false, status: 422, contentLength: totalBytes };
     }
 
     // Verify at least 1 non-empty byte arrives so 0-byte stalled streams are rejected
@@ -925,6 +975,253 @@ async function resolveServerSoundCloudClientId(): Promise<string | null> {
   return inFlightServerScClientId;
 }
 
+let cachedBiliCookie = '';
+let cachedBiliCookieExpiresAt = 0;
+let biliCookieInFlight: Promise<string> | null = null;
+
+async function getBilibiliCookie(): Promise<string> {
+  if (cachedBiliCookie && Date.now() < cachedBiliCookieExpiresAt) {
+    return cachedBiliCookie;
+  }
+  if (biliCookieInFlight) return biliCookieInFlight;
+  biliCookieInFlight = (async () => {
+    try {
+      const spi = await fetchJsonWithTimeout<{ data?: { b_3?: string; b_4?: string } }>(
+        'https://api.bilibili.com/x/frontend/finger/spi',
+        3000,
+        {
+          Referer: 'https://www.bilibili.com/',
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        }
+      );
+      const b3 = spi?.data?.b_3 || '';
+      const b4 = spi?.data?.b_4 || '';
+      if (b3) {
+        cachedBiliCookie = `buvid3=${b3}; buvid4=${b4}`;
+        cachedBiliCookieExpiresAt = Date.now() + 30 * 60 * 1000;
+      }
+      return cachedBiliCookie;
+    } catch {
+      return cachedBiliCookie;
+    } finally {
+      biliCookieInFlight = null;
+    }
+  })();
+  return biliCookieInFlight;
+}
+
+function parseBiliDurationSec(raw: unknown): number {
+  if (typeof raw === 'number' && Number.isFinite(raw)) return Math.round(raw);
+  const parts = String(raw || '')
+    .trim()
+    .split(':')
+    .map((p) => Number(p));
+  if (parts.some((n) => !Number.isFinite(n) || n < 0)) return 0;
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  return 0;
+}
+
+const BILI_BAD_TITLE_RE =
+  /(鼓谱|琴谱|伴奏|卡拉|教学|教唱|翻唱|现场|舞力全开|串烧|合集|歌单|盘点|混剪|\blive\b|\bconcert\b|\bcover\b|\bremix\b|\bslowed\b|\bsped\s*up\b|\bnightcore\b|\b8d\b|\breverb\b|\bkaraoke\b|\binstrumental\b|\bdrum\b|\bpiano\b|\bguitar\b|\btutorial\b|\breaction\b|\bdance\b|\bmashup\b|\bbootleg\b|\bloop\b|\b1\s*hour\b|\bhours\b|\bcircuit\b|\bremake\b|\bteaser\b|\bsnippet\b|\bpreview\b|\bringtone\b)/i;
+
+async function resolveBilibiliStreamCandidate(
+  expectedTitle: string,
+  expectedArtist: string,
+  officialDuration: number
+): Promise<{ vid: string; urls: string[]; duration: number } | null> {
+  if (!expectedTitle) return null;
+  try {
+    const cookie = await getBilibiliCookie();
+    const normAlnum = (s: string) =>
+      (s || '')
+        .replace(/<[^>]+>/g, '')
+        .replace(/&amp;/gi, '&')
+        .replace(/&#x27;|&#39;/gi, "'")
+        .replace(/&quot;/gi, '"')
+        .normalize('NFKD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, '');
+
+    const cleanTitle = expectedTitle
+      .replace(/\(.*?\)|\[.*?\]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const targetTitleNorm = normAlnum(cleanTitle || expectedTitle);
+    if (!targetTitleNorm || targetTitleNorm.length < 2) return null;
+
+    const artistParts = expectedArtist
+      .split(/\s*(?:,|&|\bx\b|\bfeat\.?\b|\bft\.?\b|\band\b|\/)\s*/i)
+      .map((p) => normAlnum(p))
+      .filter((p) => p.length >= 2);
+
+    const requestAllowsVariant = BILI_BAD_TITLE_RE.test(`${expectedTitle} ${expectedArtist}`);
+    const ua =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+    const headers: Record<string, string> = {
+      'User-Agent': ua,
+      Referer: 'https://www.bilibili.com/',
+      ...(cookie ? { Cookie: cookie } : {}),
+    };
+
+    type BiliSearchItem = {
+      bvid?: string;
+      title?: string;
+      author?: string;
+      duration?: string | number;
+      play?: number;
+    };
+
+    const queries = Array.from(
+      new Set(
+        [
+          expectedArtist ? `${expectedArtist} ${cleanTitle} official` : `${cleanTitle} official`,
+          expectedArtist ? `${expectedArtist} ${cleanTitle}` : cleanTitle,
+        ].filter(Boolean)
+      )
+    );
+
+    const seenBvid = new Set<string>();
+    const rawItems: BiliSearchItem[] = [];
+    for (const q of queries) {
+      const searchRes = await fetchJsonWithTimeout<{ data?: { result?: BiliSearchItem[] } }>(
+        `https://api.bilibili.com/x/web-interface/search/type?search_type=video&keyword=${encodeURIComponent(
+          q
+        )}&page_size=20`,
+        3800,
+        headers
+      );
+      const batch = Array.isArray(searchRes?.data?.result) ? searchRes.data.result : [];
+      for (const it of batch) {
+        if (it?.bvid && !seenBvid.has(it.bvid)) {
+          seenBvid.add(it.bvid);
+          rawItems.push(it);
+        }
+      }
+      if (rawItems.length >= 20) break;
+    }
+
+    if (rawItems.length === 0) return null;
+
+    const scoreBili = (maxDurDiff: number) =>
+      rawItems
+        .map((it) => {
+          const bvid = it.bvid || '';
+          const titlePlain = (it.title || '').replace(/<[^>]+>/g, '').trim();
+          const authorPlain = (it.author || '').trim();
+          const durSec = parseBiliDurationSec(it.duration);
+          if (!bvid || !titlePlain || durSec < 60 || durSec > 600) return null;
+          if (!requestAllowsVariant && BILI_BAD_TITLE_RE.test(`${titlePlain} ${authorPlain}`)) {
+            return null;
+          }
+          if (officialDuration >= 60 && Math.abs(durSec - officialDuration) > maxDurDiff) {
+            return null;
+          }
+          const combinedNorm = normAlnum(`${titlePlain} ${authorPlain}`);
+          if (!combinedNorm.includes(targetTitleNorm)) return null;
+          if (artistParts.length > 0 && !artistParts.some((ap) => combinedNorm.includes(ap))) {
+            return null;
+          }
+          const titleNorm = normAlnum(titlePlain);
+          const artistHits = artistParts.filter((ap) => titleNorm.includes(ap)).length;
+          const durPenalty = officialDuration >= 60 ? Math.abs(durSec - officialDuration) * 4 : 0;
+          const hiResBonus = /hi-?res|flac|无损|官方|official/i.test(titlePlain) ? 18 : 0;
+          const mvPenalty = /\bmv\b|音乐录影带/i.test(titlePlain) ? -4 : 0;
+          const popBonus =
+            typeof it.play === 'number' && it.play > 100
+              ? Math.min(18, Math.log10(it.play) * 3)
+              : 0;
+          return {
+            bvid,
+            durSec,
+            score: artistHits * 15 + hiResBonus + mvPenalty + popBonus - durPenalty,
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => x !== null)
+        .sort((a, b) => b.score - a.score);
+
+    let ranked = scoreBili(4);
+    if (ranked.length === 0) {
+      ranked = scoreBili(8);
+    }
+
+    for (const cand of ranked.slice(0, 5)) {
+      const viewRes = await fetchJsonWithTimeout<{
+        code?: number;
+        data?: { cid?: number; duration?: number };
+      }>(
+        `https://api.bilibili.com/x/web-interface/view?bvid=${encodeURIComponent(cand.bvid)}`,
+        3000,
+        headers
+      );
+      const cid = viewRes?.data?.cid;
+      const realDur = Number(viewRes?.data?.duration || cand.durSec || 0);
+      if (!cid || realDur < 60) continue;
+      if (officialDuration >= 60 && Math.abs(realDur - officialDuration) > 10) continue;
+
+      const playRes = await fetchJsonWithTimeout<{
+        code?: number;
+        data?: {
+          dash?: {
+            audio?: Array<{
+              baseUrl?: string;
+              base_url?: string;
+              backupUrl?: string[];
+              backup_url?: string[];
+              codecs?: string;
+              bandwidth?: number;
+            }>;
+          };
+        };
+      }>(
+        `https://api.bilibili.com/x/player/playurl?bvid=${encodeURIComponent(
+          cand.bvid
+        )}&cid=${cid}&fnval=16&fourk=0`,
+        3200,
+        headers
+      );
+      const audios = Array.isArray(playRes?.data?.dash?.audio) ? playRes.data.dash.audio : [];
+      const aacAudios = audios
+        .filter((a) => !a.codecs || a.codecs.toLowerCase().startsWith('mp4a'))
+        .sort((a, b) => (b.bandwidth || 0) - (a.bandwidth || 0));
+      const candidateUrls: string[] = [];
+      for (const track of aacAudios.slice(0, 2)) {
+        const primary = (track.baseUrl || track.base_url || '').replace(/^http:\/\//i, 'https://');
+        if (primary.startsWith('https://') && isAllowedExternalAudioUrl(primary)) {
+          candidateUrls.push(primary);
+        }
+        const backups = track.backupUrl || track.backup_url || [];
+        for (const bu of backups.slice(0, 1)) {
+          const clean = (bu || '').replace(/^http:\/\//i, 'https://');
+          if (clean.startsWith('https://') && isAllowedExternalAudioUrl(clean)) {
+            candidateUrls.push(clean);
+          }
+        }
+      }
+      const uniqueUrls = Array.from(new Set(candidateUrls));
+      const verifiedUrls: string[] = [];
+      for (const u of uniqueUrls.slice(0, 3)) {
+        const probe = await probeAudioStreamUrl(u, 3200);
+        if (probe.ok) {
+          verifiedUrls.push(u);
+        }
+      }
+      if (verifiedUrls.length > 0) {
+        return {
+          vid: `bili_${cand.bvid}`,
+          urls: verifiedUrls,
+          duration: Math.round(realDur),
+        };
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 async function resolveFullAudioStreams(
   query: string,
   titleHint: string,
@@ -1424,31 +1721,35 @@ async function resolveFullAudioStreams(
       const clientId = await resolveServerSoundCloudClientId();
       if (!clientId) return null;
 
-      const data = await fetchJsonWithTimeout<{
-        collection?: Array<{
-          id?: number;
-          title?: string;
-          duration?: number;
-          policy?: string;
-          genre?: string;
-          tag_list?: string;
-          publisher_metadata?: { artist?: string };
-          user?: { username?: string; verified?: boolean };
-          media?: {
-            transcodings?: Array<{
-              url?: string;
-              snipped?: boolean;
-              preset?: string;
-              format?: { protocol?: string; mime_type?: string };
-            }>;
-          };
-        }>;
-      }>(
-        `https://api-v2.soundcloud.com/search/tracks?q=${encodeURIComponent(
-          cleanQuery
-        )}&client_id=${encodeURIComponent(clientId)}&limit=15`,
-        3200
-      );
+      const runScSearch = async (searchQ: string) =>
+        fetchJsonWithTimeout<{
+          collection?: Array<{
+            id?: number;
+            title?: string;
+            duration?: number;
+            policy?: string;
+            genre?: string;
+            tag_list?: string;
+            playback_count?: number;
+            publisher_metadata?: { artist?: string };
+            user?: { username?: string; verified?: boolean };
+            media?: {
+              transcodings?: Array<{
+                url?: string;
+                snipped?: boolean;
+                preset?: string;
+                format?: { protocol?: string; mime_type?: string };
+              }>;
+            };
+          }>;
+        }>(
+          `https://api-v2.soundcloud.com/search/tracks?q=${encodeURIComponent(
+            searchQ
+          )}&client_id=${encodeURIComponent(clientId)}&limit=25`,
+          3800
+        );
+
+      const data = await runScSearch(cleanQuery);
       const officialDur = await Promise.race([
         durPromise,
         new Promise<number>((r) => setTimeout(() => r(hintDurationRounded), 2500)),
@@ -1528,101 +1829,129 @@ async function resolveFullAudioStreams(
         return 10;
       };
 
-      const scored = items
-        .map((item) => {
-          const title = (item.title || '').trim();
-          const uploader = (item.user?.username || '').trim();
-          const pubArtist = (item.publisher_metadata?.artist || '').trim();
-          const genre = (item.genre || '').trim();
-          const durSec = Math.round(Number(item.duration || 0) / 1000);
-          if (!title || item.policy === 'SNIP' || durSec < 55 || durSec > 900) return null;
+      const scorePool = (pool: typeof items, allowCommunityUploads: boolean, maxDurDiffSec: number) =>
+        pool
+          .map((item) => {
+            const title = (item.title || '').trim();
+            const uploader = (item.user?.username || '').trim();
+            const pubArtist = (item.publisher_metadata?.artist || '').trim();
+            const genre = (item.genre || '').trim();
+            const durSec = Math.round(Number(item.duration || 0) / 1000);
+            if (!title || item.policy === 'SNIP' || durSec < 55 || durSec > 900) return null;
 
-          // Reject covers, remakes, remixes, gender-swapped versions, rock/punk/acoustic covers across title, uploader, publisher & genre
-          if (
-            !queryRequestsVariant &&
-            rejectRe.test(`${title} ${uploader} ${pubArtist} ${genre}`)
-          ) {
-            return null;
+            if (
+              !queryRequestsVariant &&
+              rejectRe.test(`${title} ${uploader} ${pubArtist} ${genre}`)
+            ) {
+              return null;
+            }
+
+            const byMatch = title.match(parenByArtistRe);
+            if (byMatch?.[1] && expectedArtistGroups.length > 0 && !artistMatchesExpected(byMatch[1])) {
+              return null;
+            }
+
+            if (pubArtist && expectedArtistGroups.length > 0 && !artistMatchesExpected(pubArtist)) {
+              return null;
+            }
+
+            const uploaderMatches = expectedArtistGroups.length > 0 && artistMatchesExpected(uploader);
+            const pubMatches = Boolean(
+              pubArtist && expectedArtistGroups.length > 0 && artistMatchesExpected(pubArtist)
+            );
+            const artistInTitle =
+              expectedArtistGroups.length > 0 && artistMatchesExpected(title);
+            const isOfficialIdentity =
+              expectedArtistGroups.length === 0 ||
+              pubMatches ||
+              (Boolean(item.user?.verified) && uploaderMatches);
+            const isCommunityMatch =
+              allowCommunityUploads && (uploaderMatches || artistInTitle);
+
+            if (!isOfficialIdentity && !isCommunityMatch) {
+              return null;
+            }
+
+            if (officialDur >= 60 && Math.abs(durSec - officialDur) > maxDurDiffSec) {
+              return null;
+            }
+
+            const combinedArtist = [pubArtist, uploader].filter(Boolean).join(' ');
+            const strictScore = scoreStrictTrackMatch(
+              expectedTitle,
+              expectedArtist,
+              title,
+              isCommunityMatch && artistInTitle ? `${expectedArtist} ${combinedArtist}` : combinedArtist
+            );
+            const minStrict = isOfficialIdentity ? 35 : 42;
+            if (strictScore < minStrict) return null;
+
+            const titleNorm = norm(title);
+            if (targetTitleNorm && !titleNorm.includes(targetTitleNorm)) {
+              const titleTokens = targetTitleNorm.split(' ').filter((w) => w.length >= 2);
+              const hits = titleTokens.filter((w) => titleNorm.includes(w)).length;
+              if (hits < titleTokens.length) return null;
+            }
+
+            const hasPlayable = Boolean(item.media?.transcodings?.some(isSupportedTranscoding));
+            if (!hasPlayable) return null;
+
+            const durPenalty = officialDur >= 60 ? Math.abs(durSec - officialDur) * 3 : 0;
+            const officialTierBonus = isOfficialIdentity ? 40 : 0;
+            const verifiedBonus = item.user?.verified ? 18 : 0;
+            const pubMatchBonus = pubMatches ? 24 : 0;
+            const uploaderMatchBonus = uploaderMatches ? 20 : 0;
+            const progressiveBonus = item.media?.transcodings?.some(
+              (t) =>
+                t.snipped !== true &&
+                t.format?.protocol === 'progressive' &&
+                (t.format?.mime_type || '').toLowerCase().includes('audio/mpeg')
+            )
+              ? 12
+              : 0;
+            const exactTitleBonus = titleNorm === targetTitleNorm ? 12 : 0;
+            const popularityBonus =
+              typeof item.playback_count === 'number' && item.playback_count > 1000
+                ? Math.min(10, Math.log10(item.playback_count))
+                : 0;
+            return {
+              item,
+              durSec,
+              score:
+                strictScore +
+                officialTierBonus +
+                verifiedBonus +
+                pubMatchBonus +
+                uploaderMatchBonus +
+                progressiveBonus +
+                exactTitleBonus +
+                popularityBonus -
+                durPenalty,
+            };
+          })
+          .filter((x): x is NonNullable<typeof x> => x !== null)
+          .sort((a, b) => b.score - a.score);
+
+      // Prefer Tier 1 verified/official ±4s, then clean community full-length ±4s, then ±10s
+      let scored = scorePool(items, false, 4);
+      if (scored.length === 0) {
+        scored = scorePool(items, true, 4);
+      }
+      if (scored.length === 0) {
+        scored = scorePool(items, true, 10);
+      }
+      if (scored.length === 0 && expectedTitle) {
+        const altQuery = expectedArtist
+          ? `${expectedTitle} ${expectedArtist} full`
+          : `${expectedTitle} full`;
+        if (altQuery.toLowerCase() !== cleanQuery.toLowerCase()) {
+          const altData = await runScSearch(altQuery);
+          const altItems = Array.isArray(altData?.collection) ? altData.collection : [];
+          if (altItems.length > 0) {
+            scored = scorePool(altItems, true, 10);
           }
-
-          // Reject parenthetical credit "(... by SomeoneElse)" when SomeoneElse doesn't match expected artist
-          const byMatch = title.match(parenByArtistRe);
-          if (byMatch?.[1] && expectedArtistGroups.length > 0 && !artistMatchesExpected(byMatch[1])) {
-            return null;
-          }
-
-          // If SoundCloud provides publisher_metadata.artist, it MUST match the real expected singer
-          if (pubArtist && expectedArtistGroups.length > 0 && !artistMatchesExpected(pubArtist)) {
-            return null;
-          }
-
-          // Require REAL official identity proof on SoundCloud so unverified fan/cover accounts
-          // (e.g., "Anarkiss" uploading "bernadya - satu bulan." or "Kharisma Silvia" uploading "Komang - Raim Laode")
-          // can NEVER slip through instead of the real singer's official YouTube - Topic / VEVO audio!
-          const uploaderMatches = expectedArtistGroups.length > 0 && artistMatchesExpected(uploader);
-          const pubMatches = Boolean(
-            pubArtist && expectedArtistGroups.length > 0 && artistMatchesExpected(pubArtist)
-          );
-          const isOfficialIdentity =
-            expectedArtistGroups.length === 0 ||
-            pubMatches ||
-            (Boolean(item.user?.verified) && uploaderMatches);
-          if (!isOfficialIdentity) {
-            return null;
-          }
-
-          // Strict studio duration check (±4s when official duration is known)
-          if (officialDur >= 60 && Math.abs(durSec - officialDur) > 4) {
-            return null;
-          }
-
-          const combinedArtist = [pubArtist, uploader].filter(Boolean).join(' ');
-          const strictScore = scoreStrictTrackMatch(
-            expectedTitle,
-            expectedArtist,
-            title,
-            combinedArtist
-          );
-          if (strictScore < 50) return null;
-
-          const titleNorm = norm(title);
-          if (targetTitleNorm && !titleNorm.includes(targetTitleNorm)) {
-            const titleTokens = targetTitleNorm.split(' ').filter((w) => w.length >= 2);
-            const hits = titleTokens.filter((w) => titleNorm.includes(w)).length;
-            if (hits < titleTokens.length) return null;
-          }
-
-          const hasPlayable = Boolean(item.media?.transcodings?.some(isSupportedTranscoding));
-          if (!hasPlayable) return null;
-
-          const durPenalty = officialDur >= 60 ? Math.abs(durSec - officialDur) * 3 : 0;
-          const verifiedBonus = item.user?.verified ? 18 : 0;
-          const pubMatchBonus = pubMatches ? 24 : 0;
-          const uploaderMatchBonus = uploaderMatches ? 20 : 0;
-          const progressiveBonus = item.media?.transcodings?.some(
-            (t) =>
-              t.snipped !== true &&
-              t.format?.protocol === 'progressive' &&
-              (t.format?.mime_type || '').toLowerCase().includes('audio/mpeg')
-          )
-            ? 12
-            : 0;
-          const exactTitleBonus = titleNorm === targetTitleNorm ? 12 : 0;
-          return {
-            item,
-            durSec,
-            score:
-              strictScore +
-              verifiedBonus +
-              pubMatchBonus +
-              uploaderMatchBonus +
-              progressiveBonus +
-              exactTitleBonus -
-              durPenalty,
-          };
-        })
-        .filter((x): x is NonNullable<typeof x> => x !== null)
-        .sort((a, b) => b.score - a.score);
+        }
+      }
 
       for (const cand of scored.slice(0, 3)) {
         const transcodings = (
@@ -1638,12 +1967,12 @@ async function resolveFullAudioStreams(
             const sep = tr.url.includes('?') ? '&' : '?';
             const resolved = await fetchJsonWithTimeout<{ url?: string }>(
               `${tr.url}${sep}client_id=${encodeURIComponent(clientId)}`,
-              2400
+              2600
             );
             const finalUrl = (resolved?.url || '').replace(/^http:\/\//i, 'https://');
             if (!finalUrl.startsWith('https://')) return '';
             if (!isAllowedExternalAudioUrl(finalUrl)) return '';
-            const probe = await probeAudioStreamUrl(finalUrl, 2400);
+            const probe = await probeAudioStreamUrl(finalUrl, 2600);
             return probe.ok ? finalUrl : '';
           })
         );
@@ -1698,10 +2027,13 @@ async function resolveFullAudioStreams(
   ]);
 
   if (!scResolvedEarly) {
-    // Wait briefly (up to 250ms) for an already-almost-done verified SoundCloud HLS match
+    const hasHealthyProxiesNow =
+      getHealthyProxyInstances(PIPED_INSTANCES).length > 0 ||
+      getHealthyProxyInstances(INVIDIOUS_INSTANCES).length > 0;
+    // Wait up to 4200ms when proxies are unavailable so SoundCloud can finish cleanly instead of returning urls:[]
     await Promise.race([
       scFastCheck,
-      new Promise<void>((r) => setTimeout(r, 250)),
+      new Promise<void>((r) => setTimeout(r, hasHealthyProxiesNow ? 1200 : 4200)),
     ]);
   }
   if (scResolvedEarly) {
@@ -1730,7 +2062,11 @@ async function resolveFullAudioStreams(
       getHealthyProxyInstances(PIPED_INSTANCES).length > 0 ||
       getHealthyProxyInstances(INVIDIOUS_INSTANCES).length > 0;
     if (!hasHealthyProxies) {
-      return scResolvedEarly;
+      if (scResolvedEarly) return scResolvedEarly;
+      return await Promise.race([
+        soundCloudPromise,
+        new Promise<null>((r) => setTimeout(() => r(null), 2000)),
+      ]);
     }
     const queue = cands
       .filter((c) => !testedVideoIds.has(c.videoId) && !rejectedVideoIds.has(c.videoId))
@@ -1835,6 +2171,22 @@ async function resolveFullAudioStreams(
     urls.push(...chosenStream.urls);
     if (chosenStream.duration > 0) {
       duration = chosenStream.duration;
+    }
+  }
+
+  // Fallback to Bilibili full-length DASH AAC when SoundCloud only has 30s SNIP (major labels) and Piped/Invidious are down
+  if (urls.length === 0 && expectedTitle) {
+    const biliWinner = await resolveBilibiliStreamCandidate(
+      expectedTitle,
+      expectedArtist,
+      officialDuration
+    );
+    if (biliWinner && biliWinner.urls.length > 0) {
+      urls.push(...biliWinner.urls);
+      duration = biliWinner.duration || officialDuration || 0;
+      if (!verifiedVideoIds.includes(biliWinner.vid)) {
+        verifiedVideoIds.push(biliWinner.vid);
+      }
     }
   }
 
@@ -3364,6 +3716,7 @@ async function startServer() {
       jiosaavnId?: string;
       deezerRank?: number;
       deezerTopPosition?: number;
+      lyricMatch?: boolean;
       storefront: 'ID' | 'US' | 'DEEZER' | 'YTMUSIC' | 'JIOSAAVN';
     };
 
@@ -3398,7 +3751,7 @@ async function startServer() {
       if (!cleanNorm || cleanNorm.length < 2) return [];
       const artistJson = await fetchJsonWithTimeout<{
         data?: Array<{ id?: number; name?: string; nb_fan?: number }>;
-      }>(`https://api.deezer.com/search/artist?q=${encodeURIComponent(q)}&limit=5`, 4500, {
+      }>(`https://api.deezer.com/search/artist?q=${encodeURIComponent(q)}&limit=5`, 1500, {
         'Accept-Language': 'en-US,en;q=0.9',
       });
       const artists = Array.isArray(artistJson?.data) ? artistJson.data : [];
@@ -3433,7 +3786,7 @@ async function startServer() {
 
       const topJson = await fetchJsonWithTimeout<{ data?: DeezerRawItem[] }>(
         `https://api.deezer.com/artist/${matched.id}/top?limit=50`,
-        4500,
+        1600,
         { 'Accept-Language': 'en-US,en;q=0.9' }
       );
       return (Array.isArray(topJson?.data) ? topJson.data : [])
@@ -3528,7 +3881,7 @@ async function startServer() {
           query: q,
           params: 'EgWKAQIIAWoKEAMQBBAJEAoQBQ%3D%3D',
         },
-        4500,
+        1800,
         {
           'X-YouTube-Client-Name': '67',
           'X-YouTube-Client-Version': '1.20241127.01.00',
@@ -3670,7 +4023,7 @@ async function startServer() {
             image?: Array<{ quality?: string; url?: string; link?: string }>;
           }>;
         };
-      }>(`https://saavn.sumit.co/api/search/songs?query=${encodeURIComponent(q)}&limit=25`, 4500);
+      }>(`https://saavn.sumit.co/api/search/songs?query=${encodeURIComponent(q)}&limit=25`, 1800);
       const rows = Array.isArray(json?.data?.results) ? json.data.results : [];
       const out: SearchApiItem[] = [];
       for (const item of rows) {
@@ -3715,30 +4068,104 @@ async function startServer() {
       return out;
     };
 
-    const [itunesIdRes, itunesUsRes, deezerRes, deezerTopRes, ytmRes, saavnRes] =
+    const fetchLrclibLyricSongs = async (): Promise<SearchApiItem[]> => {
+      try {
+        const qNorm = normalizeMatchText(q);
+        const qWords = qNorm.split(' ').filter((w) => w.length >= 2);
+        if (!qNorm || qNorm.length < 3) return [];
+        const lrcUrl = new URL('/api/search', 'https://lrclib.net');
+        lrcUrl.searchParams.set('q', q);
+        const rows = await fetchJsonWithTimeout<
+          Array<{
+            trackName?: string;
+            artistName?: string;
+            duration?: number;
+            instrumental?: boolean;
+            plainLyrics?: string;
+            syncedLyrics?: string;
+          }>
+        >(lrcUrl.toString(), 2400, { 'User-Agent': 'Soundway/1.0' });
+        if (!Array.isArray(rows) || rows.length === 0) return [];
+        const seen = new Set<string>();
+        const hits: Array<{ title: string; artist: string; dur: number; confirmed: boolean }> = [];
+        for (const row of rows) {
+          const title = decodePlain(row.trackName);
+          const artist = decodePlain(row.artistName);
+          const dur = typeof row.duration === 'number' ? Math.round(row.duration) : 0;
+          if (!title || !artist || (dur > 0 && dur < minSearchDurSec)) continue;
+          if (row.instrumental && !/\binstrumental\b/i.test(qLower)) continue;
+          if (isSearchSpam(title, artist, '')) continue;
+          const key = `${normalizeMatchText(title)}::${normalizeMatchText(artist)}`;
+          if (!key || seen.has(key)) continue;
+          seen.add(key);
+          const lyricBlob = normalizeMatchText(`${row.plainLyrics || ''} ${row.syncedLyrics || ''}`);
+          const confirmed =
+            (lyricBlob.length > 0 && lyricBlob.includes(qNorm)) ||
+            (qWords.length >= 3 &&
+              qWords.filter((w) => lyricBlob.includes(w)).length >= Math.ceil(qWords.length * 0.75)) ||
+            normalizeMatchText(title) === qNorm;
+          hits.push({ title, artist, dur, confirmed });
+          if (hits.length >= 8) break;
+        }
+        hits.sort((a, b) => Number(b.confirmed) - Number(a.confirmed));
+        const topHits = hits.slice(0, 6);
+        const enriched = await Promise.allSettled(
+          topHits.map(async (h) => {
+            const itRes = await fetchJsonWithTimeout<{ results?: ItunesRawItem[] }>(
+              `https://itunes.apple.com/search?term=${encodeURIComponent(
+                `${h.title} ${h.artist}`
+              )}&country=ID&media=music&entity=song&limit=3&lang=en_us`,
+              2200
+            );
+            const list = Array.isArray(itRes?.results) ? itRes.results : [];
+            const mapped = list
+              .map((it) => normalizeItunesItem(it, 'ID'))
+              .filter((x): x is SearchApiItem => x !== null);
+            const best =
+              mapped.find(
+                (m) => scoreStrictTrackMatch(h.title, h.artist, m.title, m.artist) >= 0
+              ) || mapped[0];
+            if (!best) return null;
+            return { ...best, lyricMatch: h.confirmed };
+          })
+        );
+        const out: SearchApiItem[] = [];
+        for (const r of enriched) {
+          if (r.status === 'fulfilled' && r.value) {
+            out.push(r.value);
+          }
+        }
+        return out;
+      } catch {
+        return [];
+      }
+    };
+
+    const [itunesIdRes, itunesUsRes, deezerRes, deezerTopRes, ytmRes, saavnRes, lrclibRes] =
       await Promise.allSettled([
         fetchJsonWithTimeout<{ results?: ItunesRawItem[] }>(
           `https://itunes.apple.com/search?term=${encodeURIComponent(
             q
           )}&country=ID&media=music&entity=song&limit=100&lang=en_us`,
-          4500
+          3400
         ),
         !wantsRegionalId
           ? fetchJsonWithTimeout<{ results?: ItunesRawItem[] }>(
               `https://itunes.apple.com/search?term=${encodeURIComponent(
                 q
               )}&country=US&media=music&entity=song&limit=100&lang=en_us`,
-              4500
+              3400
             )
           : Promise.resolve(null),
         fetchJsonWithTimeout<{ data?: DeezerRawItem[] }>(
           `https://api.deezer.com/search/track?q=${encodeURIComponent(q)}&limit=50&order=RANKING`,
-          4500,
+          1800,
           { 'Accept-Language': 'en-US,en;q=0.9' }
         ),
         fetchDeezerArtistTop(),
         fetchYtmSongs(),
         fetchJioSaavnSongs(),
+        fetchLrclibLyricSongs(),
       ]);
 
     const idItems: SearchApiItem[] =
@@ -3781,6 +4208,7 @@ async function startServer() {
 
     const ytmItems: SearchApiItem[] = ytmRes.status === 'fulfilled' ? ytmRes.value : [];
     const saavnItems: SearchApiItem[] = saavnRes.status === 'fulfilled' ? saavnRes.value : [];
+    const lrclibItems: SearchApiItem[] = lrclibRes.status === 'fulfilled' ? lrclibRes.value : [];
 
     const deezerById = new Map<string, SearchApiItem>();
     for (const item of [...deezerTopItems, ...deezerSearchItems]) {
@@ -3798,12 +4226,13 @@ async function startServer() {
     }
     const deezerItems = Array.from(deezerById.values());
 
-    const latinPool = [...deezerItems, ...usItems, ...idItems].filter(
+    const latinPool = [...lrclibItems, ...deezerItems, ...usItems, ...idItems].filter(
       (item) => !hasCjkScript(item.title) && !hasCjkScript(item.artist)
     );
 
     const queryIsLatin = !hasCjkScript(q);
     const cleanedItems = [
+      ...lrclibItems,
       ...deezerItems,
       ...idItems,
       ...usItems,
@@ -4732,6 +5161,13 @@ async function startServer() {
   app.get('/api/lyrics-sync', handleLyricsSync);
 
   // Audio stream proxy with strict host/redirect validation, HTTP Range (206) & backpressure support
+  app.options('/api/audio-proxy', (_req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Range, Content-Type');
+    res.status(204).end();
+  });
+
   app.get('/api/audio-proxy', async (req, res) => {
     const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
     const initialTarget = isAllowedExternalAudioUrl(rawUrl);
@@ -4742,7 +5178,7 @@ async function startServer() {
 
     res.setTimeout(0);
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 15000);
+    const timeout = setTimeout(() => controller.abort(), 20000);
     let clientClosed = false;
     req.on('close', () => {
       clientClosed = true;
@@ -4750,12 +5186,11 @@ async function startServer() {
     });
 
     try {
-      const headers: Record<string, string> = {
-        'User-Agent': 'Soundway/1.0',
-      };
-      if (typeof req.headers.range === 'string' && req.headers.range.trim()) {
-        headers['Range'] = req.headers.range.trim();
-      }
+      const rangeHdr =
+        typeof req.headers.range === 'string' && req.headers.range.trim()
+          ? req.headers.range.trim()
+          : undefined;
+      const headers = getAudioUpstreamHeaders(initialTarget, rangeHdr);
 
       let currentTarget: URL = initialTarget;
       let upstream: Response | null = null;
@@ -4801,6 +5236,9 @@ async function startServer() {
 
       const rawContentType = upstream.headers.get('content-type') || 'audio/mp4';
       const lowerCt = rawContentType.toLowerCase();
+      const isHlsPlaylist =
+        lowerCt.includes('mpegurl') || currentTarget.pathname.toLowerCase().includes('.m3u8');
+
       if (
         lowerCt.includes('text/html') ||
         lowerCt.includes('application/json') ||
@@ -4808,6 +5246,47 @@ async function startServer() {
       ) {
         upstream.body?.cancel().catch(() => {});
         res.status(502).json({ error: 'Upstream returned non-audio payload' });
+        return;
+      }
+
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges');
+
+      // Rewrite HLS .m3u8 playlists so init.mp4, keys, and every segment also flow through /api/audio-proxy with CORS headers
+      if (isHlsPlaylist) {
+        const playlistText = await upstream.text();
+        if (!playlistText || !playlistText.trimStart().startsWith('#EXTM3U')) {
+          res.status(502).json({ error: 'Invalid HLS playlist payload' });
+          return;
+        }
+        const wrapHlsUrl = (rawRef: string): string => {
+          try {
+            const abs = new URL(rawRef.trim(), currentTarget).toString();
+            if (!isAllowedExternalAudioUrl(abs)) return '';
+            return `/api/audio-proxy?url=${encodeURIComponent(abs)}`;
+          } catch {
+            return '';
+          }
+        };
+        const rewritten = playlistText
+          .split(/\r?\n/)
+          .map((line) => {
+            const trimmed = line.trim();
+            if (!trimmed) return line;
+            if (trimmed.startsWith('#')) {
+              return line.replace(/URI="([^"]+)"/g, (_match, ref: string) => {
+                const proxied = wrapHlsUrl(ref);
+                return proxied ? `URI="${proxied}"` : _match;
+              });
+            }
+            const proxiedSeg = wrapHlsUrl(trimmed);
+            return proxiedSeg || line;
+          })
+          .join('\n');
+
+        res.setHeader('Cache-Control', 'private, max-age=120');
+        res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
+        res.status(200).send(rewritten);
         return;
       }
 
@@ -4819,10 +5298,12 @@ async function startServer() {
         return;
       }
 
-      res.setHeader('Access-Control-Allow-Origin', '*');
-      res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges');
+      const responseContentType =
+        isBilibiliAudioHost(currentTarget.hostname) && lowerCt.startsWith('video/mp4')
+          ? 'audio/mp4'
+          : rawContentType;
       res.setHeader('Cache-Control', 'private, max-age=300');
-      res.setHeader('Content-Type', rawContentType);
+      res.setHeader('Content-Type', responseContentType);
       res.setHeader('Accept-Ranges', 'bytes');
       if (contentLength) res.setHeader('Content-Length', contentLength);
       if (contentRange) res.setHeader('Content-Range', contentRange);

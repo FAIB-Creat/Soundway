@@ -51,13 +51,24 @@ function isPreviewAudioUrl(url: string): boolean {
 
 function isHlsStreamUrl(url: string): boolean {
   if (!url) return false;
-  const lower = url.toLowerCase();
+  let target = url;
+  if (target.includes('/api/audio-proxy') && target.includes('url=')) {
+    try {
+      const idx = target.indexOf('url=');
+      const rawParam = target.slice(idx + 4).split('&')[0];
+      target = decodeURIComponent(rawParam);
+    } catch {
+      // keep raw url
+    }
+  }
+  const lower = target.toLowerCase();
   return (
     lower.includes('.m3u8') ||
     lower.includes('manifest/hls') ||
     lower.includes('hls_playlist') ||
     lower.includes('/stream/hls') ||
-    lower.includes('media-streaming.soundcloud.cloud')
+    lower.includes('media-streaming.soundcloud.cloud') ||
+    (lower.includes('sndcdn.com') && lower.includes('hls'))
   );
 }
 
@@ -882,9 +893,10 @@ class SoundclubAudioEngine {
       if (
         Number.isFinite(el.duration) &&
         el.duration > 0 &&
-        el.duration <= 60
+        (el.duration <= 60 ||
+          (this.officialDurationSec >= 90 && el.duration < this.officialDurationSec * 0.6))
       ) {
-        this.lastStreamErrorReason = `Stream preview ditolak (${Math.round(el.duration)}s <= 60s)`;
+        this.lastStreamErrorReason = `Stream preview ditolak (${Math.round(el.duration)}s)`;
         this.handleStreamError(slot.activeToken, slot.resumeAtSec);
         return;
       }
@@ -960,10 +972,11 @@ class SoundclubAudioEngine {
       if (
         Number.isFinite(el.duration) &&
         el.duration > 0 &&
-        el.duration <= 60
+        (el.duration <= 60 ||
+          (this.officialDurationSec >= 90 && el.duration < this.officialDurationSec * 0.6))
       ) {
         slot.awaitingMetadataIntroCheck = false;
-        this.lastStreamErrorReason = `Stream preview ditolak (${Math.round(el.duration)}s <= 60s)`;
+        this.lastStreamErrorReason = `Stream preview ditolak (${Math.round(el.duration)}s)`;
         this.handleStreamError(slot.activeToken, slot.resumeAtSec);
         return;
       }
@@ -1116,8 +1129,29 @@ class SoundclubAudioEngine {
       if (this.userIntentPlay && this.wantsPlay && !el.ended && Boolean(slot.loadedStreamUrl || el.getAttribute('src'))) {
         if (!slot.awaitingMetadataIntroCheck && !this.isFadingOutForEnd) {
           if (el.readyState < 3) {
+            const pausedToken = slot.activeToken;
             this.state.isLoading = true;
             this.emit();
+            const onReadyToResume = () => {
+              el.removeEventListener('canplay', onReadyToResume);
+              if (
+                slot.activeToken !== pausedToken ||
+                this.activePlaybackToken !== pausedToken ||
+                this.activeBackend !== 'html_audio' ||
+                this.activeChannelId !== id ||
+                !this.userIntentPlay ||
+                !this.wantsPlay ||
+                this.isFadingOutForEnd ||
+                el.ended
+              ) {
+                return;
+              }
+              if (this.ctx && (this.ctx.state === 'suspended' || (this.ctx.state as string) === 'interrupted')) {
+                this.ctx.resume().catch(() => {});
+              }
+              el.play().catch(() => {});
+            };
+            el.addEventListener('canplay', onReadyToResume, { once: true });
             return;
           }
           if (this.ctx && (this.ctx.state === 'suspended' || (this.ctx.state as string) === 'interrupted')) {
@@ -2548,9 +2582,30 @@ class SoundclubAudioEngine {
         urls.push(raw);
         continue;
       }
-      urls.push(raw);
-      if (canProxy && raw.startsWith('https://')) {
-        urls.push(`/api/audio-proxy?url=${encodeURIComponent(raw)}`);
+      const lowerRaw = raw.toLowerCase();
+      const preferProxyFirst =
+        canProxy &&
+        raw.startsWith('https://') &&
+        (lowerRaw.includes('media-streaming.soundcloud.cloud') ||
+          lowerRaw.includes('sndcdn.com') ||
+          lowerRaw.includes('bilivideo.com') ||
+          lowerRaw.includes('bilivideo.cn') ||
+          lowerRaw.includes('biliapi.net') ||
+          lowerRaw.includes('mirrorakam.akamaized.net') ||
+          lowerRaw.includes('.m3u8'));
+      const proxiedUrl =
+        canProxy && raw.startsWith('https://')
+          ? `/api/audio-proxy?url=${encodeURIComponent(raw)}`
+          : null;
+
+      if (preferProxyFirst && proxiedUrl) {
+        urls.push(proxiedUrl);
+        urls.push(raw);
+      } else {
+        urls.push(raw);
+        if (proxiedUrl) {
+          urls.push(proxiedUrl);
+        }
       }
     }
 
@@ -4198,6 +4253,8 @@ class SoundclubAudioEngine {
     delayMs = 2500
   ): void {
     this.clearStallWatchdog();
+    const isHidden = typeof document !== 'undefined' && document.hidden;
+    const effectiveDelay = isHidden ? Math.max(delayMs, 9500) : delayMs;
     this.stallWatchdogTimer = window.setTimeout(() => {
       this.stallWatchdogTimer = null;
       if (token !== this.activePlaybackToken || (!this.wantsPlay && !this.userIntentPlay)) return;
@@ -4209,7 +4266,7 @@ class SoundclubAudioEngine {
         const resumeSec = Math.max(curNow, slot.resumeAtSec || 0, timeAtStall);
         void this.reconnectStreamAtPosition(token, resumeSec);
       }
-    }, delayMs);
+    }, effectiveDelay);
   }
 
   private async reconnectStreamAtPosition(token: number, resumeSec: number): Promise<void> {
@@ -4364,8 +4421,14 @@ class SoundclubAudioEngine {
               enableWorker: true,
               lowLatencyMode: false,
               startFragPrefetch: true,
-              maxBufferLength: 18,
-              maxMaxBufferLength: 45,
+              maxBufferLength: 30,
+              maxMaxBufferLength: 90,
+              manifestLoadingMaxRetry: 3,
+              levelLoadingMaxRetry: 3,
+              fragLoadingMaxRetry: 4,
+              manifestLoadingTimeOut: 12000,
+              levelLoadingTimeOut: 12000,
+              fragLoadingTimeOut: 15000,
             });
             let networkRecoveryAttempts = 0;
             let mediaRecoveryAttempts = 0;
@@ -4383,12 +4446,12 @@ class SoundclubAudioEngine {
             });
             hls.on(Hls.Events.ERROR, (_evt, data) => {
               if (!data?.fatal || slot.activeToken !== token) return;
-              if (data.type === Hls.ErrorTypes.NETWORK_ERROR && networkRecoveryAttempts < 1) {
+              if (data.type === Hls.ErrorTypes.NETWORK_ERROR && networkRecoveryAttempts < 3) {
                 networkRecoveryAttempts += 1;
                 hls.startLoad();
                 return;
               }
-              if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRecoveryAttempts < 1) {
+              if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRecoveryAttempts < 2) {
                 mediaRecoveryAttempts += 1;
                 hls.recoverMediaError();
                 return;
@@ -4487,7 +4550,7 @@ class SoundclubAudioEngine {
 
       // Call play() immediately to preserve user-gesture continuity and avoid readyState deadlocks.
       this.state.isLoading = true;
-      this.scheduleStallReconnectWatchdog(token, slot.resumeAtSec, 4500);
+      this.scheduleStallReconnectWatchdog(token, slot.resumeAtSec, 5500);
       this.emit();
       await el.play();
       if (token !== this.activePlaybackToken) {
@@ -4505,7 +4568,7 @@ class SoundclubAudioEngine {
       if (token !== this.activePlaybackToken) return;
       if (err instanceof DOMException && err.name === 'AbortError' && !slot.el.error) {
         this.state.isLoading = true;
-        this.scheduleStallReconnectWatchdog(token, slot.resumeAtSec, 4500);
+        this.scheduleStallReconnectWatchdog(token, slot.resumeAtSec, 5500);
         this.emit();
         return;
       }
@@ -5077,6 +5140,13 @@ class SoundclubAudioEngine {
 
     if (this.activeBackend === 'html_audio') {
       const slot = this.channels[this.activeChannelId];
+      const isDocHidden = typeof document !== 'undefined' && document.hidden;
+      if (
+        !isNativeAndroidPlatform() &&
+        (isDocHidden || this.state.isLoading || !slot || slot.el.paused)
+      ) {
+        this.startSilentKeepAliveAudio();
+      }
       if (
         slot &&
         slot.activeToken === this.activePlaybackToken &&

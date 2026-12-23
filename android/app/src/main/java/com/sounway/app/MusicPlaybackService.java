@@ -786,7 +786,7 @@ public class MusicPlaybackService extends Service {
     private static final long ADVANCE_TIMEOUT_MS = 2500L;
     private static final long STALL_RECOVERY_TIMEOUT_MS = 4500L;
     private static final long EMPTY_QUEUE_HOLD_TIMEOUT_MS = 12000L;
-    private static final long WAKE_LOCK_TIMEOUT_MS = 15L * 60L * 1000L;
+    private static final long WAKE_LOCK_TIMEOUT_MS = 60L * 60L * 1000L;
     private static final int MAX_CONSECUTIVE_ERROR_SKIPS = 3;
     private static final long USER_TOGGLE_LOCK_MS = 800L;
     private static final long OUTGOING_FADE_MS = 140L;
@@ -1552,7 +1552,8 @@ public class MusicPlaybackService extends Service {
                     stalledDurationMs += elapsedDelta;
                 }
 
-                if (stalledDurationMs >= STALL_RECOVERY_TIMEOUT_MS) {
+                long stallLimitMs = isScreenOff ? 9500L : STALL_RECOVERY_TIMEOUT_MS;
+                if (stalledDurationMs >= stallLimitMs) {
                     stalledDurationMs = 0L;
                     playbackState = PlaybackState.BUFFERING;
                     isBuffering = true;
@@ -4880,8 +4881,11 @@ public class MusicPlaybackService extends Service {
                 headers.put("Referer", "https://www.youtube.com/");
             } else if (streamUrl.contains("saavncdn.com") || streamUrl.contains("jiosaavn.com")) {
                 headers.put("Referer", "https://www.jiosaavn.com/");
-            } else if (streamUrl.contains("sndcdn.com") || streamUrl.contains("soundcloud.com")) {
+            } else if (streamUrl.contains("sndcdn.com") || streamUrl.contains("soundcloud.com") || streamUrl.contains("soundcloud.cloud")) {
                 headers.put("Referer", "https://soundcloud.com/");
+            } else if (streamUrl.contains("bilivideo.com") || streamUrl.contains("bilivideo.cn") || streamUrl.contains("biliapi.net") || streamUrl.contains("mirrorakam.akamaized.net")) {
+                headers.put("Referer", "https://www.bilibili.com/");
+                headers.put("Origin", "https://www.bilibili.com");
             } else if (streamUrl.contains("music.163.com") || streamUrl.contains("126.net")) {
                 headers.put("Referer", "https://music.163.com/");
             }

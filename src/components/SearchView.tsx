@@ -170,8 +170,8 @@ export const SearchView = memo(function SearchView({
             }}
             onFocus={() => setFocused(true)}
             onBlur={() => setFocused(false)}
-            placeholder="Yuk cari lagu atau artis..."
-            aria-label="Yuk cari lagu atau artis"
+            placeholder="Cari judul lagu, artis, atau potongan lirik..."
+            aria-label="Cari judul lagu, artis, atau potongan lirik"
             style={{
               borderColor: focused ? 'var(--accent-border)' : 'transparent',
             }}

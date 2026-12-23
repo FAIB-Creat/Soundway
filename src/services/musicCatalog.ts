@@ -6028,6 +6028,7 @@ function writeCachedSearchResults(cacheKey: string, tracks: Track[]): void {
 
 interface ServerSearchTrack extends Track {
   storefront?: 'ID' | 'US' | 'DEEZER' | 'YTMUSIC' | 'JIOSAAVN';
+  lyricMatch?: boolean;
 }
 
 async function fetchServerCatalogSearch(
@@ -6039,10 +6040,11 @@ async function fetchServerCatalogSearch(
   deezerTracks: Track[];
   ytMusicTracks: Track[];
   jiosaavnTracks: Track[];
+  lyricMatchKeys: string[];
 } | null> {
   if (!isWebServerOrigin()) return null;
   try {
-    const res = await fetchWithTimeout(`/api/search?q=${encodeURIComponent(term)}`, 5200, externalSignal);
+    const res = await fetchWithTimeout(`/api/search?q=${encodeURIComponent(term)}`, 8500, externalSignal);
     if (!res.ok) return null;
     const json = (await res.json()) as { items?: ServerSearchTrack[] };
     const items = Array.isArray(json.items) ? json.items : [];
@@ -6053,6 +6055,7 @@ async function fetchServerCatalogSearch(
     const deezerTracks: Track[] = [];
     const ytMusicTracks: Track[] = [];
     const jiosaavnTracks: Track[] = [];
+    const lyricMatchKeys: string[] = [];
 
     for (const item of items) {
       if (!item.id || !item.title || !item.artworkUrl) continue;
@@ -6085,6 +6088,10 @@ async function fetchServerCatalogSearch(
           : {}),
         ...(typeof item.sourceCount === 'number' ? { sourceCount: item.sourceCount } : {}),
       };
+      if (item.lyricMatch) {
+        const dk = buildTrackDedupeKey(cleanTrack.title, cleanTrack.artist);
+        if (dk) lyricMatchKeys.push(dk);
+      }
       if (item.storefront === 'DEEZER' || item.source === 'deezer') {
         deezerTracks.push(cleanTrack);
       } else if (item.storefront === 'YTMUSIC' || item.source === 'piped') {
@@ -6098,9 +6105,10 @@ async function fetchServerCatalogSearch(
       }
     }
 
-    return { idTracks, usTracks, deezerTracks, ytMusicTracks, jiosaavnTracks };
+    return { idTracks, usTracks, deezerTracks, ytMusicTracks, jiosaavnTracks, lyricMatchKeys };
   } catch (err) {
-    if (err instanceof DOMException && err.name === 'AbortError') throw err;
+    // Only rethrow when the caller cancelled this search; internal timeouts must fall back gracefully
+    if (externalSignal?.aborted) throw err;
     return null;
   }
 }
@@ -6220,7 +6228,11 @@ export async function searchAllCatalogs(
     const neteaseHits = neteaseRes.status === 'fulfilled' ? neteaseRes.value : [];
     const lastFmMatches = lastFmRes.status === 'fulfilled' ? lastFmRes.value : [];
 
-    const lyricMatchKeys = new Set<string>();
+    const lyricMatchKeys = new Set<string>(
+      serverSearchRes.status === 'fulfilled' && serverSearchRes.value
+        ? serverSearchRes.value.lyricMatchKeys
+        : []
+    );
     const combinedLyricHits: LyricSnippetTrackHit[] = [];
     const seenLyricKeys = new Set<string>();
     for (const hit of [...lrclibHits, ...neteaseHits]) {
@@ -6516,7 +6528,7 @@ async function resolveTrackInternal(
       if (track.source === 'piped' && !track.artist && track.pipedVideoId) {
         params.set('videoId', track.pipedVideoId);
       }
-      const res = await fetchWithTimeout(`/api/stream?${params.toString()}`, 5500, signal);
+      const res = await fetchWithTimeout(`/api/stream?${params.toString()}`, 10500, signal);
       if (res.ok) {
         const json = (await res.json()) as {
           urls?: string[];

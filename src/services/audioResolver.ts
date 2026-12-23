@@ -3258,7 +3258,7 @@ async function resolveFromSoundCloud(
     }>(
       `https://api-v2.soundcloud.com/search/tracks?q=${encodeURIComponent(
         searchTerm
-      )}&client_id=${encodeURIComponent(clientId)}&limit=15`,
+      )}&client_id=${encodeURIComponent(clientId)}&limit=25`,
       PATH_STEP_TIMEOUT_MS,
       scHeaders,
       opts?.signal
@@ -3299,145 +3299,170 @@ async function resolveFromSoundCloud(
     const scQueryWantsVariant = scRejectRe.test(`${requestedTitle} ${opts?.expectedArtist || ''}`);
     const scParenByRe = /(?:\(|\[)[^)\]]*\bby\s+([^)\]]+)(?:\)|\])/i;
 
-    const candidates = items
-      .map((item) => {
-        const durMs = Number(item.duration || 0);
-        const durSec = Math.round(durMs / 1000);
-        const channelName = item.user?.username || '';
-        const pubArtist = (item.publisher_metadata?.artist || '').trim();
-        const genre = (item.genre || '').trim();
-        const combinedArtist = [pubArtist, channelName].filter(Boolean).join(' ');
-        const titleStr = (item.title || '').trim();
-        const meta = `${titleStr} ${combinedArtist}`.toLowerCase();
-        const rejectedByVariant =
-          !scQueryWantsVariant &&
-          scRejectRe.test(`${titleStr} ${channelName} ${pubArtist} ${genre}`);
-        const byMatch = titleStr.match(scParenByRe);
-        const rejectedByParenCredit = Boolean(
-          byMatch?.[1] && expectedArtistGroups.length > 0 && !artistMatchesSc(byMatch[1])
-        );
-        const rejectedByPublisher = Boolean(
-          pubArtist && expectedArtistGroups.length > 0 && !artistMatchesSc(pubArtist)
-        );
-        const uploaderMatches = expectedArtistGroups.length > 0 && artistMatchesSc(channelName);
-        const pubMatches = Boolean(
-          pubArtist && expectedArtistGroups.length > 0 && artistMatchesSc(pubArtist)
-        );
-        const rejectedByUnverified =
-          expectedArtistGroups.length > 0 &&
-          !pubMatches &&
-          !(Boolean(item.user?.verified) && uploaderMatches);
-        const expectedDur =
-          typeof opts?.expectedDurationSec === 'number' && opts.expectedDurationSec >= 60
-            ? Math.round(opts.expectedDurationSec)
-            : 0;
-        const rejectedByDur = expectedDur >= 60 && Math.abs(durSec - expectedDur) > 4;
-        let matchedTokens = 0;
-        for (const tok of queryTokens) {
-          if (meta.includes(tok)) matchedTokens += 1;
-        }
-        const officialScore = evaluateOfficialArtistAndCover(
-          titleStr,
-          combinedArtist,
-          requestedTitle,
-          opts?.expectedArtist,
-          opts?.category,
-          true,
-          false
-        );
-        const hasSupportedStream = Boolean(
-          item.media?.transcodings?.some((t) => {
-            if (!t?.url || t.snipped) return false;
-            const proto = (t.format?.protocol || '').toLowerCase();
-            const mime = (t.format?.mime_type || '').toLowerCase();
-            const u = t.url.toLowerCase();
-            if (u.includes('/preview') || u.includes('snip')) return false;
-            if (proto === 'progressive' && mime.includes('audio/mpeg')) return true;
-            if (proto === 'hls' && (mime.includes('audio/mp4') || mime.includes('audio/mpeg'))) {
-              return true;
-            }
-            return false;
-          })
-        );
-        const hasProgressive = Boolean(
-          item.media?.transcodings?.some(
-            (t) =>
-              t?.url &&
-              !t.snipped &&
-              t.format?.protocol === 'progressive' &&
-              (t.format?.mime_type || '').toLowerCase().includes('audio/mpeg') &&
-              !t.url.toLowerCase().includes('/preview') &&
-              !t.url.toLowerCase().includes('snip') &&
-              !t.url.toLowerCase().includes('hls')
-          )
-        );
-        const durBonus =
-          expectedDur >= 60 && durSec >= MIN_FULL_TRACK_DURATION_SEC
-            ? Math.max(0, 20 - Math.abs(durSec - expectedDur) * 3)
-            : 0;
-        const pubBonus = pubMatches ? 24 : 0;
-        const verifiedBonus = item.user?.verified ? 14 : 0;
-        return {
-          item,
-          durMs,
-          durSec,
-          hasSupportedStream,
-          hasProgressive,
-          rejectedByVariant,
-          rejectedByParenCredit,
-          rejectedByPublisher,
-          rejectedByUnverified,
-          rejectedByDur,
-          matchedTokens,
-          officialScore,
-          score:
-            officialScore +
-            matchedTokens * 10 +
-            (hasProgressive ? 25 : 0) +
-            pubBonus +
-            verifiedBonus +
-            durBonus,
-        };
-      })
-      .filter(
-        (c) =>
-          c.hasSupportedStream &&
-          !c.rejectedByVariant &&
-          !c.rejectedByParenCredit &&
-          !c.rejectedByPublisher &&
-          !c.rejectedByUnverified &&
-          !c.rejectedByDur &&
-          c.item.policy !== 'SNIP' &&
-          c.durMs >= MIN_FULL_TRACK_DURATION_MS &&
-          c.officialScore >= 0 &&
-          c.durSec >= MIN_FULL_TRACK_DURATION_SEC &&
-          verifyResolvedTrackIdentity(
-            {
-              trackId: opts?.trackId,
-              expectedTitle: requestedTitle,
-              expectedArtist: opts?.expectedArtist,
-              expectedDurationSec: opts?.expectedDurationSec,
-              category: opts?.category,
-              formatMode: opts?.formatMode,
-            },
-            {
-              title: c.item.title || '',
-              artist: (c.item.publisher_metadata?.artist || c.item.user?.username || '').trim(),
-              durationSec: c.durSec,
-              formatMode: getCanonicalFormatMode(
-                c.item.title || '',
-                c.item.user?.username || '',
-                opts?.category
-              ),
-            },
-            {
-              allowOfficialMvFallback: false,
-              requireCandidateMeta: true,
-              allowArtistInTitleFallback: true,
-            }
-          )
-      )
-      .sort((a, b) => b.score - a.score);
+    const buildScoredCandidates = (allowCommunity: boolean, maxDurDiffSec: number) =>
+      items
+        .map((item) => {
+          const durMs = Number(item.duration || 0);
+          const durSec = Math.round(durMs / 1000);
+          const channelName = item.user?.username || '';
+          const pubArtist = (item.publisher_metadata?.artist || '').trim();
+          const genre = (item.genre || '').trim();
+          const combinedArtist = [pubArtist, channelName].filter(Boolean).join(' ');
+          const titleStr = (item.title || '').trim();
+          const meta = `${titleStr} ${combinedArtist}`.toLowerCase();
+          const rejectedByVariant =
+            !scQueryWantsVariant &&
+            scRejectRe.test(`${titleStr} ${channelName} ${pubArtist} ${genre}`);
+          const byMatch = titleStr.match(scParenByRe);
+          const rejectedByParenCredit = Boolean(
+            byMatch?.[1] && expectedArtistGroups.length > 0 && !artistMatchesSc(byMatch[1])
+          );
+          const rejectedByPublisher = Boolean(
+            pubArtist && expectedArtistGroups.length > 0 && !artistMatchesSc(pubArtist)
+          );
+          const uploaderMatches = expectedArtistGroups.length > 0 && artistMatchesSc(channelName);
+          const pubMatches = Boolean(
+            pubArtist && expectedArtistGroups.length > 0 && artistMatchesSc(pubArtist)
+          );
+          const artistInTitle =
+            expectedArtistGroups.length > 0 && artistMatchesSc(titleStr);
+          const isOfficialIdentity =
+            expectedArtistGroups.length === 0 ||
+            pubMatches ||
+            (Boolean(item.user?.verified) && uploaderMatches);
+          const isCommunityMatch =
+            allowCommunity && (uploaderMatches || artistInTitle);
+          const rejectedByUnverified = !isOfficialIdentity && !isCommunityMatch;
+          const expectedDur =
+            typeof opts?.expectedDurationSec === 'number' && opts.expectedDurationSec >= 60
+              ? Math.round(opts.expectedDurationSec)
+              : 0;
+          const rejectedByDur = expectedDur >= 60 && Math.abs(durSec - expectedDur) > maxDurDiffSec;
+          let matchedTokens = 0;
+          for (const tok of queryTokens) {
+            if (meta.includes(tok)) matchedTokens += 1;
+          }
+          const evalArtist =
+            isCommunityMatch && artistInTitle && opts?.expectedArtist
+              ? `${opts.expectedArtist} ${combinedArtist}`
+              : combinedArtist;
+          const officialScore = evaluateOfficialArtistAndCover(
+            titleStr,
+            evalArtist,
+            requestedTitle,
+            opts?.expectedArtist,
+            opts?.category,
+            true,
+            false
+          );
+          const hasSupportedStream = Boolean(
+            item.media?.transcodings?.some((t) => {
+              if (!t?.url || t.snipped) return false;
+              const proto = (t.format?.protocol || '').toLowerCase();
+              const mime = (t.format?.mime_type || '').toLowerCase();
+              const u = t.url.toLowerCase();
+              if (u.includes('/preview') || u.includes('snip')) return false;
+              if (proto === 'progressive' && mime.includes('audio/mpeg')) return true;
+              if (proto === 'hls' && (mime.includes('audio/mp4') || mime.includes('audio/mpeg'))) {
+                return true;
+              }
+              return false;
+            })
+          );
+          const hasProgressive = Boolean(
+            item.media?.transcodings?.some(
+              (t) =>
+                t?.url &&
+                !t.snipped &&
+                t.format?.protocol === 'progressive' &&
+                (t.format?.mime_type || '').toLowerCase().includes('audio/mpeg') &&
+                !t.url.toLowerCase().includes('/preview') &&
+                !t.url.toLowerCase().includes('snip') &&
+                !t.url.toLowerCase().includes('hls')
+            )
+          );
+          const durBonus =
+            expectedDur >= 60 && durSec >= MIN_FULL_TRACK_DURATION_SEC
+              ? Math.max(0, 20 - Math.abs(durSec - expectedDur) * 3)
+              : 0;
+          const officialTierBonus = isOfficialIdentity ? 40 : 0;
+          const pubBonus = pubMatches ? 24 : 0;
+          const verifiedBonus = item.user?.verified ? 14 : 0;
+          const popularityBonus =
+            typeof item.playback_count === 'number' && item.playback_count > 1000
+              ? Math.min(10, Math.log10(item.playback_count))
+              : 0;
+          return {
+            item,
+            durMs,
+            durSec,
+            hasSupportedStream,
+            hasProgressive,
+            rejectedByVariant,
+            rejectedByParenCredit,
+            rejectedByPublisher,
+            rejectedByUnverified,
+            rejectedByDur,
+            matchedTokens,
+            officialScore,
+            score:
+              officialScore +
+              matchedTokens * 10 +
+              (hasProgressive ? 25 : 0) +
+              officialTierBonus +
+              pubBonus +
+              verifiedBonus +
+              durBonus +
+              popularityBonus,
+          };
+        })
+        .filter(
+          (c) =>
+            c.hasSupportedStream &&
+            !c.rejectedByVariant &&
+            !c.rejectedByParenCredit &&
+            !c.rejectedByPublisher &&
+            !c.rejectedByUnverified &&
+            !c.rejectedByDur &&
+            c.item.policy !== 'SNIP' &&
+            c.durMs >= MIN_FULL_TRACK_DURATION_MS &&
+            c.officialScore >= 0 &&
+            c.durSec >= MIN_FULL_TRACK_DURATION_SEC &&
+            verifyResolvedTrackIdentity(
+              {
+                trackId: opts?.trackId,
+                expectedTitle: requestedTitle,
+                expectedArtist: opts?.expectedArtist,
+                expectedDurationSec: opts?.expectedDurationSec,
+                category: opts?.category,
+                formatMode: opts?.formatMode,
+              },
+              {
+                title: c.item.title || '',
+                artist: (c.item.publisher_metadata?.artist || c.item.user?.username || '').trim(),
+                durationSec: c.durSec,
+                formatMode: getCanonicalFormatMode(
+                  c.item.title || '',
+                  c.item.user?.username || '',
+                  opts?.category
+                ),
+              },
+              {
+                allowOfficialMvFallback: false,
+                requireCandidateMeta: true,
+                allowArtistInTitleFallback: true,
+              }
+            )
+        )
+        .sort((a, b) => b.score - a.score);
+
+    let candidates = buildScoredCandidates(false, 4);
+    if (candidates.length === 0) {
+      candidates = buildScoredCandidates(true, 4);
+    }
+    if (candidates.length === 0) {
+      candidates = buildScoredCandidates(true, 10);
+    }
 
     const collectedProgressiveUrls: string[] = [];
     let bestCand: (typeof candidates)[number] | null = null;
