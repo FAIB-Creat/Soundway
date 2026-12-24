@@ -780,11 +780,11 @@ public class MusicPlaybackService extends Service {
     private final Object audioCacheWriteLock = new Object();
     private final Object artCacheWriteLock = new Object();
 
-    private static final long PREPARE_TIMEOUT_MS = 5000L;
-    private static final long PREPARE_TIMEOUT_FIRST_CANDIDATE_MS = 3500L;
-    private static final long PREPARE_TIMEOUT_FINAL_CANDIDATE_MS = 5500L;
-    private static final long ADVANCE_TIMEOUT_MS = 2500L;
-    private static final long STALL_RECOVERY_TIMEOUT_MS = 4500L;
+    private static final long PREPARE_TIMEOUT_MS = 12000L;
+    private static final long PREPARE_TIMEOUT_FIRST_CANDIDATE_MS = 8500L;
+    private static final long PREPARE_TIMEOUT_FINAL_CANDIDATE_MS = 13000L;
+    private static final long ADVANCE_TIMEOUT_MS = 3500L;
+    private static final long STALL_RECOVERY_TIMEOUT_MS = 7500L;
     private static final long EMPTY_QUEUE_HOLD_TIMEOUT_MS = 12000L;
     private static final long WAKE_LOCK_TIMEOUT_MS = 60L * 60L * 1000L;
     private static final int MAX_CONSECUTIVE_ERROR_SKIPS = 3;
@@ -1512,10 +1512,14 @@ public class MusicPlaybackService extends Service {
                         updateMediaSessionAndNotification();
                         updateOutsideAppOverlay();
                     }
-                    if (posAdvanced) {
-                        if (wakeLock != null && !wakeLock.isHeld() && playbackWanted && !userExplicitlyPaused) {
+                    if (playbackWanted && !userExplicitlyPaused) {
+                        if (wakeLock != null && !wakeLock.isHeld()) {
+                            acquireLocks();
+                        } else if (isScreenOff && wifiLock != null && isWifiNetworkActive() && !wifiLock.isHeld()) {
                             acquireLocks();
                         }
+                    }
+                    if (posAdvanced) {
                         if (isScreenOff) {
                             if (playbackWanted && !userExplicitlyPaused) {
                                 acquireLocks();
@@ -1552,7 +1556,7 @@ public class MusicPlaybackService extends Service {
                     stalledDurationMs += elapsedDelta;
                 }
 
-                long stallLimitMs = isScreenOff ? 9500L : STALL_RECOVERY_TIMEOUT_MS;
+                long stallLimitMs = isScreenOff ? 18000L : STALL_RECOVERY_TIMEOUT_MS;
                 if (stalledDurationMs >= stallLimitMs) {
                     stalledDurationMs = 0L;
                     playbackState = PlaybackState.BUFFERING;
@@ -1756,7 +1760,7 @@ public class MusicPlaybackService extends Service {
                         cancelAutoCollapseTimer();
                         stopGameWatchdog();
                         removeOutsideAppOverlay();
-                        if (playbackWanted && !userExplicitlyPaused) {
+                        if ((playbackWanted || isPlaying || isLoading || isTransitioning || waitingForNetwork) && !userExplicitlyPaused) {
                             acquireLocks();
                             if (!foregroundStarted) {
                                 ensureForegroundStarted();
@@ -4940,6 +4944,8 @@ public class MusicPlaybackService extends Service {
                 headers.put("Origin", "https://www.bilibili.com");
             } else if (streamUrl.contains("music.163.com") || streamUrl.contains("126.net")) {
                 headers.put("Referer", "https://music.163.com/");
+            } else if (streamUrl.contains("audius.co")) {
+                headers.remove("Referer");
             }
             boolean hasExplicitYtClient =
                 streamUrl.contains("c=ANDROID_VR")
@@ -5061,16 +5067,30 @@ public class MusicPlaybackService extends Service {
                                 return;
                             }
                             try {
+                                String lowerStream = streamUrl != null ? streamUrl.toLowerCase(Locale.ROOT) : "";
+                                boolean isHlsStream = lowerStream.contains(".m3u8")
+                                    || lowerStream.contains("media-streaming.soundcloud.cloud")
+                                    || lowerStream.contains("/playlist/");
                                 MediaPlayer.TrackInfo[] trackInfos = player.getTrackInfo();
                                 if (trackInfos != null && trackInfos.length > 0) {
                                     boolean hasAudioTrack = false;
+                                    boolean hasUnknownTrack = false;
+                                    boolean hasVideoTrack = false;
                                     for (MediaPlayer.TrackInfo info : trackInfos) {
-                                        if (info != null && info.getTrackType() == MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_AUDIO) {
+                                        if (info == null) continue;
+                                        int tType = info.getTrackType();
+                                        if (tType == MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_AUDIO) {
                                             hasAudioTrack = true;
                                             break;
+                                        } else if (tType == MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_VIDEO) {
+                                            hasVideoTrack = true;
+                                        } else if (tType == MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_UNKNOWN) {
+                                            hasUnknownTrack = true;
                                         }
                                     }
-                                    if (!hasAudioTrack) {
+                                    // Android MediaPlayer often reports MEDIA_TRACK_TYPE_UNKNOWN for HLS (.m3u8) audio streams.
+                                    boolean definitivelyNoAudio = !hasAudioTrack && (!isHlsStream || (hasVideoTrack && !hasUnknownTrack));
+                                    if (definitivelyNoAudio && hasVideoTrack) {
                                         logAudioDiag("NO_AUDIO_TRACK", trackGuard, streamUrl, "cached=" + usedCacheOrProxyFlag[0]);
                                         if (usedCacheOrProxyFlag[0]) {
                                             deleteAudioCacheForEntry(trackGuard, titleSnapshot, artistSnapshot, streamUrl);
@@ -5652,6 +5672,7 @@ public class MusicPlaybackService extends Service {
             || lower.contains("itag=139")
             || lower.contains("saavncdn.com")
             || lower.contains("aac.saavncdn.com")
+            || lower.contains("api.audius.co/v1/tracks/")
             || lower.contains("audio/mpeg");
     }
 
@@ -6056,7 +6077,7 @@ public class MusicPlaybackService extends Service {
         acquireLocks();
         emitRequestFreshStream("stall", resumePos);
 
-        if (activeTrackStallRetries <= 1 && isValidStreamUrl(currentStreamUrl)) {
+        if (activeTrackStallRetries <= 2 && isValidStreamUrl(currentStreamUrl)) {
             startNativeTakeoverPlayer(currentStreamUrl, resumePos, activeNativeSessionId, activeTrackId);
             return;
         }
@@ -10314,6 +10335,7 @@ public class MusicPlaybackService extends Service {
                         || isLoading
                         || isTransitioning
                         || waitingForNetwork
+                        || (isScreenOff && playbackWanted)
                         || lastBufferedPercent < 85;
                 if (isWifiNetworkActive() && needWifi) {
                     if (!wifiLock.isHeld()) {

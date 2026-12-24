@@ -87,6 +87,7 @@ const INVIDIOUS_INSTANCES = [
 ];
 
 const PARALLEL_RACE_TIMEOUT_MS = 2200;
+const MOBILE_NATIVE_RACE_TIMEOUT_MS = 8500;
 
 export const CLIENT_STREAM_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const STREAM_CACHE_STORAGE_KEY = 'soundway_stream_cache_v4';
@@ -6861,7 +6862,7 @@ async function resolveTrackInternal(
     const raceCtrl = new AbortController();
     const onOuterAbort = () => raceCtrl.abort();
     signal?.addEventListener('abort', onOuterAbort, { once: true });
-    const raceTimer = setTimeout(() => raceCtrl.abort(), PARALLEL_RACE_TIMEOUT_MS);
+    const raceTimer = setTimeout(() => raceCtrl.abort(), MOBILE_NATIVE_RACE_TIMEOUT_MS);
 
     let tierIds: string[] = collectedVideoIds.length > 0 ? [...collectedVideoIds] : [];
     const tier1PipedTask = (async (): Promise<ClientRaceWinner> => {
@@ -6893,6 +6894,7 @@ async function resolveTrackInternal(
           category: track.mood,
           formatMode: getCanonicalFormatMode(track.title, track.artist, track.mood),
           signal: raceCtrl.signal,
+          allowWhileHiddenPlayback: true,
           metadataOnly: Boolean(options?.metadataOnly),
           ...(options?.bypassCache ? { bypassCache: true } : {}),
           ...(options?.bypassCircuitBreaker ? { bypassCircuitBreaker: true } : {}),
@@ -7046,6 +7048,7 @@ async function resolveTrackInternal(
           category: track.mood,
           formatMode: getCanonicalFormatMode(track.title, track.artist, track.mood),
           signal,
+          allowWhileHiddenPlayback: true,
           metadataOnly: Boolean(options?.metadataOnly),
           ...(options?.bypassCache ? { bypassCache: true } : {}),
           ...(options?.bypassCircuitBreaker ? { bypassCircuitBreaker: true } : {}),

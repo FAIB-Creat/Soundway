@@ -12,8 +12,8 @@ export interface PlayerStatusPillState {
   isActiveDot: boolean;
 }
 
-export const JS_SAFETY_WATCHDOG_FIRST_MS = 13000;
-export const JS_SAFETY_WATCHDOG_RETRY_MS = 11500;
+export const JS_SAFETY_WATCHDOG_FIRST_MS = 17000;
+export const JS_SAFETY_WATCHDOG_RETRY_MS = 14500;
 
 export function classifyPlaybackErrorCode(
   rawError: unknown,

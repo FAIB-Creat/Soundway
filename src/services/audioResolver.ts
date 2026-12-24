@@ -2,6 +2,7 @@ import { Capacitor, CapacitorHttp } from '@capacitor/core';
 
 export type ResolvedAudioSource =
   | 'jiosaavn'
+  | 'audius'
   | 'soundcloud'
   | 'netease'
   | 'youtube_innertube'
@@ -67,6 +68,7 @@ export type NetworkRequestKind =
 let gateIsPlaying = false;
 let gateAppHidden = false;
 let meteredNetworkMode = false;
+let hiddenPlaybackResolveDepth = 0;
 const activeBgControllers = new Set<AbortController>();
 const pendingBgTimers = new Set<ReturnType<typeof setTimeout>>();
 
@@ -128,7 +130,7 @@ export function isConfirmedFastWifi(): boolean {
 }
 
 export function getAdaptiveHttpTimeoutMs(): number {
-  return isConfirmedFastWifi() ? 3500 : 4500;
+  return isConfirmedFastWifi() ? 5000 : 6000;
 }
 
 let preconnectWarmedAt = 0;
@@ -213,6 +215,7 @@ export function setAppPlaybackNetworkState(state: {
 }
 
 export function isAppIdlePaused(): boolean {
+  if (hiddenPlaybackResolveDepth > 0) return false;
   const hiddenNow =
     gateAppHidden || (typeof document !== 'undefined' && Boolean(document.hidden));
   return hiddenNow && !gateIsPlaying;
@@ -282,11 +285,11 @@ export function isResolvedStreamStale(
   return Date.now() - resolvedAt >= maxAgeMs;
 }
 
-const STEP_B_TIMEOUT_MS = 4500;
-const YOUTUBE_SEARCH_TIMEOUT_MS = 4500;
-const YOUTUBE_PLAYER_TIMEOUT_MS = 4500;
-const PATH_STEP_TIMEOUT_MS = 4500;
-const RANGE_VERIFY_TIMEOUT_MS = 2800;
+const STEP_B_TIMEOUT_MS = 5500;
+const YOUTUBE_SEARCH_TIMEOUT_MS = 5500;
+const YOUTUBE_PLAYER_TIMEOUT_MS = 5500;
+const PATH_STEP_TIMEOUT_MS = 5500;
+const RANGE_VERIFY_TIMEOUT_MS = 3200;
 const SPONSORBLOCK_TIMEOUT_MS = 350;
 const STREAM_CACHE_STORAGE_KEY = 'sw_stream_cache_v4';
 const LEGACY_SHARED_STREAM_CACHE_KEY = 'soundway_stream_cache_v4';
@@ -518,8 +521,8 @@ interface CachedStreamRecord {
   resolvedAt?: number;
 }
 
-const RESOLVER_TOTAL_CEILING_MS = 9000;
-const FAST_TIER_HTTP_TIMEOUT_MS = 4500;
+const RESOLVER_TOTAL_CEILING_MS = 12500;
+const FAST_TIER_HTTP_TIMEOUT_MS = 5500;
 
 const memStreamCache = new Map<string, CachedStreamRecord>();
 const inFlightStreamRequests = new Map<string, Promise<ResolvedAudioStream | null>>();
@@ -738,7 +741,7 @@ export function doesResolvedStreamMatchIdentity(
     {
       allowOfficialMvFallback: true,
       requireCandidateMeta: hasRealMeta,
-      allowArtistInTitleFallback: stream.source === 'soundcloud',
+      allowArtistInTitleFallback: stream.source === 'soundcloud' || stream.source === 'audius',
     }
   );
 }
@@ -1759,6 +1762,9 @@ export function inferAudioProviderFromUrl(rawUrl?: string): ResolvedAudioSource 
   if (lower.includes('invidious') || lower.includes('yewtu.be') || lower.includes('nadeko.net') || lower.includes('puffyan.us')) {
     return 'invidious';
   }
+  if (lower.includes('audius.co')) {
+    return 'audius';
+  }
   if (lower.includes('music.163.com') || lower.includes('music.126.net')) {
     return 'netease';
   }
@@ -2047,7 +2053,8 @@ export function getAudioCodecPriority(url: string): number {
     /[?&]itag=140(?:&|$)/.test(lower) ||
     lower.includes('saavncdn.com') ||
     lower.includes('.mp3') ||
-    lower.includes('audio/mpeg')
+    lower.includes('audio/mpeg') ||
+    lower.includes('api.audius.co/v1/tracks/')
   ) {
     return 1;
   }
@@ -3178,10 +3185,25 @@ function writeCachedSoundCloudClientId(id: string): void {
   }
 }
 
-async function resolveSoundCloudClientId(signal?: AbortSignal): Promise<string | null> {
+function clearCachedSoundCloudClientId(): void {
+  memScClientId = null;
   try {
-    const cached = readCachedSoundCloudClientId();
-    if (cached) return cached;
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(SC_CLIENT_ID_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+async function resolveSoundCloudClientId(signal?: AbortSignal, forceRefresh = false): Promise<string | null> {
+  try {
+    if (forceRefresh) {
+      clearCachedSoundCloudClientId();
+    } else {
+      const cached = readCachedSoundCloudClientId();
+      if (cached) return cached;
+    }
 
     const reqTimeout = getAdaptiveHttpTimeoutMs();
     const html = await httpGetText('https://soundcloud.com', reqTimeout, {}, signal);
@@ -3225,8 +3247,8 @@ async function resolveFromSoundCloud(
   opts?: ResolveAudioOptions
 ): Promise<ResolvedAudioStream | null> {
   try {
-    const clientId = await resolveSoundCloudClientId(opts?.signal);
-    if (!clientId || opts?.signal?.aborted) return null;
+    let activeClientId = await resolveSoundCloudClientId(opts?.signal);
+    if (!activeClientId || opts?.signal?.aborted) return null;
 
     const requestedTitle = opts?.expectedTitle || query;
     const searchTerm = buildPrimarySearchQuery(opts?.expectedTitle, opts?.expectedArtist, query);
@@ -3235,7 +3257,7 @@ async function resolveFromSoundCloud(
       Referer: 'https://soundcloud.com/',
     };
 
-    const searchRes = await httpGetJson<{
+    type ScSearchPayload = {
       collection?: Array<{
         title?: string;
         duration?: number;
@@ -3252,14 +3274,33 @@ async function resolveFromSoundCloud(
           }>;
         };
       }>;
-    }>(
+    };
+
+    let searchRes = await httpGetJson<ScSearchPayload>(
       `https://api-v2.soundcloud.com/search/tracks?q=${encodeURIComponent(
         searchTerm
-      )}&client_id=${encodeURIComponent(clientId)}&limit=25`,
+      )}&client_id=${encodeURIComponent(activeClientId)}&limit=25`,
       PATH_STEP_TIMEOUT_MS,
       scHeaders,
       opts?.signal
     );
+
+    // If cached client_id was rotated (401/403 returns null), refresh client_id once and retry
+    if (!searchRes && !opts?.signal?.aborted) {
+      const refreshedClientId = await resolveSoundCloudClientId(opts?.signal, true);
+      if (refreshedClientId && refreshedClientId !== activeClientId) {
+        activeClientId = refreshedClientId;
+        searchRes = await httpGetJson<ScSearchPayload>(
+          `https://api-v2.soundcloud.com/search/tracks?q=${encodeURIComponent(
+            searchTerm
+          )}&client_id=${encodeURIComponent(activeClientId)}&limit=25`,
+          PATH_STEP_TIMEOUT_MS,
+          scHeaders,
+          opts?.signal
+        );
+      }
+    }
+    const clientId = activeClientId;
 
     const items = Array.isArray(searchRes?.collection) ? searchRes.collection : [];
     const queryTokens = normalizeQueryTokens(searchTerm);
@@ -3315,7 +3356,10 @@ async function resolveFromSoundCloud(
             byMatch?.[1] && expectedArtistGroups.length > 0 && !artistMatchesSc(byMatch[1])
           );
           const rejectedByPublisher = Boolean(
-            pubArtist && expectedArtistGroups.length > 0 && !artistMatchesSc(pubArtist)
+            !allowCommunity &&
+              pubArtist &&
+              expectedArtistGroups.length > 0 &&
+              !artistMatchesSc(pubArtist)
           );
           const uploaderMatches = expectedArtistGroups.length > 0 && artistMatchesSc(channelName);
           const pubMatches = Boolean(
@@ -3443,7 +3487,7 @@ async function resolveFromSoundCloud(
               {
                 allowOfficialMvFallback: false,
                 requireCandidateMeta: true,
-                allowArtistInTitleFallback: false,
+                allowArtistInTitleFallback: allowCommunity,
               }
             )
         )
@@ -3543,6 +3587,151 @@ async function resolveFromSoundCloud(
       );
     }
 
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Full-Track Source:
+ * Audius Open Audio API (direct HTTPS MP3 full track, no API key, Android MediaPlayer friendly).
+ */
+async function resolveFromAudius(
+  query: string,
+  opts?: ResolveAudioOptions
+): Promise<ResolvedAudioStream | null> {
+  try {
+    const requestedTitle = (opts?.expectedTitle || query || '').trim();
+    const expectedArtist = (opts?.expectedArtist || '').trim();
+    const searchTerm = buildPrimarySearchQuery(opts?.expectedTitle, opts?.expectedArtist, query);
+    if (!searchTerm || opts?.signal?.aborted) return null;
+
+    const audiusHeaders = {
+      'User-Agent': WEB_USER_AGENT,
+      Accept: 'application/json',
+    };
+    type AudiusTrack = {
+      id?: string;
+      title?: string;
+      duration?: number;
+      is_streamable?: boolean;
+      genre?: string;
+      play_count?: number;
+      user?: { name?: string; handle?: string; is_verified?: boolean };
+    };
+    const data = await httpGetJson<{ data?: AudiusTrack[] }>(
+      `https://api.audius.co/v1/tracks/search?query=${encodeURIComponent(
+        searchTerm
+      )}&app_name=soundway`,
+      PATH_STEP_TIMEOUT_MS,
+      audiusHeaders,
+      opts?.signal
+    );
+    const items = Array.isArray(data?.data) ? data.data : [];
+    if (items.length === 0) return null;
+
+    const norm = (s: string) =>
+      s
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    const expectedTitleNorm = norm(requestedTitle);
+    const expectedTitleTokens = expectedTitleNorm.split(' ').filter((t) => t.length >= 2);
+    const expectedArtistGroups = expectedArtist
+      .split(/,|&|\/|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|\bx\b/i)
+      .map((p) => norm(p))
+      .filter((p) => p.length >= 2 && p !== 'various artists' && p !== 'unknown artist');
+    const variantRejectRe =
+      /\b(karaoke|instrumental|minus\s*one|no\s*vocals|cover|covered|remake|remix|rmx|flip|edit|bootleg|mashup|sped\s*up|speed\s*up|slowed|reverb|nightcore|8d|parody|tribute|koplo|dangdut|acoustic|akustik|live|lofi|lo\s*fi|piano\s*ver|guitar\s*ver|violin\s*ver|bachata|techno|hardstyle|jedag\s+jedug)\b/i;
+    const queryWantsVariant = variantRejectRe.test(`${requestedTitle} ${expectedArtist}`);
+    const expectedDur =
+      typeof opts?.expectedDurationSec === 'number' && opts.expectedDurationSec >= 60
+        ? Math.round(opts.expectedDurationSec)
+        : 0;
+
+    const pickCandidates = (maxDurDiffSec: number) =>
+      items
+        .map((item) => {
+          const id = (item.id || '').trim();
+          const titleStr = (item.title || '').trim();
+          const artistStr = (item.user?.name || item.user?.handle || '').trim();
+          const durSec = Math.round(Number(item.duration || 0));
+          if (!id || !titleStr || item.is_streamable === false) return null;
+          if (durSec < MIN_FULL_TRACK_DURATION_SEC || durSec > MAX_FULL_TRACK_DURATION_SEC) {
+            return null;
+          }
+          if (expectedDur >= 60 && Math.abs(durSec - expectedDur) > maxDurDiffSec) {
+            return null;
+          }
+          if (!queryWantsVariant && variantRejectRe.test(`${titleStr} ${artistStr}`)) {
+            return null;
+          }
+          const titleNorm = norm(titleStr);
+          const combinedNorm = norm(`${titleStr} ${artistStr}`);
+          const titleHitCount = expectedTitleTokens.filter((t) => titleNorm.includes(t)).length;
+          if (
+            expectedTitleTokens.length > 0 &&
+            titleHitCount < Math.max(1, Math.ceil(expectedTitleTokens.length * 0.7))
+          ) {
+            return null;
+          }
+          const artistMatched =
+            expectedArtistGroups.length === 0 ||
+            expectedArtistGroups.some((grp) => {
+              const tokens = grp.split(' ').filter(Boolean);
+              return (
+                combinedNorm.includes(grp) ||
+                (tokens.length > 0 && tokens.every((t) => combinedNorm.includes(t)))
+              );
+            });
+          if (!artistMatched) return null;
+          const durBonus = expectedDur >= 60 ? Math.max(0, 20 - Math.abs(durSec - expectedDur) * 3) : 0;
+          const exactTitleBonus = titleNorm.includes(expectedTitleNorm) ? 20 : 0;
+          const verifiedBonus = item.user?.is_verified ? 10 : 0;
+          return {
+            id,
+            title: titleStr,
+            artist: artistStr,
+            durSec,
+            score: exactTitleBonus + titleHitCount * 10 + durBonus + verifiedBonus,
+          };
+        })
+        .filter((x): x is { id: string; title: string; artist: string; durSec: number; score: number } => Boolean(x))
+        .sort((a, b) => b.score - a.score);
+
+    let candidates = pickCandidates(5);
+    if (candidates.length === 0) {
+      candidates = pickCandidates(10);
+    }
+    if (candidates.length === 0) return null;
+
+    const streamHeaders = {
+      'User-Agent': WEB_USER_AGENT,
+    };
+    for (const cand of candidates.slice(0, 3)) {
+      if (opts?.signal?.aborted) return null;
+      const streamUrl = `https://api.audius.co/v1/tracks/${encodeURIComponent(cand.id)}/stream?app_name=soundway`;
+      const reachable = await verifyStreamReachable(streamUrl, streamHeaders);
+      if (reachable) {
+        return buildResolvedStream(
+          [streamUrl],
+          'audius',
+          cand.durSec,
+          streamHeaders,
+          undefined,
+          undefined,
+          {
+            resolvedTitle: cand.title,
+            resolvedArtist: cand.artist,
+            formatMode: getCanonicalFormatMode(cand.title, cand.artist, opts?.category),
+          }
+        );
+      }
+    }
     return null;
   } catch {
     return null;
@@ -4104,11 +4293,12 @@ async function resolveFromNetEase(
 
 const SOURCE_PRIORITY: Record<ResolvedAudioSource, number> = {
   jiosaavn: 1,
-  soundcloud: 2,
-  youtube_innertube: 3,
-  piped: 4,
-  invidious: 5,
-  netease: 6,
+  audius: 2,
+  soundcloud: 3,
+  youtube_innertube: 4,
+  piped: 5,
+  invidious: 6,
+  netease: 7,
 };
 
 const PHASE_1_RACE_TIMEOUT_MS = 4500;
@@ -4196,9 +4386,9 @@ export function rankProvidersByEwma<T extends { id: string }>(items: T[]): T[] {
 export function getOrderedPhase1Providers(
   _languageBucket?: string,
   _isDjOrRemix = false
-): Array<'youtube_innertube' | 'soundcloud' | 'jiosaavn'> {
-  // Prioritize official YouTube Music / Topic / Artist audio first for all regions to avoid JioSaavn karaoke/nightcore spam.
-  return ['youtube_innertube', 'soundcloud', 'jiosaavn'];
+): Array<'youtube_innertube' | 'audius' | 'soundcloud' | 'jiosaavn'> {
+  // Race direct HTTPS MP3 (Audius/JioSaavn) alongside SoundCloud & YouTube Innertube for fast reliable mobile playback.
+  return ['youtube_innertube', 'audius', 'soundcloud', 'jiosaavn'];
 }
 
 export function isProviderCircuitOpen(provider: string, nowMs = Date.now()): boolean {
@@ -4294,6 +4484,8 @@ export async function resolveAudioStreamMultiSource(
   preferredVideoId?: string,
   options?: ResolveAudioOptions
 ): Promise<ResolvedAudioStream | null> {
+  const enteredHiddenOverride = Boolean(options?.allowWhileHiddenPlayback);
+  if (enteredHiddenOverride) hiddenPlaybackResolveDepth += 1;
   try {
     const trimmed = (query || '').trim();
     if (!trimmed || options?.signal?.aborted) return null;
@@ -4578,6 +4770,15 @@ export async function resolveAudioStreamMultiSource(
                 phase1BudgetMs
               );
             }
+            if (id === 'audius') {
+              return requireWinner(
+                (sig) => resolveFromAudius(searchQuery, { ...options, signal: sig }),
+                'audius',
+                phase1Ctrl.signal,
+                phase1Ids,
+                phase1BudgetMs
+              );
+            }
             if (id === 'soundcloud') {
               return requireWinner(
                 (sig) => resolveFromSoundCloud(searchQuery, { ...options, signal: sig }),
@@ -4738,6 +4939,10 @@ export async function resolveAudioStreamMultiSource(
     return await resolutionPromise;
   } catch {
     return null;
+  } finally {
+    if (enteredHiddenOverride) {
+      hiddenPlaybackResolveDepth = Math.max(0, hiddenPlaybackResolveDepth - 1);
+    }
   }
 }
 
