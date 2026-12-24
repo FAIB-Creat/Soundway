@@ -1,6 +1,6 @@
 import { a as __toESM } from "./rolldown-runtime-8HltpAfk.js";
-import { c as require_react, n as useDragControls, o as AnimatePresence, s as require_jsx_runtime, t as motion } from "./vendor_motion-DJLKWaCR.js";
-import { b as createLucideIcon, m as RefreshCw, r as CHANGELOG, t as downloadAndInstallReleaseApk, y as Check } from "./index-CqbhALkG.js";
+import { c as require_react, n as useDragControls, o as AnimatePresence, s as require_jsx_runtime, t as motion } from "./vendor_motion-DO-NF-vv.js";
+import { S as createLucideIcon, g as RefreshCw, r as CHANGELOG, t as downloadAndInstallReleaseApk, x as Check } from "./index-DnLAe_24.js";
 /**
 * @license lucide-react v0.546.0 - ISC
 *
@@ -113,9 +113,12 @@ function ReleaseUpdateSheet({ open, mode, availableRelease, isChecking, checkSta
 				}
 			},
 			onClick: (e) => e.stopPropagation(),
-			className: "w-full max-w-md max-h-[84dvh] rounded-t-[28px] sm:rounded-[28px] bg-[#0D0D12] border-t sm:border border-white/[0.08] flex flex-col overflow-hidden",
+			className: "w-full max-w-md max-h-[84dvh] rounded-t-[30px] sm:rounded-[30px] bg-[#0E0E13] border-t sm:border border-white/[0.06] flex flex-col overflow-hidden",
 			children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-				onPointerDown: (e) => dragControls.start(e),
+				onPointerDown: (e) => {
+					if (e.target?.closest("button")) return;
+					dragControls.start(e);
+				},
 				className: "pt-3 pb-4 px-5 shrink-0 touch-none select-none cursor-grab active:cursor-grabbing border-b border-white/[0.08]",
 				children: [/* @__PURE__ */ import_jsx_runtime.jsx("button", {
 					type: "button",

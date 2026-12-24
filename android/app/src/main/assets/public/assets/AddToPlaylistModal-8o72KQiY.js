@@ -1,6 +1,6 @@
 import { a as __toESM } from "./rolldown-runtime-8HltpAfk.js";
-import { c as require_react, o as AnimatePresence, s as require_jsx_runtime, t as motion } from "./vendor_motion-DJLKWaCR.js";
-import { d as X, h as Plus, u as getEffectLabel, y as Check } from "./index-CqbhALkG.js";
+import { c as require_react, o as AnimatePresence, s as require_jsx_runtime, t as motion } from "./vendor_motion-DO-NF-vv.js";
+import { _ as Plus, f as getEffectLabel, p as X, x as Check } from "./index-DnLAe_24.js";
 // src/components/AddToPlaylistModal.tsx
 var import_react = /* @__PURE__ */ __toESM(require_react(), 1);
 var import_jsx_runtime = require_jsx_runtime();
@@ -37,7 +37,7 @@ function AddToPlaylistModal({ track, activeEffect, playlists, onClose, onAddTrac
 		onClick: (e) => {
 			if (e.target === e.currentTarget) onClose();
 		},
-		className: "fixed inset-0 z-50 bg-black/80 flex items-end sm:items-center justify-center p-0 sm:p-4",
+		className: "fixed inset-0 z-[80] bg-black/80 flex items-end sm:items-center justify-center p-0 sm:p-4",
 		role: "dialog",
 		"aria-modal": "true",
 		"aria-label": "Simpan ke Playlist",
@@ -55,7 +55,7 @@ function AddToPlaylistModal({ track, activeEffect, playlists, onClose, onAddTrac
 				]
 			},
 			style: { willChange: "transform" },
-			className: "w-full max-w-md bg-[#0D0D12] border-t sm:border border-white/[0.08] rounded-t-[28px] sm:rounded-[28px] p-5 pt-3 space-y-4",
+			className: "w-full max-w-md bg-[#0E0E13] border-t sm:border border-white/[0.06] rounded-t-[30px] sm:rounded-[30px] p-5 pt-3 space-y-4",
 			children: [
 				/* @__PURE__ */ import_jsx_runtime.jsx("div", {
 					className: "flex justify-center pb-1",

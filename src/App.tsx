@@ -90,6 +90,7 @@ import {
   recordTasteTrackStart,
   flushRecentPlayedHistoryWrites,
   flushTasteProfileWrites,
+  scoreCandidateTaste,
   TASTE_PROFILE_STORAGE_KEY,
   type TasteProfileState,
 } from './services/tasteProfileService';
@@ -1657,6 +1658,7 @@ export default function App() {
     | null
   >(null);
   const lastTrackDispatchAtRef = useRef(0);
+  const lastAutoEndedRef = useRef<{ trackId: string; at: number }>({ trackId: '', at: 0 });
   const prewarmedVisibleIdsRef = useRef<Set<string>>(new Set());
   const reconcileNativeTrackRef = useRef<
     | ((
@@ -2909,7 +2911,9 @@ export default function App() {
           chainedSeed,
           recentTrackIdsRef.current,
           recentCoreTitlesRef.current,
-          tasteProfileRef.current
+          tasteProfileRef.current,
+          undefined,
+          allowWhenHidden ? { allowWhileHiddenPlayback: true } : undefined
         ),
         fetchSmartAutoDjExpansion(chainedSeed, userTasteRef.current, queueRef.current, {
           playedTrackIds: playedTrackIdsRef.current,
@@ -2929,15 +2933,22 @@ export default function App() {
               (t) =>
                 !isTrackSessionBanned(t) &&
                 !areTracksSameSong(t, seedTrack) &&
-                classifyTrackDNA(t).languageBucket === seedBucket
+                (seedBucket === 'unknown' || classifyTrackDNA(t).languageBucket === seedBucket)
             );
-          const mergedPool = deduplicateTracks([...smartCandidates, ...djExpanded]).filter(
+          const combinedCandidates = deduplicateTracks([...smartCandidates, ...djExpanded]);
+          const strictMerged = combinedCandidates.filter(
             (t) =>
               !isTrackSessionBanned(t) &&
               !areTracksSameSong(t, seedTrack) &&
-              classifyTrackDNA(t).languageBucket === seedBucket &&
+              (seedBucket === 'unknown' || classifyTrackDNA(t).languageBucket === seedBucket) &&
               isHitQualityRadioTrack(t, seedTrack)
           );
+          const mergedPool =
+            strictMerged.length > 0
+              ? strictMerged
+              : combinedCandidates.filter(
+                  (t) => !isTrackSessionBanned(t) && !areTracksSameSong(t, seedTrack)
+                );
           if (mergedPool.length === 0) return;
 
           const cohesiveUnplayedCount = countCohesiveUnplayedTracks(
@@ -3019,7 +3030,13 @@ export default function App() {
   );
 
   const refreshUpcomingQueueStreamsRef = useRef<
-    ((anchorTrack?: Track | null, activeList?: Track[], signal?: AbortSignal) => Promise<void>) | null
+    | ((
+        anchorTrack?: Track | null,
+        activeList?: Track[],
+        signal?: AbortSignal,
+        forceWhileHidden?: boolean
+      ) => Promise<void>)
+    | null
   >(null);
 
   const startLockedTrackPlayback = useCallback(
@@ -3923,25 +3940,34 @@ export default function App() {
         resetSessionVibe(track);
         const seedBucket = classifyTrackDNA(track).languageBucket;
         const starterPool = Object.values(STARTER_TRACKS_BY_MOOD).flat();
-        const rawPool = [
+        const combinedPool = [
           ...(nextQueue && nextQueue.length > 0 ? nextQueue : []),
           ...personalizedTracksRef.current,
           ...viralTracksRef.current,
           ...homeTracksRef.current,
           ...likedTracksRef.current,
           ...starterPool,
-        ].filter((t) => {
-          const d = classifyTrackDNA(t);
-          return (
-            seedBucket !== 'unknown' &&
-            d.languageBucket === seedBucket &&
-            d.confidence >= 0.65 &&
-            isHitQualityRadioTrack(t, track)
-          );
-        });
+        ];
+        const strictPool =
+          seedBucket !== 'unknown'
+            ? combinedPool.filter((t) => {
+                const d = classifyTrackDNA(t);
+                return (
+                  d.languageBucket === seedBucket &&
+                  d.confidence >= 0.65 &&
+                  isHitQualityRadioTrack(t, track)
+                );
+              })
+            : [];
+        const rawPool =
+          strictPool.length > 0
+            ? strictPool
+            : combinedPool.filter(
+                (t) => !areTracksSameSong(t, track) && isHitQualityRadioTrack(t, track)
+              );
         const smartQueueRaw = buildCohesiveSmartQueue(
           track,
-          rawPool,
+          rawPool.length > 0 ? rawPool : combinedPool.filter((t) => !areTracksSameSong(t, track)),
           recentTrackIdsRef.current,
           15,
           recentCoreTitlesRef.current,
@@ -3984,27 +4010,39 @@ export default function App() {
   );
 
   const refreshUpcomingQueueStreams = useCallback(
-    async (anchorTrack?: Track | null, activeList?: Track[], signal?: AbortSignal) => {
+    async (
+      anchorTrack?: Track | null,
+      activeList?: Track[],
+      signal?: AbortSignal,
+      forceWhileHidden = false
+    ) => {
       const baseTrack = anchorTrack ?? currentTrackRef.current;
       const list = activeList ?? queueRef.current;
-      if (!baseTrack || isAppIdlePaused()) return;
+      if (!baseTrack || (!forceWhileHidden && isAppIdlePaused())) return;
 
       const currentBucket = classifyTrackDNA(baseTrack).languageBucket;
       const maxLookahead = isNativeAndroidPlatform() ? 12 : 6;
       const rawUpcoming = getUpcomingLookaheadTracks(baseTrack, list, 16);
-      const upcomingTracks = (
-        queueIsCustomPlaylistRef.current
-          ? rawUpcoming
+      const filteredUpcoming = queueIsCustomPlaylistRef.current
+        ? rawUpcoming
+        : rawUpcoming.filter(
+            (t) =>
+              !isTrackSessionBanned(t) &&
+              !areTracksSameSong(t, baseTrack) &&
+              classifyTrackDNA(t).languageBucket === currentBucket &&
+              isHitQualityRadioTrack(t, baseTrack)
+          );
+      const effectiveUpcoming =
+        filteredUpcoming.length > 0
+          ? filteredUpcoming
           : rawUpcoming.filter(
-              (t) =>
-                !isTrackSessionBanned(t) &&
-                !areTracksSameSong(t, baseTrack) &&
-                classifyTrackDNA(t).languageBucket === currentBucket &&
-                isHitQualityRadioTrack(t, baseTrack)
-            )
-      ).slice(0, maxLookahead);
+              (t) => !isTrackSessionBanned(t) && !areTracksSameSong(t, baseTrack)
+            );
+      const upcomingTracks = effectiveUpcoming.slice(0, maxLookahead);
       if (upcomingTracks.length === 0) {
-        void setUpNextQueue([], getSessionPlayedKeySnapshot());
+        if (!forceWhileHidden && !engineIsPlayingRef.current && !userIntentPlayRef.current) {
+          void setUpNextQueue([], getSessionPlayedKeySnapshot());
+        }
         return;
       }
 
@@ -4073,7 +4111,9 @@ export default function App() {
               signal?.aborted ||
               !resolved?.streamUrl ||
               !/^https?:\/\//i.test(resolved.streamUrl) ||
-              (!queueIsCustomPlaylistRef.current && !isVerifiedFullLengthVocalTrack(resolved))
+              (typeof resolved.duration === 'number' &&
+                resolved.duration > 0 &&
+                resolved.duration < 60)
             ) {
               continue;
             }
@@ -4125,7 +4165,7 @@ export default function App() {
           trackId: first.track.id,
         });
         void setUpNextQueue(resolvedUpNext, getSessionPlayedKeySnapshot());
-      } else {
+      } else if (!forceWhileHidden && !engineIsPlayingRef.current && !userIntentPlayRef.current) {
         void setUpNextQueue([], getSessionPlayedKeySnapshot());
       }
     },
@@ -4428,7 +4468,20 @@ export default function App() {
         soundclubEngine.unlockAudioForUserGesture();
       }
 
+      if (fromAutoEnded) {
+        const curId = currentTrackRef.current?.id || '';
+        const nowEnded = Date.now();
+        if (
+          curId &&
+          lastAutoEndedRef.current.trackId === curId &&
+          nowEnded - lastAutoEndedRef.current.at < 1800
+        ) {
+          return;
+        }
+      }
+
       if (fromAutoEnded && sleepTimerRef.current?.preset === 'end_of_track') {
+        lastAutoEndedRef.current = { trackId: currentTrackRef.current?.id || '', at: Date.now() };
         userIntentPlayRef.current = false;
         shouldAutoPlayRef.current = false;
         soundclubEngine.setUserIntentPlay(false);
@@ -4440,11 +4493,18 @@ export default function App() {
       }
 
       if (fromAutoEnded && repeatModeRef.current === 'one') {
+        lastAutoEndedRef.current = { trackId: currentTrackRef.current?.id || '', at: Date.now() };
         userIntentPlayRef.current = true;
         shouldAutoPlayRef.current = true;
         soundclubEngine.setUserIntentPlay(true);
         soundclubEngine.restartCurrentTrack();
         return;
+      }
+
+      if (fromAutoEnded) {
+        userIntentPlayRef.current = true;
+        shouldAutoPlayRef.current = true;
+        soundclubEngine.setUserIntentPlay(true);
       }
 
       const activeQueue = queueRef.current;
@@ -4458,14 +4518,15 @@ export default function App() {
         ...starterPool,
       ];
       const seedBucket = seedTrack ? classifyTrackDNA(seedTrack).languageBucket : null;
-      const fallbackPool =
-        !queueIsCustomPlaylistRef.current && seedTrack && seedBucket
+      const strictFallbackPool =
+        !queueIsCustomPlaylistRef.current && seedTrack && seedBucket && seedBucket !== 'unknown'
           ? rawFallbackPool.filter(
               (t) =>
                 classifyTrackDNA(t).languageBucket === seedBucket &&
                 isHitQualityRadioTrack(t, seedTrack)
             )
           : rawFallbackPool;
+      const fallbackPool = strictFallbackPool.length > 0 ? strictFallbackPool : rawFallbackPool;
 
       let chosenTrack: Track | null = null;
       let nextIndex = 0;
@@ -4658,15 +4719,23 @@ export default function App() {
                 chainedSeed,
                 recentTrackIdsRef.current,
                 recentCoreTitlesRef.current,
-                tasteProfileRef.current
+                tasteProfileRef.current,
+                undefined,
+                fromAutoEnded ? { allowWhileHiddenPlayback: true } : undefined
               ).then((liveCands) => {
                 if (ctxId !== queueContextIdRef.current) return;
-                const freshUnplayed = liveCands.filter(
+                const strictFresh = liveCands.filter(
                   (t) =>
                     !isTrackSessionBanned(t) &&
                     !areTracksSameSong(t, seedTrack) &&
                     classifyTrackDNA(t).languageBucket === seedBucket
                 );
+                const freshUnplayed =
+                  strictFresh.length > 0
+                    ? strictFresh
+                    : liveCands.filter(
+                        (t) => !isTrackSessionBanned(t) && !areTracksSameSong(t, seedTrack)
+                      );
                 if (freshUnplayed.length === 0) return;
                 const firstLive = freshUnplayed[0];
                 const newQueue = [seedTrack, ...freshUnplayed];
@@ -4683,9 +4752,103 @@ export default function App() {
         }
       }
 
+      if (!chosenTrack && activeQueue.length > 0) {
+        const curIdx = Math.max(-1, currentQueueIndexRef.current);
+        const afterIdx = activeQueue.findIndex(
+          (t, i) => i > curIdx && !isTrackSessionBanned(t) && (!seedTrack || !areTracksSameSong(t, seedTrack))
+        );
+        const wrapIdx =
+          afterIdx >= 0
+            ? afterIdx
+            : activeQueue.findIndex(
+                (t) => !isTrackSessionBanned(t) && (!seedTrack || !areTracksSameSong(t, seedTrack))
+              );
+        if (wrapIdx >= 0) {
+          chosenTrack = activeQueue[wrapIdx];
+          nextIndex = wrapIdx;
+          shouldTopUpTail = activeQueue.length - 1 - nextIndex <= 3;
+        }
+      }
+
+      if (!chosenTrack && rawFallbackPool.length > 0) {
+        const eligibleAltPool = deduplicateTracks([
+          ...activeQueue,
+          ...rawFallbackPool,
+        ]).filter(
+          (t) => !isTrackSessionBanned(t) && (!seedTrack || !areTracksSameSong(t, seedTrack))
+        );
+        const searchPool =
+          eligibleAltPool.length > 0
+            ? eligibleAltPool
+            : deduplicateTracks([...activeQueue, ...rawFallbackPool]).filter(
+                (t) => !seedTrack || !areTracksSameSong(t, seedTrack)
+              );
+
+        let smartAlt: Track | null = seedTrack
+          ? pickSmartNextTrack(
+              seedTrack,
+              searchPool,
+              recentTrackIdsRef.current,
+              recentCoreTitlesRef.current,
+              tasteProfileRef.current,
+              undefined,
+              undefined,
+              recentArtistHistoryRef.current
+            )
+          : null;
+
+        if (!smartAlt && seedTrack && searchPool.length > 0) {
+          const seedDna = classifyTrackDNA(seedTrack);
+          let bestScore = -1e9;
+          for (const cand of searchPool) {
+            const candDna = classifyTrackDNA(cand);
+            let score = 0;
+            if (seedDna.languageBucket !== 'unknown' && candDna.languageBucket === seedDna.languageBucket) {
+              score += 60;
+            } else if (seedDna.languageBucket === candDna.languageBucket) {
+              score += 25;
+            } else if (candDna.languageBucket === 'dj_edm_jj' && seedDna.languageBucket !== 'dj_edm_jj') {
+              score -= 60;
+            }
+            if (candDna.subGenre === seedDna.subGenre) score += 35;
+            if (candDna.mood === seedDna.mood) score += 28;
+            if (candDna.tempoFeel === seedDna.tempoFeel) score += 12;
+            score -= Math.abs(candDna.energyLevel - seedDna.energyLevel) * 14;
+            if (candDna.formatMode === seedDna.formatMode) score += 10;
+            const tasteScore = scoreCandidateTaste(cand, tasteProfileRef.current).total;
+            score += Math.max(-20, Math.min(30, tasteScore / 3));
+            if (score > bestScore) {
+              bestScore = score;
+              smartAlt = cand;
+            }
+          }
+        }
+
+        if (smartAlt) {
+          const smartRest = seedTrack
+            ? buildCohesiveSmartQueue(
+                seedTrack,
+                searchPool.filter((t) => t.id !== smartAlt!.id),
+                recentTrackIdsRef.current,
+                14,
+                recentCoreTitlesRef.current,
+                tasteProfileRef.current
+              ).slice(1)
+            : [];
+          const baseList = seedTrack ? [seedTrack, smartAlt] : [smartAlt];
+          syncQueue([...baseList, ...smartRest]);
+          chosenTrack = smartAlt;
+          nextIndex = seedTrack ? 1 : 0;
+          shouldTopUpTail = true;
+        }
+      }
+
       if (!chosenTrack) return;
 
       const now = Date.now();
+      if (fromAutoEnded) {
+        lastAutoEndedRef.current = { trackId: currentTrackRef.current?.id || '', at: now };
+      }
       const isRapidSkip = !fromAutoEnded && now - lastTrackDispatchAtRef.current < 280;
       currentQueueIndexRef.current = nextIndex;
       lastTrackDispatchAtRef.current = now;
@@ -5380,6 +5543,7 @@ export default function App() {
         soundclubEngine.pausePlayback();
         stopNativePlaybackService();
       },
+      onEnded: () => handleNextTrack(true),
       onNativeTrackAdvanced: (event?: NativeTrackAdvancedEvent) => {
         void reconcileNativeAdvancedTrack(event);
       },
@@ -5432,11 +5596,25 @@ export default function App() {
       ? null
       : queueIsCustomPlaylistRef.current
       ? (idx >= 0 && queueRef.current[idx + 1] ? queueRef.current[idx + 1] : queueRef.current[0] || null)
-      : getUpcomingLookaheadTracks(currentTrack, queueRef.current, 5).find(
-          (t) =>
-            classifyTrackDNA(t).languageBucket === classifyTrackDNA(currentTrack).languageBucket &&
-            isHitQualityRadioTrack(t, currentTrack)
-        ) || null;
+      : (() => {
+          const lookahead = getUpcomingLookaheadTracks(currentTrack, queueRef.current, 6);
+          const curBucket = classifyTrackDNA(currentTrack).languageBucket;
+          return (
+            lookahead.find(
+              (t) =>
+                !isTrackSessionBanned(t) &&
+                !areTracksSameSong(t, currentTrack) &&
+                classifyTrackDNA(t).languageBucket === curBucket &&
+                isHitQualityRadioTrack(t, currentTrack)
+            ) ||
+            lookahead.find(
+              (t) => !isTrackSessionBanned(t) && !areTracksSameSong(t, currentTrack)
+            ) ||
+            (idx >= 0 && queueRef.current[idx + 1]
+              ? queueRef.current[idx + 1]
+              : queueRef.current.find((t) => t.id !== currentTrack.id) || null)
+          );
+        })();
     const nextTrack = nextItem && nextItem.id !== currentTrack?.id ? nextItem : null;
     const nextCached = nextTrack ? getCachedPlayableTrack(nextTrack) : null;
     syncNativePlaybackState(currentTrack, {
@@ -5512,11 +5690,25 @@ export default function App() {
         ? null
         : queueIsCustomPlaylistRef.current
         ? (idx >= 0 && queueRef.current[idx + 1] ? queueRef.current[idx + 1] : queueRef.current[0] || null)
-        : getUpcomingLookaheadTracks(track, queueRef.current, 5).find(
-            (t) =>
-              classifyTrackDNA(t).languageBucket === classifyTrackDNA(track).languageBucket &&
-              isHitQualityRadioTrack(t, track)
-          ) || null;
+        : (() => {
+            const lookahead = getUpcomingLookaheadTracks(track, queueRef.current, 6);
+            const curBucket = classifyTrackDNA(track).languageBucket;
+            return (
+              lookahead.find(
+                (t) =>
+                  !isTrackSessionBanned(t) &&
+                  !areTracksSameSong(t, track) &&
+                  classifyTrackDNA(t).languageBucket === curBucket &&
+                  isHitQualityRadioTrack(t, track)
+              ) ||
+              lookahead.find(
+                (t) => !isTrackSessionBanned(t) && !areTracksSameSong(t, track)
+              ) ||
+              (idx >= 0 && queueRef.current[idx + 1]
+                ? queueRef.current[idx + 1]
+                : queueRef.current.find((t) => t.id !== track.id) || null)
+            );
+          })();
       const nextTrack = nextItem && nextItem.id !== track.id ? nextItem : null;
       const nextCached = nextTrack ? getCachedPlayableTrack(nextTrack) : null;
       const isNativeActiveOrTransitioning =
@@ -5730,7 +5922,7 @@ export default function App() {
             await topUpQueueTailInBackground(seed, queueContextIdRef.current, true);
           }
         }
-        await refreshUpcomingQueueStreams(currentTrackRef.current || seed, queueRef.current);
+        await refreshUpcomingQueueStreams(currentTrackRef.current || seed, queueRef.current, undefined, true);
       } catch {
         // ignore background refill errors
       }

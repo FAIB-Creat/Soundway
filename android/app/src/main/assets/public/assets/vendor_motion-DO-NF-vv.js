@@ -10,20 +10,7 @@ import { a as __toESM, i as __requireESM, n as __esmMin, r as __exportAll, t as 
 * LICENSE file in the root directory of this source tree.
 */
 var require_react_production = /* @__PURE__ */ __commonJSMin(((exports) => {
-	var REACT_ELEMENT_TYPE = Symbol.for("react.transitional.element");
-	var REACT_PORTAL_TYPE = Symbol.for("react.portal");
-	var REACT_FRAGMENT_TYPE = Symbol.for("react.fragment");
-	var REACT_STRICT_MODE_TYPE = Symbol.for("react.strict_mode");
-	var REACT_PROFILER_TYPE = Symbol.for("react.profiler");
-	var REACT_CONSUMER_TYPE = Symbol.for("react.consumer");
-	var REACT_CONTEXT_TYPE = Symbol.for("react.context");
-	var REACT_FORWARD_REF_TYPE = Symbol.for("react.forward_ref");
-	var REACT_SUSPENSE_TYPE = Symbol.for("react.suspense");
-	var REACT_MEMO_TYPE = Symbol.for("react.memo");
-	var REACT_LAZY_TYPE = Symbol.for("react.lazy");
-	var REACT_ACTIVITY_TYPE = Symbol.for("react.activity");
-	var REACT_VIEW_TRANSITION_TYPE = Symbol.for("react.view_transition");
-	var MAYBE_ITERATOR_SYMBOL = Symbol.iterator;
+	var REACT_ELEMENT_TYPE = Symbol.for("react.transitional.element"), REACT_PORTAL_TYPE = Symbol.for("react.portal"), REACT_FRAGMENT_TYPE = Symbol.for("react.fragment"), REACT_STRICT_MODE_TYPE = Symbol.for("react.strict_mode"), REACT_PROFILER_TYPE = Symbol.for("react.profiler"), REACT_CONSUMER_TYPE = Symbol.for("react.consumer"), REACT_CONTEXT_TYPE = Symbol.for("react.context"), REACT_FORWARD_REF_TYPE = Symbol.for("react.forward_ref"), REACT_SUSPENSE_TYPE = Symbol.for("react.suspense"), REACT_MEMO_TYPE = Symbol.for("react.memo"), REACT_LAZY_TYPE = Symbol.for("react.lazy"), REACT_ACTIVITY_TYPE = Symbol.for("react.activity"), REACT_VIEW_TRANSITION_TYPE = Symbol.for("react.view_transition"), MAYBE_ITERATOR_SYMBOL = Symbol.iterator;
 	function getIteratorFn(maybeIterable) {
 		if (null === maybeIterable || "object" !== typeof maybeIterable) return null;
 		maybeIterable = MAYBE_ITERATOR_SYMBOL && maybeIterable[MAYBE_ITERATOR_SYMBOL] || maybeIterable["@@iterator"];
@@ -36,9 +23,7 @@ var require_react_production = /* @__PURE__ */ __commonJSMin(((exports) => {
 		enqueueForceUpdate: function() {},
 		enqueueReplaceState: function() {},
 		enqueueSetState: function() {}
-	};
-	var assign = Object.assign;
-	var emptyObject = {};
+	}, assign = Object.assign, emptyObject = {};
 	function Component(props, context, updater) {
 		this.props = props;
 		this.context = context;
@@ -72,8 +57,7 @@ var require_react_production = /* @__PURE__ */ __commonJSMin(((exports) => {
 		A: null,
 		T: null,
 		S: null
-	};
-	var hasOwnProperty = Object.prototype.hasOwnProperty;
+	}, hasOwnProperty = Object.prototype.hasOwnProperty;
 	function ReactElement(type, key, props) {
 		var refProp = props.ref;
 		return {
@@ -488,7 +472,7 @@ function memo(callback) {
 	};
 }
 // node_modules/motion-utils/dist/es/noop.mjs
-var noop = /* @__NO_SIDE_EFFECTS__ */ (any) => any;
+var noop = /*#__NO_SIDE_EFFECTS__*/ (any) => any;
 // node_modules/motion-utils/dist/es/pipe.mjs
 /**
 * Pipe
@@ -499,7 +483,7 @@ var noop = /* @__NO_SIDE_EFFECTS__ */ (any) => any;
 */
 var pipe = (...transformers) => transformers.reduce((a, b) => (v) => b(a(v)));
 // node_modules/motion-utils/dist/es/progress.mjs
-var progress = /* @__NO_SIDE_EFFECTS__ */ (from, to, value) => {
+var progress = /*#__NO_SIDE_EFFECTS__*/ (from, to, value) => {
 	const range = to - from;
 	return range ? (value - from) / range : 1;
 };
@@ -543,10 +527,10 @@ var SubscriptionManager = class {
 * @param seconds - Time in seconds.
 * @return milliseconds - Converted time in milliseconds.
 */
-var secondsToMilliseconds = /* @__NO_SIDE_EFFECTS__ */ (seconds) => seconds * 1e3;
-var millisecondsToSeconds = /* @__NO_SIDE_EFFECTS__ */ (milliseconds) => milliseconds / 1e3;
+var secondsToMilliseconds = /*#__NO_SIDE_EFFECTS__*/ (seconds) => seconds * 1e3;
+var millisecondsToSeconds = /*#__NO_SIDE_EFFECTS__*/ (milliseconds) => milliseconds / 1e3;
 // node_modules/motion-utils/dist/es/velocity-per-second.mjs
-var velocityPerSecond = /* @__NO_SIDE_EFFECTS__ */ (velocity, frameDuration) => frameDuration ? velocity * (1e3 / frameDuration) : 0;
+var velocityPerSecond = /*#__NO_SIDE_EFFECTS__*/ (velocity, frameDuration) => frameDuration ? velocity * (1e3 / frameDuration) : 0;
 // node_modules/motion-utils/dist/es/easing/cubic-bezier.mjs
 var calcBezier = (t, a1, a2) => (((1 - 3 * a2 + 3 * a1) * t + (3 * a2 - 6 * a1)) * t + 3 * a1) * t;
 var subdivisionPrecision = 1e-7;
@@ -570,9 +554,9 @@ function cubicBezier(mX1, mY1, mX2, mY2) {
 	return (t) => t === 0 || t === 1 ? t : calcBezier(getTForX(t), mY1, mY2);
 }
 // node_modules/motion-utils/dist/es/easing/modifiers/mirror.mjs
-var mirrorEasing = /* @__NO_SIDE_EFFECTS__ */ (easing) => (p) => p <= .5 ? easing(2 * p) / 2 : (2 - easing(2 * (1 - p))) / 2;
+var mirrorEasing = /*#__NO_SIDE_EFFECTS__*/ (easing) => (p) => p <= .5 ? easing(2 * p) / 2 : (2 - easing(2 * (1 - p))) / 2;
 // node_modules/motion-utils/dist/es/easing/modifiers/reverse.mjs
-var reverseEasing = /* @__NO_SIDE_EFFECTS__ */ (easing) => (p) => 1 - easing(1 - p);
+var reverseEasing = /*#__NO_SIDE_EFFECTS__*/ (easing) => (p) => 1 - easing(1 - p);
 // node_modules/motion-utils/dist/es/easing/back.mjs
 var backOut = /*@__PURE__*/ cubicBezier(.33, 1.53, .69, .99);
 var backIn = /*@__PURE__*/ reverseEasing(backOut);
@@ -588,11 +572,11 @@ var easeIn = /*@__PURE__*/ cubicBezier(.42, 0, 1, 1);
 var easeOut = /*@__PURE__*/ cubicBezier(0, 0, .58, 1);
 var easeInOut = /*@__PURE__*/ cubicBezier(.42, 0, .58, 1);
 // node_modules/motion-utils/dist/es/easing/utils/is-easing-array.mjs
-var isEasingArray = /* @__NO_SIDE_EFFECTS__ */ (ease) => {
+var isEasingArray = /*#__NO_SIDE_EFFECTS__*/ (ease) => {
 	return Array.isArray(ease) && typeof ease[0] !== "number";
 };
 // node_modules/motion-utils/dist/es/easing/utils/is-bezier-definition.mjs
-var isBezierDefinition = /* @__NO_SIDE_EFFECTS__ */ (easing) => Array.isArray(easing) && typeof easing[0] === "number";
+var isBezierDefinition = /*#__NO_SIDE_EFFECTS__*/ (easing) => Array.isArray(easing) && typeof easing[0] === "number";
 // node_modules/motion-utils/dist/es/easing/utils/map.mjs
 var easingLookup = {
 	linear: noop,
@@ -898,7 +882,7 @@ var hex = {
 	transform: rgba.transform
 };
 // node_modules/motion-dom/dist/es/value/types/numbers/units.mjs
-var createUnitType = /* @__NO_SIDE_EFFECTS__ */ (unit) => ({
+var createUnitType = /*#__NO_SIDE_EFFECTS__*/ (unit) => ({
 	test: (v) => typeof v === "string" && v.endsWith(unit) && v.split(" ").length === 1,
 	parse: parseFloat,
 	transform: (v) => `${v}${unit}`
@@ -2682,7 +2666,17 @@ function supportsBrowserAnimation(options) {
 	*/
 	if (!(subject instanceof HTMLElement) && !(subject instanceof SVGElement)) return false;
 	const { onUpdate, transformTemplate } = motionValue.owner.getProps();
-	return supportsWaapi() && name && (acceleratedValues.has(name) || colorProperties.has(name) && hasBrowserOnlyColors(keyframes)) && (name !== "transform" || !transformTemplate) && !onUpdate && !repeatDelay && repeatType !== "mirror" && damping !== 0 && type !== "inertia";
+	return supportsWaapi() && name && 
+	/**
+	* Force WAAPI for color properties with browser-only color formats
+	* (oklch, oklab, lab, lch, etc.) that the JS animation path can't parse.
+	*/
+	(acceleratedValues.has(name) || colorProperties.has(name) && hasBrowserOnlyColors(keyframes)) && (name !== "transform" || !transformTemplate) && 
+	/**
+	* If we're outputting values to onUpdate then we can't use WAAPI as there's
+	* no way to read the value from WAAPI every frame.
+	*/
+	!onUpdate && !repeatDelay && repeatType !== "mirror" && damping !== 0 && type !== "inertia";
 }
 // node_modules/motion-dom/dist/es/animation/AsyncMotionValueAnimation.mjs
 /**
@@ -6789,6 +6783,9 @@ function createProjectionNode$1({ attachResizeListener, defaultParent, measureSc
 			if (this.relativeTarget && this.relativeTargetOrigin && this.relativeParent && this.relativeParent.target) {
 				this.forceRelativeParentToResolveTarget();
 				calcRelativeBox(this.target, this.relativeTarget, this.relativeParent.target, this.options.layoutAnchor || void 0);
+				/**
+				* If we've only got a targetDelta, resolve it into a target
+				*/
 			} else if (this.targetDelta) {
 				if (Boolean(this.resumingFrom)) this.applyTransform(this.layout.layoutBox, false, this.target);
 				else copyBoxInto(this.target, this.layout.layoutBox);
@@ -8152,8 +8149,25 @@ var lowercaseSVGElements = [
 ];
 // node_modules/framer-motion/dist/es/render/dom/utils/is-svg-component.mjs
 function isSVGComponent(Component) {
-	if (typeof Component !== "string" || Component.includes("-")) return false;
-	else if (lowercaseSVGElements.indexOf(Component) > -1 || /[A-Z]/u.test(Component)) return true;
+	if (
+	/**
+	* If it's not a string, it's a custom React component. Currently we only support
+	* HTML custom React components.
+	*/
+	typeof Component !== "string" || 
+	/**
+	* If it contains a dash, the element is a custom HTML webcomponent.
+	*/
+	Component.includes("-")) return false;
+	else if (
+	/**
+	* If it's in our list of lowercase SVG tags, it's an SVG component
+	*/
+	lowercaseSVGElements.indexOf(Component) > -1 || 
+	/**
+	* If it contains a capital letter, it's an SVG component
+	*/
+	/[A-Z]/u.test(Component)) return true;
 	return false;
 }
 // node_modules/framer-motion/dist/es/render/dom/use-render.mjs

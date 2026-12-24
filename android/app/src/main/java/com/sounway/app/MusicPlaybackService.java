@@ -2196,14 +2196,22 @@ public class MusicPlaybackService extends Service {
         ingestExternalPlayedKeys(intent);
         String previousHeadTrackId = !upNextQueue.isEmpty() && upNextQueue.get(0) != null ? upNextQueue.get(0).trackId : "";
         String previousHeadUrl = !upNextQueue.isEmpty() && upNextQueue.get(0) != null ? upNextQueue.get(0).streamUrl : "";
-        upNextQueue.clear();
         if (queueJson == null || queueJson.trim().isEmpty()) {
-            releasePrePreparedPlayerAsync();
+            boolean keepCurrentNext =
+                (isPlaying || isLoading || isTransitioning || pendingAutoAdvanceOnRefill)
+                    && isValidStreamUrl(nextStreamUrl)
+                    && !isSameNativeTrack(nextTrackId, nextTitle, nextArtist, activeTrackId, currentTitle, currentArtist);
+            if (!keepCurrentNext) {
+                upNextQueue.clear();
+                releasePrePreparedPlayerAsync();
+            }
             return;
         }
+        upNextQueue.clear();
         try {
             JSONArray arr = new JSONArray(queueJson);
-            for (int i = 0; i < arr.length() && upNextQueue.size() < 20; i++) {
+            List<QueuedTrackMeta> fallbackNonIdentical = new ArrayList<>();
+            for (int i = 0; i < arr.length() && (upNextQueue.size() < 20 || fallbackNonIdentical.size() < 20); i++) {
                 QueuedTrackMeta meta = parseQueuedTrackMetaFromJson(arr.optJSONObject(i));
                 if (meta == null) continue;
                 addToNativeRecentPool(
@@ -2229,9 +2237,17 @@ public class MusicPlaybackService extends Service {
                     continue;
                 }
                 if (isNativeTrackPlayed(meta.trackId, meta.title, meta.artist)) {
+                    if (fallbackNonIdentical.size() < 20) {
+                        fallbackNonIdentical.add(meta);
+                    }
                     continue;
                 }
-                upNextQueue.add(meta);
+                if (upNextQueue.size() < 20) {
+                    upNextQueue.add(meta);
+                }
+            }
+            if (upNextQueue.isEmpty() && !fallbackNonIdentical.isEmpty()) {
+                upNextQueue.addAll(fallbackNonIdentical);
             }
             if (!upNextQueue.isEmpty()) {
                 QueuedTrackMeta head = upNextQueue.get(0);
@@ -2266,8 +2282,14 @@ public class MusicPlaybackService extends Service {
                     maybePrePrepareNextTrack();
                 }
             } else {
-                nextStreamUrl = "";
-                releasePrePreparedPlayerAsync();
+                boolean keepCurrentNext =
+                    (isPlaying || isLoading || isTransitioning || pendingAutoAdvanceOnRefill)
+                        && isValidStreamUrl(nextStreamUrl)
+                        && !isSameNativeTrack(nextTrackId, nextTitle, nextArtist, activeTrackId, currentTitle, currentArtist);
+                if (!keepCurrentNext) {
+                    nextStreamUrl = "";
+                    releasePrePreparedPlayerAsync();
+                }
             }
         } catch (Throwable ignored) {}
     }
@@ -5484,9 +5506,6 @@ public class MusicPlaybackService extends Service {
                                 activeTrackStallRetries = 0;
                                 pendingSeekMs = 0L;
                                 pendingSeekTrackId = "";
-                                lastKnownPositionMs = 0L;
-                                lastPositionMs = 0L;
-                                playbackBaselinePosMs = 0L;
                                 lastTickPosMs = -1L;
                                 lastNativeSeekTargetMs = -1L;
                                 lastNativeSeekAtElapsed = 0L;
@@ -5498,8 +5517,7 @@ public class MusicPlaybackService extends Service {
                                 acquireLocks();
                                 ensureForegroundStarted();
                                 if (isValidStreamUrl(nextStreamUrl)
-                                        && (isSameNativeTrack(nextTrackId, nextTitle, nextArtist, activeTrackId, currentTitle, currentArtist)
-                                            || isNativeTrackPlayed(nextTrackId, nextTitle, nextArtist))) {
+                                        && isSameNativeTrack(nextTrackId, nextTitle, nextArtist, activeTrackId, currentTitle, currentArtist)) {
                                     nextStreamUrl = "";
                                 }
                                 if (!isValidStreamUrl(nextStreamUrl) && !upNextQueue.isEmpty()) {
@@ -6429,6 +6447,27 @@ public class MusicPlaybackService extends Service {
             }
         }
 
+        // Pass 4: last-resort safety net so playback never stalls at 0:00 when valid tracks exist
+        if (chosen == null) {
+            long oldestSeq = Long.MAX_VALUE;
+            double bestTieScore = -1e9d;
+            for (int i = 0; i < nativeRecentPool.size(); i++) {
+                QueuedTrackMeta candidate = nativeRecentPool.get(i);
+                if (isSameNativeTrack(candidate.trackId, candidate.title, candidate.artist, activeTrackId, currentTitle, currentArtist)) {
+                    continue;
+                }
+                long seq = getNativePlayedOrderSeq(candidate.trackId, candidate.title, candidate.artist);
+                double tieScore = (candidate.smartScore > 0d ? candidate.smartScore : 50d)
+                    - (isArtistInRecentSpacingWindow(candidate.artist) ? 45d : 0d);
+                if (seq < oldestSeq || (seq == oldestSeq && tieScore > bestTieScore)) {
+                    oldestSeq = seq;
+                    bestTieScore = tieScore;
+                    chosen = candidate;
+                    chosenIdx = i;
+                }
+            }
+        }
+
         if (chosen == null || chosenIdx < 0) {
             return false;
         }
@@ -6452,6 +6491,7 @@ public class MusicPlaybackService extends Service {
     }
 
     private void promoteNextFromUpNextQueue() {
+        List<QueuedTrackMeta> skippedPlayed = new ArrayList<>();
         while (!upNextQueue.isEmpty()) {
             QueuedTrackMeta candidate = upNextQueue.remove(0);
             if (candidate == null || !isValidStreamUrl(candidate.streamUrl)) {
@@ -6461,6 +6501,7 @@ public class MusicPlaybackService extends Service {
                 continue;
             }
             if (isNativeTrackPlayed(candidate.trackId, candidate.title, candidate.artist)) {
+                skippedPlayed.add(candidate);
                 continue;
             }
             nextTrackId = candidate.trackId;
@@ -6476,6 +6517,24 @@ public class MusicPlaybackService extends Service {
             nextFormatMode = candidate.formatMode;
             nextStreamHeaders.clear();
             nextStreamHeaders.putAll(candidate.headers);
+            return;
+        }
+        if (!skippedPlayed.isEmpty()) {
+            QueuedTrackMeta fallback = skippedPlayed.remove(0);
+            upNextQueue.addAll(skippedPlayed);
+            nextTrackId = fallback.trackId;
+            nextTitle = fallback.title;
+            nextArtist = fallback.artist;
+            nextAlbum = fallback.album;
+            nextArtworkUrl = fallback.artworkUrl;
+            nextStreamUrl = fallback.streamUrl;
+            nextDurationMs = fallback.durationMs;
+            nextLanguageBucket = fallback.languageBucket;
+            nextSubRegion = fallback.subRegion;
+            nextSubGenre = fallback.subGenre;
+            nextFormatMode = fallback.formatMode;
+            nextStreamHeaders.clear();
+            nextStreamHeaders.putAll(fallback.headers);
             return;
         }
         nextStreamUrl = "";

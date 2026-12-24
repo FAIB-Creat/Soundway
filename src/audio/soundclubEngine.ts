@@ -556,6 +556,8 @@ class SoundclubAudioEngine {
   private hardwareTwsConnected = false;
   private hardwareDeviceLabel = 'Speaker Perangkat';
   private isFadingOutForEnd = false;
+  private lastNativeEndedAt = 0;
+  private lastCrossfadeEndAt = 0;
   private transitionMode: PlaybackTransitionMode = 'manual';
   private needsFadeIn = false;
   private fadeInDurationMs = MANUAL_ATTACK_FADEIN_MS;
@@ -1231,10 +1233,12 @@ class SoundclubAudioEngine {
       }
 
       const alreadyTriggered = this.isFadingOutForEnd;
+      const nowEnded = Date.now();
       this.isFadingOutForEnd = false;
       this.state.isPlaying = false;
       this.emit();
-      if (!alreadyTriggered) {
+      if (!alreadyTriggered || nowEnded - this.lastCrossfadeEndAt >= 1000) {
+        this.lastCrossfadeEndAt = nowEnded;
         this.onEndedCallback?.();
       }
     });
@@ -2072,10 +2076,18 @@ class SoundclubAudioEngine {
   }
 
   public crossfadeToNextTrack(): void {
+    const now = Date.now();
     if (this.isFadingOutForEnd) return;
+    if (now - this.lastCrossfadeEndAt < 1200) return;
+    this.lastCrossfadeEndAt = now;
+    const tokenBefore = this.activePlaybackToken;
+    const trackBefore = this.loadedTrackId;
     this.isFadingOutForEnd = true;
     this.stopTrimAndOutroMonitor();
     this.onEndedCallback?.();
+    if (this.activePlaybackToken === tokenBefore && this.loadedTrackId === trackBefore) {
+      this.isFadingOutForEnd = false;
+    }
   }
 
   private tryApplySmartHookForActiveTrack(): boolean {
@@ -3967,6 +3979,10 @@ class SoundclubAudioEngine {
         const prevDur = this.state.duration;
         this.hasStartedPlaybackForToken = true;
         this.introSeekResolvedForToken = true;
+        if (nextPlaying) {
+          this.isFadingOutForEnd = false;
+          this.lastNativeEndedAt = 0;
+        }
         this.state.isLoading = false;
         this.state.isPlaying = nextPlaying;
         this.userIntentPlay = nextPlaying;
@@ -4002,17 +4018,20 @@ class SoundclubAudioEngine {
         this.emit();
         break;
       }
-      case 'ENDED':
+      case 'ENDED': {
         this.stopNativeProgressTicker();
         this.nativeLastTickPerfMs = 0;
         this.state.isLoading = false;
         this.state.isPlaying = false;
-        if (!this.isFadingOutForEnd) {
-          this.isFadingOutForEnd = true;
+        const nowEnded = Date.now();
+        if (nowEnded - this.lastNativeEndedAt >= 1200) {
+          this.lastNativeEndedAt = nowEnded;
+          this.isFadingOutForEnd = false;
           this.emit();
           this.onEndedCallback?.();
         }
         break;
+      }
       case 'ERROR': {
         this.stopNativeProgressTicker();
         this.nativeLastTickPerfMs = 0;
@@ -4120,6 +4139,9 @@ class SoundclubAudioEngine {
     this.syncOfficialDurationFromTrack(track);
     this.userIntentPlay = true;
     this.wantsPlay = true;
+    this.isFadingOutForEnd = false;
+    this.lastNativeEndedAt = 0;
+    this.lastCrossfadeEndAt = 0;
     this.startBackgroundKeepAlive();
     this.reconnectAttempts = 0;
     this.reconnectInFlight = false;

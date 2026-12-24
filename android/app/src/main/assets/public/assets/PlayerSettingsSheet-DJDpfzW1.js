@@ -1,6 +1,6 @@
 import { a as __toESM } from "./rolldown-runtime-8HltpAfk.js";
-import { c as require_react, n as useDragControls, o as AnimatePresence, s as require_jsx_runtime, t as motion } from "./vendor_motion-DJLKWaCR.js";
-import { a as openOverlayPermissionSettings, b as createLucideIcon, c as estimateTrackBpm, f as Trash2, g as Moon, i as getDynamicIslandStatus, l as formatDuration, o as registerNativeAppActiveListener, p as SlidersHorizontal, s as setDynamicIslandEnabled, v as Disc3, y as Check } from "./index-CqbhALkG.js";
+import { c as require_react, n as useDragControls, o as AnimatePresence, s as require_jsx_runtime, t as motion } from "./vendor_motion-DO-NF-vv.js";
+import { S as createLucideIcon, a as getDynamicIslandStatus, b as Disc3, c as registerNativeAppActiveListener, d as formatDuration, h as SlidersHorizontal, i as getBatteryOptimizationStatus, l as setDynamicIslandEnabled, m as Trash2, o as openBatteryOptimizationSettings, s as openOverlayPermissionSettings, u as estimateTrackBpm, v as Moon, x as Check } from "./index-DnLAe_24.js";
 /**
 * @license lucide-react v0.546.0 - ISC
 *
@@ -31,6 +31,30 @@ var AudioLines = createLucideIcon("audio-lines", [
 	["path", {
 		d: "M22 10v3",
 		key: "154ddg"
+	}]
+]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
+var BatteryCharging = createLucideIcon("battery-charging", [
+	["path", {
+		d: "m11 7-3 5h4l-3 5",
+		key: "b4a64w"
+	}],
+	["path", {
+		d: "M14.856 6H16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.935",
+		key: "lre1cr"
+	}],
+	["path", {
+		d: "M22 14v-4",
+		key: "14q9d5"
+	}],
+	["path", {
+		d: "M5.14 18H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h2.936",
+		key: "13q5k0"
 	}]
 ]);
 /**
@@ -189,24 +213,28 @@ var import_react = /* @__PURE__ */ __toESM(require_react(), 1);
 var import_jsx_runtime = require_jsx_runtime();
 var SLEEP_PRESETS = [
 	{
+		value: 5,
+		label: "5 mnt"
+	},
+	{
 		value: 15,
-		label: "15 Menit"
+		label: "15 mnt"
 	},
 	{
 		value: 30,
-		label: "30 Menit"
+		label: "30 mnt"
 	},
 	{
 		value: 45,
-		label: "45 Menit"
+		label: "45 mnt"
 	},
 	{
 		value: 60,
-		label: "60 Menit"
+		label: "60 mnt"
 	},
 	{
 		value: "end_of_track",
-		label: "Akhir Lagu Ini"
+		label: "Akhir Lagu"
 	}
 ];
 var LYRIC_SIZE_OPTIONS = [
@@ -252,11 +280,13 @@ function formatTimerClock(ms) {
 	const secs = totalSec % 60;
 	return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
-function PlayerSettingsSheet({ open, initialTab = "settings", onClose, track, duration, masterVolume, onChangeMasterVolume, lyricsTextSize, onChangeLyricsTextSize, nightComfortActive, onToggleNightComfort, autoSkipIntroOutro, onToggleAutoSkipIntroOutro, capsuleDisplayMode, onChangeCapsuleDisplayMode, capsuleCapability, capsuleDismissedTemp = false, onRestoreCapsule, isNativeAndroid = false, overlayPermissionGranted = false, onRequestOverlayPermission, dynamicIslandStatus = null, onDynamicIslandStatusChange, islandOffsetDp = 13, onChangeIslandOffsetDp, sleepTimer, onSelectSleepTimer, onCancelSleepTimer, onClearCache }) {
+var PlayerSettingsSheet = import_react.memo(function PlayerSettingsSheet({ open, initialTab = "settings", onClose, track, duration, masterVolume, onChangeMasterVolume, lyricsTextSize, onChangeLyricsTextSize, nightComfortActive, onToggleNightComfort, autoSkipIntroOutro, onToggleAutoSkipIntroOutro, capsuleDisplayMode, onChangeCapsuleDisplayMode, capsuleCapability, capsuleDismissedTemp = false, onRestoreCapsule, isNativeAndroid = false, overlayPermissionGranted = false, onRequestOverlayPermission, dynamicIslandStatus = null, onDynamicIslandStatusChange, islandOffsetDp = 13, onChangeIslandOffsetDp, sleepTimer, onSelectSleepTimer, onCancelSleepTimer, onClearCache }) {
 	const [activeTab, setActiveTab] = import_react.useState(initialTab);
 	const [localIslandStatus, setLocalIslandStatus] = import_react.useState(dynamicIslandStatus);
 	const [isTogglingIsland, setIsTogglingIsland] = import_react.useState(false);
+	const [batteryIgnoring, setBatteryIgnoring] = import_react.useState(null);
 	const [cacheCleared, setCacheCleared] = import_react.useState(false);
+	const [draftVolumePct, setDraftVolumePct] = import_react.useState(null);
 	const dragControls = useDragControls();
 	import_react.useEffect(() => {
 		if (dynamicIslandStatus) setLocalIslandStatus(dynamicIslandStatus);
@@ -267,7 +297,13 @@ function PlayerSettingsSheet({ open, initialTab = "settings", onClose, track, du
 			setLocalIslandStatus(next);
 			onDynamicIslandStatusChange?.(next);
 		} catch {}
-	}, [onDynamicIslandStatusChange]);
+		if (isNativeAndroid) try {
+			const b = await getBatteryOptimizationStatus();
+			setBatteryIgnoring(b.ignoring);
+		} catch {
+			setBatteryIgnoring(false);
+		}
+	}, [isNativeAndroid, onDynamicIslandStatusChange]);
 	import_react.useEffect(() => {
 		if (open) {
 			setActiveTab(initialTab);
@@ -305,7 +341,8 @@ function PlayerSettingsSheet({ open, initialTab = "settings", onClose, track, du
 		return () => window.removeEventListener("keydown", handleKeyDown);
 	}, [open, onClose]);
 	const safeDuration = duration > 0 ? duration : track && track.duration > 0 ? track.duration : 210;
-	const volumePercent = Math.round(Math.max(0, Math.min(1, masterVolume)) * 100);
+	const committedVolumePercent = Math.round(Math.max(0, Math.min(1, masterVolume)) * 100);
+	const volumePercent = draftVolumePct !== null ? draftVolumePct : committedVolumePercent;
 	const estimatedBpm = import_react.useMemo(() => track ? estimateTrackBpm(track) : 0, [track]);
 	const releaseYear = import_react.useMemo(() => {
 		if (!track?.releaseDate) return "Terbaru";
@@ -381,110 +418,114 @@ function PlayerSettingsSheet({ open, initialTab = "settings", onClose, track, du
 				if (info.offset.y > 72 || info.velocity.y > 420) onClose();
 			},
 			onClick: (e) => e.stopPropagation(),
-			className: "w-full max-w-md max-h-[88dvh] rounded-t-[28px] sm:rounded-[28px] bg-[#0D0D12] border-t sm:border border-white/[0.08] flex flex-col overflow-hidden",
+			className: "w-full max-w-md max-h-[88dvh] rounded-t-[30px] sm:rounded-[30px] bg-[#0E0E13] border-t sm:border border-white/[0.06] flex flex-col overflow-hidden",
 			children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-				onPointerDown: (e) => dragControls.start(e),
-				className: "pt-3 pb-3.5 px-5 shrink-0 touch-none select-none cursor-grab active:cursor-grabbing border-b border-white/[0.08]",
+				onPointerDown: (e) => {
+					if (e.target?.closest("button")) return;
+					dragControls.start(e);
+				},
+				className: "pt-3 pb-3.5 px-5 shrink-0 touch-none select-none cursor-grab active:cursor-grabbing border-b border-white/[0.06]",
 				children: [
 					/* @__PURE__ */ import_jsx_runtime.jsx("button", {
 						type: "button",
 						onClick: onClose,
 						"aria-label": "Geser ke bawah atau ketuk untuk menutup panel",
 						className: "w-full flex items-center justify-center pb-3 -mt-1 focus:outline-none",
-						children: /* @__PURE__ */ import_jsx_runtime.jsx("span", { className: "w-10 h-1 rounded-full bg-white/25" })
+						children: /* @__PURE__ */ import_jsx_runtime.jsx("span", { className: "w-10 h-1 rounded-full bg-white/20" })
 					}),
 					/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 						className: "flex items-center gap-3 min-w-0",
 						children: [/* @__PURE__ */ import_jsx_runtime.jsx("div", {
-							className: "w-9 h-9 rounded-lg bg-[#15151B] flex items-center justify-center text-[#F4F4F5] shrink-0",
-							children: activeTab === "sleep" ? /* @__PURE__ */ import_jsx_runtime.jsx(Moon, { size: 17 }) : /* @__PURE__ */ import_jsx_runtime.jsx(SlidersHorizontal, { size: 17 })
+							className: "w-10 h-10 rounded-[14px] bg-[#15151C] flex items-center justify-center text-[#F5F5F7] shrink-0",
+							children: activeTab === "sleep" ? /* @__PURE__ */ import_jsx_runtime.jsx(Moon, { size: 18 }) : /* @__PURE__ */ import_jsx_runtime.jsx(SlidersHorizontal, { size: 18 })
 						}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 							className: "min-w-0 flex-1",
 							children: [/* @__PURE__ */ import_jsx_runtime.jsx("h3", {
-								className: "text-sm font-semibold tracking-[-0.02em] text-[#F4F4F5] truncate",
+								className: "text-[15px] font-semibold tracking-[-0.02em] text-[#F5F5F7] truncate",
 								children: activeTab === "sleep" ? "Sleep Timer" : "Pengaturan Pemutar"
 							}), /* @__PURE__ */ import_jsx_runtime.jsx("p", {
-								className: "text-[11px] text-[#A1A1AA] truncate",
+								className: "text-[12px] text-[#A1A1AA] truncate",
 								children: track ? `${track.title} · ${track.artist}` : `Soundway · v4.6.6`
 							})]
 						})]
 					}),
 					/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-						className: "relative grid grid-cols-2 bg-[#15151B] rounded-xl p-1 mt-3.5",
+						className: "grid grid-cols-2 relative p-1 rounded-full bg-[#15151C] mt-3.5",
 						role: "tablist",
 						"aria-label": "Pilih bagian menu pemutar",
-						children: [/* @__PURE__ */ import_jsx_runtime.jsxs("button", {
-							type: "button",
-							role: "tab",
-							"aria-selected": activeTab === "settings",
-							onClick: () => setActiveTab("settings"),
-							className: `relative z-10 min-h-[42px] rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${activeTab === "settings" ? "text-[#000000]" : "text-[#A1A1AA] hover:text-[#F4F4F5]"}`,
-							children: [
-								activeTab === "settings" && /* @__PURE__ */ import_jsx_runtime.jsx(motion.span, {
-									layoutId: "player-settings-active-tab",
-									transition: {
-										duration: .24,
-										ease: SHEET_EASE
-									},
-									className: "absolute inset-0 rounded-xl bg-[#F4F4F5] -z-10"
-								}),
-								/* @__PURE__ */ import_jsx_runtime.jsx(SlidersHorizontal, {
+						children: [
+							/* @__PURE__ */ import_jsx_runtime.jsx("div", {
+								"aria-hidden": "true",
+								className: "pointer-events-none absolute top-1 bottom-1 left-1 w-[calc(50%-4px)] rounded-full bg-[#F5F5F7] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]",
+								style: {
+									transform: activeTab === "sleep" ? "translate3d(100%, 0, 0)" : "translate3d(0, 0, 0)",
+									willChange: "transform"
+								}
+							}),
+							/* @__PURE__ */ import_jsx_runtime.jsxs("button", {
+								type: "button",
+								role: "tab",
+								"aria-selected": activeTab === "settings",
+								onClick: () => setActiveTab("settings"),
+								className: `relative z-10 min-h-[40px] rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors duration-200 ${activeTab === "settings" ? "text-[#09090B]" : "text-white/65 hover:text-white"}`,
+								children: [/* @__PURE__ */ import_jsx_runtime.jsx(SlidersHorizontal, {
 									size: 14,
 									"aria-hidden": "true"
-								}),
-								/* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "Pengaturan" })
-							]
-						}), /* @__PURE__ */ import_jsx_runtime.jsxs("button", {
-							type: "button",
-							role: "tab",
-							"aria-selected": activeTab === "sleep",
-							onClick: () => setActiveTab("sleep"),
-							className: `relative z-10 min-h-[42px] rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${activeTab === "sleep" ? "text-[#000000]" : "text-[#A1A1AA] hover:text-[#F4F4F5]"}`,
-							children: [
-								activeTab === "sleep" && /* @__PURE__ */ import_jsx_runtime.jsx(motion.span, {
-									layoutId: "player-settings-active-tab",
-									transition: {
-										duration: .24,
-										ease: SHEET_EASE
-									},
-									className: "absolute inset-0 rounded-xl bg-[#F4F4F5] -z-10"
-								}),
-								/* @__PURE__ */ import_jsx_runtime.jsx(Moon, {
-									size: 14,
-									"aria-hidden": "true"
-								}),
-								/* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "Sleep Timer" }),
-								sleepTimer && /* @__PURE__ */ import_jsx_runtime.jsxs("span", {
-									className: `text-[10px] font-mono tabular-nums ${activeTab === "sleep" ? "text-[#000000]/75" : "text-[#E4E4E7]"}`,
-									children: [
-										"·",
-										" ",
-										sleepTimer.preset === "end_of_track" ? "Akhir" : formatTimerClock(sleepTimer.remainingMs)
-									]
-								})
-							]
-						})]
+								}), /* @__PURE__ */ import_jsx_runtime.jsx("span", {
+									className: "whitespace-nowrap",
+									children: "Pengaturan"
+								})]
+							}),
+							/* @__PURE__ */ import_jsx_runtime.jsxs("button", {
+								type: "button",
+								role: "tab",
+								"aria-selected": activeTab === "sleep",
+								onClick: () => setActiveTab("sleep"),
+								className: `relative z-10 min-h-[40px] rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors duration-200 ${activeTab === "sleep" ? "text-[#09090B]" : "text-white/65 hover:text-white"}`,
+								children: [
+									/* @__PURE__ */ import_jsx_runtime.jsx(Moon, {
+										size: 14,
+										"aria-hidden": "true"
+									}),
+									/* @__PURE__ */ import_jsx_runtime.jsx("span", {
+										className: "whitespace-nowrap",
+										children: "Sleep Timer"
+									}),
+									sleepTimer && /* @__PURE__ */ import_jsx_runtime.jsxs("span", {
+										className: `text-[10px] font-mono tabular-nums shrink-0 whitespace-nowrap ${activeTab === "sleep" ? "text-[#09090B]/70" : "text-white/80"}`,
+										children: [
+											"·",
+											" ",
+											sleepTimer.preset === "end_of_track" ? "Akhir" : formatTimerClock(sleepTimer.remainingMs)
+										]
+									})
+								]
+							})
+						]
 					})
 				]
 			}), /* @__PURE__ */ import_jsx_runtime.jsx("div", {
-				className: "flex-1 overflow-y-auto px-5 py-4 space-y-4 no-scrollbar pb-[max(1.25rem,env(safe-area-inset-bottom))]",
+				className: "flex-1 overflow-y-auto px-5 py-4 space-y-4 no-scrollbar pb-[max(1.5rem,env(safe-area-inset-bottom))]",
 				children: activeTab === "settings" ? /* @__PURE__ */ import_jsx_runtime.jsxs(import_jsx_runtime.Fragment, { children: [
 					/* @__PURE__ */ import_jsx_runtime.jsxs("section", {
-						className: "rounded-xl bg-[#15151B] p-4 space-y-3",
+						className: "rounded-[22px] bg-[#15151C] p-4 space-y-3.5",
 						children: [
 							/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-								className: "flex items-center justify-between gap-2",
+								className: "flex items-center justify-between gap-3",
 								children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-									className: "flex items-center gap-2 text-xs font-semibold text-[#F4F4F5]",
+									className: "flex items-center gap-2 text-xs font-semibold text-[#F5F5F7] min-w-0",
 									children: [volumePercent === 0 ? /* @__PURE__ */ import_jsx_runtime.jsx(VolumeX, {
 										size: 15,
-										className: "text-[#A1A1AA]"
+										className: "text-[#A1A1AA] shrink-0"
 									}) : /* @__PURE__ */ import_jsx_runtime.jsx(Volume2, {
 										size: 15,
-										className: "text-[#F4F4F5]"
-									}), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "Pengatur Volume Presisi" })]
+										className: "text-[#F5F5F7] shrink-0"
+									}), /* @__PURE__ */ import_jsx_runtime.jsx("span", {
+										className: "truncate",
+										children: "Pengatur Volume Presisi"
+									})]
 								}), /* @__PURE__ */ import_jsx_runtime.jsxs("span", {
-									className: "text-xs font-mono font-semibold tabular-nums text-[#F4F4F5]",
+									className: "tabular-nums font-semibold text-sm text-white shrink-0 whitespace-nowrap",
 									children: [volumePercent, "%"]
 								})]
 							}),
@@ -494,22 +535,40 @@ function PlayerSettingsSheet({ open, initialTab = "settings", onClose, track, du
 								max: 100,
 								step: 1,
 								value: volumePercent,
-								onChange: (e) => onChangeMasterVolume(Number(e.target.value) / 100),
+								onInput: (e) => {
+									const pct = Number(e.target.value);
+									setDraftVolumePct(pct);
+									onChangeMasterVolume(pct / 100);
+								},
+								onChange: (e) => {
+									const pct = Number(e.target.value);
+									setDraftVolumePct(pct);
+									onChangeMasterVolume(pct / 100);
+								},
+								onPointerUp: () => setDraftVolumePct(null),
+								onPointerCancel: () => setDraftVolumePct(null),
+								onBlur: () => setDraftVolumePct(null),
 								"aria-label": "Volume utama pemutar",
-								style: { background: `linear-gradient(to right, #F4F4F5 ${volumePercent}%, rgba(255,255,255,0.12) ${volumePercent}%)` },
+								style: { background: `linear-gradient(to right, var(--accent) ${volumePercent}%, rgba(255,255,255,0.12) ${volumePercent}%)` },
 								className: "w-full h-1.5 rounded-full soundway-slider"
 							}),
 							/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-								className: "grid grid-cols-2 gap-1.5 bg-[#0D0D12] rounded-lg p-1",
+								className: "grid grid-cols-2 gap-2 pt-0.5",
 								children: [/* @__PURE__ */ import_jsx_runtime.jsxs("button", {
 									type: "button",
-									onClick: () => onChangeMasterVolume(0),
-									className: `min-h-[40px] rounded-md text-xs font-medium flex items-center justify-center gap-1.5 transition-colors duration-200 active:scale-[0.96] ${volumePercent === 0 ? "bg-[#1C1C24] text-[#F4F4F5]" : "text-[#A1A1AA] hover:text-[#F4F4F5]"}`,
+									onClick: () => {
+										setDraftVolumePct(null);
+										onChangeMasterVolume(0);
+									},
+									className: `min-h-[38px] rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 transition-transform duration-150 ease-[cubic-bezier(0.34,1.56,0.64,1)] active:scale-[0.94] ${volumePercent === 0 ? "bg-[#F5F5F7] text-[#09090B]" : "bg-[#1D1D26] text-white/80 hover:text-white"}`,
 									children: [/* @__PURE__ */ import_jsx_runtime.jsx(VolumeX, { size: 14 }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "Mute (0%)" })]
 								}), /* @__PURE__ */ import_jsx_runtime.jsxs("button", {
 									type: "button",
-									onClick: () => onChangeMasterVolume(1),
-									className: `min-h-[40px] rounded-md text-xs font-medium flex items-center justify-center gap-1.5 transition-colors duration-200 active:scale-[0.96] ${volumePercent === 100 ? "bg-[#1C1C24] text-[#F4F4F5]" : "text-[#A1A1AA] hover:text-[#F4F4F5]"}`,
+									onClick: () => {
+										setDraftVolumePct(null);
+										onChangeMasterVolume(1);
+									},
+									className: `min-h-[38px] rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 transition-transform duration-150 ease-[cubic-bezier(0.34,1.56,0.64,1)] active:scale-[0.94] ${volumePercent === 100 ? "bg-[#F5F5F7] text-[#09090B]" : "bg-[#1D1D26] text-white/80 hover:text-white"}`,
 									children: [/* @__PURE__ */ import_jsx_runtime.jsx(Volume2, { size: 14 }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "Max (100%)" })]
 								})]
 							})
@@ -521,22 +580,33 @@ function PlayerSettingsSheet({ open, initialTab = "settings", onClose, track, du
 							/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 								className: "py-3.5 space-y-2.5",
 								children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-									className: "flex items-center gap-2 text-xs font-semibold text-[#F4F4F5]",
+									className: "flex items-center gap-2 text-xs font-semibold text-[#F5F5F7]",
 									children: [/* @__PURE__ */ import_jsx_runtime.jsx(Type, {
 										size: 14,
 										className: "text-[#A1A1AA]"
 									}), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "Ukuran Teks Lirik" })]
-								}), /* @__PURE__ */ import_jsx_runtime.jsx("div", {
-									className: "grid grid-cols-3 gap-1 bg-[#15151B] rounded-lg p-1",
-									children: LYRIC_SIZE_OPTIONS.map((opt) => {
+								}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+									className: "grid grid-cols-3 relative p-1 rounded-full bg-[#15151C]",
+									role: "radiogroup",
+									"aria-label": "Pilih ukuran teks lirik",
+									children: [/* @__PURE__ */ import_jsx_runtime.jsx("div", {
+										"aria-hidden": "true",
+										className: "pointer-events-none absolute top-1 bottom-1 left-1 w-[calc(33.3333%-2.67px)] rounded-full bg-[#F5F5F7] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]",
+										style: {
+											transform: `translate3d(${lyricsTextSize === "large" ? 200 : lyricsTextSize === "medium" ? 100 : 0}%, 0, 0)`,
+											willChange: "transform"
+										}
+									}), LYRIC_SIZE_OPTIONS.map((opt) => {
 										const active = lyricsTextSize === opt.value;
 										return /* @__PURE__ */ import_jsx_runtime.jsx("button", {
 											type: "button",
+											role: "radio",
+											"aria-checked": active,
 											onClick: () => onChangeLyricsTextSize(opt.value),
-											className: `min-h-[38px] rounded-md text-xs font-semibold transition-colors duration-200 active:scale-[0.96] ${active ? "bg-[#FFFFFF] text-[#000000]" : "text-[#A1A1AA] hover:text-[#F4F4F5]"}`,
+											className: `relative z-10 min-h-[38px] rounded-full text-xs font-semibold transition-colors duration-200 ${active ? "text-[#09090B]" : "text-white/65 hover:text-white"}`,
 											children: opt.label
 										}, opt.value);
-									})
+									})]
 								})]
 							}),
 							/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
@@ -544,14 +614,14 @@ function PlayerSettingsSheet({ open, initialTab = "settings", onClose, track, du
 								children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 									className: "min-w-0",
 									children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-										className: "flex items-center gap-2 text-xs font-semibold text-[#F4F4F5]",
+										className: "flex items-center gap-2 text-xs font-semibold text-[#F5F5F7]",
 										children: [/* @__PURE__ */ import_jsx_runtime.jsx(Moon, {
 											size: 14,
 											className: "text-[#A1A1AA] shrink-0"
 										}), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "Night Comfort Mode" })]
 									}), /* @__PURE__ */ import_jsx_runtime.jsx("p", {
 										className: "text-[11px] text-[#A1A1AA] mt-0.5 leading-snug",
-										children: "Redam frekuensi tinggi saat malam"
+										children: "Suara lebih adem buat dengerin malam hari"
 									})]
 								}), /* @__PURE__ */ import_jsx_runtime.jsx("button", {
 									type: "button",
@@ -559,10 +629,16 @@ function PlayerSettingsSheet({ open, initialTab = "settings", onClose, track, du
 									"aria-checked": nightComfortActive,
 									"aria-label": "Night Comfort Mode",
 									onClick: () => onToggleNightComfort(!nightComfortActive),
-									className: "min-w-[48px] min-h-[44px] flex items-center justify-end shrink-0",
+									className: "min-w-[48px] min-h-[44px] flex items-center justify-end shrink-0 active:scale-[0.94] transition-transform duration-150",
 									children: /* @__PURE__ */ import_jsx_runtime.jsx("span", {
-										className: `relative block w-12 h-7 rounded-full transition-colors duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${nightComfortActive ? "bg-[#F4F4F5]" : "bg-white/[0.12]"}`,
-										children: /* @__PURE__ */ import_jsx_runtime.jsx("span", { className: `absolute top-1 left-1 block w-5 h-5 rounded-full transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${nightComfortActive ? "translate-x-5 bg-[#000000]" : "translate-x-0 bg-[#F4F4F5]"}` })
+										className: `relative block w-12 h-7 rounded-full transition-colors duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${nightComfortActive ? "bg-[#F5F5F7]" : "bg-white/[0.14]"}`,
+										children: /* @__PURE__ */ import_jsx_runtime.jsx("span", {
+											style: {
+												transform: nightComfortActive ? "translate3d(20px, 0, 0)" : "translate3d(0, 0, 0)",
+												willChange: "transform"
+											},
+											className: `absolute top-1 left-1 block w-5 h-5 rounded-full transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${nightComfortActive ? "bg-[#09090B]" : "bg-[#F5F5F7]"}`
+										})
 									})
 								})]
 							}),
@@ -571,14 +647,14 @@ function PlayerSettingsSheet({ open, initialTab = "settings", onClose, track, du
 								children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 									className: "min-w-0",
 									children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-										className: "flex items-center gap-2 text-xs font-semibold text-[#F4F4F5]",
+										className: "flex items-center gap-2 text-xs font-semibold text-[#F5F5F7]",
 										children: [/* @__PURE__ */ import_jsx_runtime.jsx(FastForward, {
 											size: 14,
 											className: "text-[#A1A1AA] shrink-0"
 										}), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "Auto-Skip Intro & Hening" })]
 									}), /* @__PURE__ */ import_jsx_runtime.jsx("p", {
 										className: "text-[11px] text-[#A1A1AA] mt-0.5 leading-snug",
-										children: "Lewati hening panjang awal dan akhir"
+										children: "Lewati jeda hening panjang awal dan akhir"
 									})]
 								}), /* @__PURE__ */ import_jsx_runtime.jsx("button", {
 									type: "button",
@@ -586,10 +662,16 @@ function PlayerSettingsSheet({ open, initialTab = "settings", onClose, track, du
 									"aria-checked": autoSkipIntroOutro,
 									"aria-label": "Auto-Skip Intro dan Hening",
 									onClick: () => onToggleAutoSkipIntroOutro(!autoSkipIntroOutro),
-									className: "min-w-[48px] min-h-[44px] flex items-center justify-end shrink-0",
+									className: "min-w-[48px] min-h-[44px] flex items-center justify-end shrink-0 active:scale-[0.94] transition-transform duration-150",
 									children: /* @__PURE__ */ import_jsx_runtime.jsx("span", {
-										className: `relative block w-12 h-7 rounded-full transition-colors duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${autoSkipIntroOutro ? "bg-[#F4F4F5]" : "bg-white/[0.12]"}`,
-										children: /* @__PURE__ */ import_jsx_runtime.jsx("span", { className: `absolute top-1 left-1 block w-5 h-5 rounded-full transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${autoSkipIntroOutro ? "translate-x-5 bg-[#000000]" : "translate-x-0 bg-[#F4F4F5]"}` })
+										className: `relative block w-12 h-7 rounded-full transition-colors duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${autoSkipIntroOutro ? "bg-[#F5F5F7]" : "bg-white/[0.14]"}`,
+										children: /* @__PURE__ */ import_jsx_runtime.jsx("span", {
+											style: {
+												transform: autoSkipIntroOutro ? "translate3d(20px, 0, 0)" : "translate3d(0, 0, 0)",
+												willChange: "transform"
+											},
+											className: `absolute top-1 left-1 block w-5 h-5 rounded-full transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${autoSkipIntroOutro ? "bg-[#09090B]" : "bg-[#F5F5F7]"}`
+										})
 									})
 								})]
 							})
@@ -624,10 +706,10 @@ function PlayerSettingsSheet({ open, initialTab = "settings", onClose, track, du
 										role: "radio",
 										"aria-checked": active,
 										onClick: () => onChangeCapsuleDisplayMode(opt.value),
-										className: `w-full min-h-[54px] text-left px-2 py-2.5 rounded-lg flex items-center gap-3 transition-colors duration-150 ${active ? "bg-[#15151B] text-[#F4F4F5]" : "text-[#D4D4D8] hover:bg-[#15151B]/60"}`,
+										className: `w-full min-h-[54px] text-left px-2.5 py-2.5 rounded-[18px] flex items-center gap-3 transition-colors duration-150 ${active ? "bg-[#15151C] text-[#F5F5F7]" : "text-[#D4D4D8] hover:bg-[#15151C]/60"}`,
 										children: [
 											/* @__PURE__ */ import_jsx_runtime.jsx("span", {
-												className: `w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-colors duration-200 ${active ? "bg-[#FFFFFF] text-[#000000]" : "bg-[#15151B] text-[#71717A]"}`,
+												className: `w-9 h-9 rounded-[14px] flex items-center justify-center shrink-0 transition-colors duration-200 ${active ? "bg-[#F5F5F7] text-[#09090B]" : "bg-[#15151C] text-[#71717A]"}`,
 												children: /* @__PURE__ */ import_jsx_runtime.jsx(ModeIcon, {
 													size: 15,
 													"aria-hidden": "true"
@@ -636,7 +718,7 @@ function PlayerSettingsSheet({ open, initialTab = "settings", onClose, track, du
 											/* @__PURE__ */ import_jsx_runtime.jsxs("span", {
 												className: "min-w-0 flex-1",
 												children: [/* @__PURE__ */ import_jsx_runtime.jsx("span", {
-													className: "block text-xs font-semibold leading-snug text-[#F4F4F5]",
+													className: "block text-xs font-semibold leading-snug text-[#F5F5F7]",
 													children: opt.title
 												}), /* @__PURE__ */ import_jsx_runtime.jsx("span", {
 													className: "block text-[11px] text-[#A1A1AA] mt-0.5 leading-snug truncate",
@@ -646,18 +728,18 @@ function PlayerSettingsSheet({ open, initialTab = "settings", onClose, track, du
 											/* @__PURE__ */ import_jsx_runtime.jsx("span", {
 												className: "w-4 flex items-center justify-center shrink-0",
 												"aria-hidden": "true",
-												children: /* @__PURE__ */ import_jsx_runtime.jsx("span", { className: `w-2 h-2 rounded-full transition-[transform,opacity] duration-200 ${active ? "bg-[#F4F4F5] scale-100 opacity-100" : "bg-white/20 scale-75 opacity-0"}` })
+												children: /* @__PURE__ */ import_jsx_runtime.jsx("span", { className: `w-2 h-2 rounded-full transition-[transform,opacity] duration-200 ${active ? "bg-[#F5F5F7] scale-100 opacity-100" : "bg-white/20 scale-75 opacity-0"}` })
 											})
 										]
 									}, opt.value);
 								})
 							}),
 							/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-								className: "rounded-xl bg-[#15151B] px-3.5 py-3 flex items-center justify-between gap-3",
+								className: "rounded-[22px] bg-[#15151C] px-4 py-3 flex items-center justify-between gap-3",
 								children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 									className: "min-w-0 flex-1",
 									children: [/* @__PURE__ */ import_jsx_runtime.jsx("p", {
-										className: "text-xs font-semibold text-[#F4F4F5]",
+										className: "text-xs font-semibold text-[#F5F5F7]",
 										children: "Dynamic Island"
 									}), effectiveUserEnabled && !effectiveCanDrawOverlays ? /* @__PURE__ */ import_jsx_runtime.jsx("button", {
 										type: "button",
@@ -691,8 +773,34 @@ function PlayerSettingsSheet({ open, initialTab = "settings", onClose, track, du
 									})
 								})]
 							}),
+							isNativeAndroid && /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+								className: "rounded-[22px] bg-[#15151C] px-4 py-3 flex items-center justify-between gap-3",
+								children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+									className: "min-w-0 flex-1",
+									children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+										className: "flex items-center gap-1.5",
+										children: [/* @__PURE__ */ import_jsx_runtime.jsx(BatteryCharging, {
+											size: 14,
+											className: "text-[#A1A1AA] shrink-0"
+										}), /* @__PURE__ */ import_jsx_runtime.jsx("p", {
+											className: "text-xs font-semibold text-[#F5F5F7] truncate",
+											children: "Pemutaran Latar Belakang"
+										})]
+									}), /* @__PURE__ */ import_jsx_runtime.jsx("p", {
+										className: "text-[11px] text-[#A1A1AA] mt-0.5 leading-snug",
+										children: batteryIgnoring ? "Aktif · Musik tetap jalan saat layar mati" : "Perlu Diizinkan · Xiaomi/Oppo/Vivo/Samsung: pilih Tanpa Pembatasan"
+									})]
+								}), /* @__PURE__ */ import_jsx_runtime.jsx("button", {
+									type: "button",
+									onClick: () => {
+										openBatteryOptimizationSettings().then(() => refreshIslandStatus());
+									},
+									className: `min-h-[34px] px-3 rounded-full text-[11px] font-semibold shrink-0 whitespace-nowrap transition-transform duration-150 active:scale-[0.95] ${batteryIgnoring ? "bg-[#1D1D26] text-[#D4D4D8]" : "bg-[#F5F5F7] text-[#09090B]"}`,
+									children: batteryIgnoring ? "Aktif" : "Izinkan"
+								})]
+							}),
 							onChangeIslandOffsetDp && /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-								className: "rounded-xl bg-[#15151B] px-3.5 py-3.5 space-y-2.5",
+								className: "rounded-[22px] bg-[#15151C] px-4 py-3.5 space-y-2.5",
 								children: [
 									/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 										className: "flex items-center justify-between gap-2",
@@ -742,7 +850,7 @@ function PlayerSettingsSheet({ open, initialTab = "settings", onClose, track, du
 							capsuleDismissedTemp && onRestoreCapsule && /* @__PURE__ */ import_jsx_runtime.jsxs("button", {
 								type: "button",
 								onClick: onRestoreCapsule,
-								className: "w-full min-h-[44px] rounded-xl bg-[#15151B] text-xs font-semibold text-[#F4F4F5] hover:bg-[#1C1C24] flex items-center justify-center gap-2 transition-colors active:scale-[0.97]",
+								className: "w-full min-h-[44px] rounded-full bg-[#15151C] text-xs font-semibold text-[#F5F5F7] hover:bg-[#1D1D26] flex items-center justify-center gap-2 transition-transform duration-150 ease-[cubic-bezier(0.34,1.56,0.64,1)] active:scale-[0.95]",
 								children: [/* @__PURE__ */ import_jsx_runtime.jsx(RotateCcw, {
 									size: 14,
 									"aria-hidden": "true"
@@ -847,7 +955,7 @@ function PlayerSettingsSheet({ open, initialTab = "settings", onClose, track, du
 								setCacheCleared(true);
 								window.setTimeout(() => setCacheCleared(false), 2600);
 							},
-							className: "w-full min-h-[46px] rounded-xl bg-[#15151B] hover:bg-[#1C1C24] px-3.5 py-2.5 flex items-center justify-between gap-3 text-left transition-colors active:scale-[0.98]",
+							className: "w-full min-h-[48px] rounded-[20px] bg-[#15151C] hover:bg-[#1D1D26] px-4 py-3 flex items-center justify-between gap-3 text-left transition-transform duration-150 ease-[cubic-bezier(0.34,1.56,0.64,1)] active:scale-[0.97]",
 							children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 								className: "min-w-0",
 								children: [/* @__PURE__ */ import_jsx_runtime.jsx("p", {
@@ -880,7 +988,7 @@ function PlayerSettingsSheet({ open, initialTab = "settings", onClose, track, du
 					className: "space-y-4",
 					children: [
 						/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-							className: "rounded-xl bg-[#15151B] py-5 px-4 flex flex-col items-center justify-center",
+							className: "rounded-[24px] bg-[#15151C] py-5 px-4 flex flex-col items-center justify-center",
 							children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 								className: "relative w-44 h-44 flex items-center justify-center",
 								children: [/* @__PURE__ */ import_jsx_runtime.jsxs("svg", {
@@ -931,14 +1039,13 @@ function PlayerSettingsSheet({ open, initialTab = "settings", onClose, track, du
 							})]
 						}),
 						/* @__PURE__ */ import_jsx_runtime.jsx("div", {
-							className: "grid grid-cols-2 gap-2",
+							className: "grid grid-cols-2 gap-2.5",
 							children: SLEEP_PRESETS.map((preset) => {
 								const active = sleepTimer?.preset === preset.value;
-								const isEndOfTrack = preset.value === "end_of_track";
 								return /* @__PURE__ */ import_jsx_runtime.jsx("button", {
 									type: "button",
 									onClick: () => onSelectSleepTimer(preset.value),
-									className: `min-h-[46px] px-3 rounded-xl text-xs font-semibold transition-colors duration-150 active:scale-[0.96] ${isEndOfTrack ? "col-span-2" : ""} ${active ? "bg-[#FFFFFF] text-[#000000]" : "bg-[#15151B] text-[#F4F4F5] hover:bg-[#1C1C24]"}`,
+									className: `min-h-[46px] px-3 rounded-full text-xs font-semibold transition-transform duration-150 ease-[cubic-bezier(0.34,1.56,0.64,1)] active:scale-[0.94] ${active ? "bg-[#F5F5F7] text-[#09090B]" : "bg-[#15151C] text-[#F5F5F7] hover:bg-[#1D1D26]"}`,
 									children: preset.label
 								}, String(preset.value));
 							})
@@ -946,7 +1053,7 @@ function PlayerSettingsSheet({ open, initialTab = "settings", onClose, track, du
 						sleepTimer && /* @__PURE__ */ import_jsx_runtime.jsx("button", {
 							type: "button",
 							onClick: onCancelSleepTimer,
-							className: "w-full min-h-[44px] rounded-xl bg-[#15151B] text-xs font-semibold text-[#E4E4E7] hover:bg-[#1C1C24] transition-colors active:scale-[0.97]",
+							className: "w-full min-h-[44px] rounded-full bg-[#15151C] text-xs font-semibold text-white/85 hover:bg-[#1D1D26] transition-transform duration-150 ease-[cubic-bezier(0.34,1.56,0.64,1)] active:scale-[0.95]",
 							children: "Matikan Sleep Timer"
 						})
 					]
@@ -954,5 +1061,5 @@ function PlayerSettingsSheet({ open, initialTab = "settings", onClose, track, du
 			})]
 		})
 	}) });
-}
+});
 export { PlayerSettingsSheet };

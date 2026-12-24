@@ -1306,7 +1306,7 @@ const CLASSIC_KEYWORD_RE =
   /\b(nostalgia|90s|2000s|classic|lawas|kenangan|gold|padamu|sejati|isabella|cindai|purnama|bukan cinta biasa|mungkin nanti|separuh aku|kangen)\b/i;
 
 const BALLAD_KEYWORD_RE =
-  /\b(galau|sedih|ballad|melow|mellow|cinta|rindu|luka|sisa rasa|satu bulan|sial|komang|tak ingin|untungnya|kata mereka|penjaga hati|sempurna|hampa|separuh|kekasih|terlalu|menyesal|serana|bertaut|pesen|monolog|hati-hati|interaksi|terima kasih|bohongi|tertawan|pesan terakhir|die with a smile|when i was your man|someone like you|easy on me|all of me|say you won t let go|you are the reason|birds of a feather|vampire|drivers license)\b/i;
+  /\b(galau|sedih|ballad|melow|mellow|cinta|rindu|luka|sisa rasa|satu bulan|sial|komang|tak ingin|untungnya|kata mereka|penjaga hati|sempurna|hampa|separuh|kekasih|terlalu|menyesal|serana|bertaut|pesen|monolog|hati-hati|interaksi|terima kasih|bohongi|tertawan|pesan terakhir|lilin|pelita|lentera|sunyi|sepi|pilu|rapuh|tangis|air\s*mata|ikhlas|sesal|padam|pudar|layu|die with a smile|when i was your man|someone like you|easy on me|all of me|say you won t let go|you are the reason|birds of a feather|vampire|drivers license)\b/i;
 
 const HIGH_ENERGY_RE =
   /\b(dance|nightclub|club\s+(?:mix|edit|banger|anthem|remix|version|hits|dance)|party|phonk|hyper|rock|punk|metal|upbeat|hype|remix|dj|bass|trap|hiphop|hip hop|rap|edm|disco|funk|blinding lights|starboy|levitating|espresso|cruel summer|uptown funk|shake it off|bad guy|24k magic|locked out of heaven|treasure)\b/i;
@@ -1315,10 +1315,10 @@ const RNB_KEYWORD_RE =
   /\b(r&b|rnb|chill|lofi|lo-fi|soul|jazz|acoustic|akustik|midnight|sunset|lately|glue song|supernatural|versace on the floor)\b/i;
 
 const ID_MY_LEXICON_RE =
-  /\b(aku|kamu|kau|cinta|rindu|hati|padamu|padaku|kekasih|setia|luka|hampa|takdir|mungkin|terlalu|bukan|sisa|seperti|menyesal|selamat|tak ingin|satu bulan|komang|sial|penjaga|tertawan|rayuan|separuh|bintang|mengapa|kenangan|pulang|serana|bertaut|kangen|untukmu|tanpa|malam|senja|pagi|hujan|yang|dengan|untuk|tidak|jangan|selalu|semua|pernah|sampai|karena|sudah|belum|masih|saja|tentang|bersama|tarot|nina|evaluasi)\b/gi;
+  /\b(aku|kamu|kau|cinta|rindu|hati|padamu|padaku|kekasih|setia|luka|hampa|takdir|mungkin|terlalu|bukan|sisa|seperti|menyesal|selamat|tak ingin|satu bulan|komang|sial|penjaga|tertawan|rayuan|separuh|bintang|mengapa|kenangan|pulang|serana|bertaut|kangen|untukmu|tanpa|malam|senja|pagi|hujan|yang|dengan|untuk|tidak|jangan|selalu|semua|pernah|sampai|karena|sudah|belum|masih|saja|tentang|bersama|tarot|nina|evaluasi|lilin|kecil|besar|putih|hitam|biru|merah|hijau|kuning|gelap|terang|cahaya|pelangi|langit|bumi|laut|ombak|angin|bunga|daun|matahari|bulan|purnama|mimpi|jiwa|rasa|kasih|sayang|doa|janji|harapan|bahagia|sedih|pilu|sunyi|sepi|pergi|datang|tinggal|kembali|hilang|jumpa|jauh|dekat|indah|cantik|manis|pahit|tawa|tangis|suara|lagu|nada|cerita|kisah|jejak|langkah|jalan|rumah|dunia|kota|desa|teman|sahabat|ibu|ayah|diriku|dirimu|hatiku|hatimu|cintaku|cintamu|rinduku|rindumu|namamu|senyummu|matamu|tanganmu|peluk|genggam|lepaskan|biarkan|izinkan|maaf|ikhlas|sabar|rapuh|jatuh|bangun|tumbuh|layu|mekar|pudar|nyala|padam|pelita|lentera|rahasia|sesal|berhenti|takkan|hanya|cuma|paling|lebih|sungguh|benar|salah|nyata|dulu|nanti|kini|besok|kemarin|waktu|abadi|sejati|setulus|selamanya|berdua|sendiri|menunggu|melupakan|menghilang|terluka|terbaik|terindah)\b/gi;
 
 const STRONG_ID_LEXICON_RE =
-  /\b(yang|dengan|untuk|tidak|jangan|selalu|semua|pernah|sampai|karena|sudah|belum|masih|tentang|bersama|padamu|padaku|untukmu|tanpa|seperti|menyesal|selamat|terlalu|mungkin|takdir|kenangan|separuh|kekasih|mengapa|bertaut|serana|tertawan|penjaga|kangen)\b/i;
+  /\b(yang|dengan|untuk|tidak|jangan|selalu|semua|pernah|sampai|karena|sudah|belum|masih|tentang|bersama|padamu|padaku|untukmu|tanpa|seperti|menyesal|selamat|terlalu|mungkin|takdir|kenangan|separuh|kekasih|mengapa|bertaut|serana|tertawan|penjaga|kangen|lilin|kecil|pelita|lentera|cahaya|pelangi|langit|bumi|matahari|purnama|bahagia|pilu|sunyi|sepi|kembali|indah|tangis|cerita|kisah|jejak|langkah|sahabat|diriku|dirimu|hatiku|hatimu|cintaku|cintamu|rinduku|rindumu|senyummu|tanganmu|lepaskan|biarkan|izinkan|ikhlas|rapuh|pudar|rahasia|sesal|berhenti|takkan|sungguh|abadi|selamanya|berdua|sendiri|menunggu|melupakan|menghilang|terluka|terbaik|terindah)\b/i;
 
 const EN_TITLE_LEXICON_RE =
   /\b(the|you|me|my|your|we|our|love|heart|night|baby|time|never|always|want|need|know|feel|away|with|from|that|this|what|when|where|just|like|back|down|out|all|for|girl|boy|world|life|mind|eyes|tears|smile|die|kiss|touch|fall|stay|dream|lonely|tonight|forever|beautiful|without|heaven|angel|fire|stars|moon|light|shadow|ghost|broken|dancing|calling|waiting|holding|missing|running|leaving|grenade|treasure|magic|uptown|funk|save|blinding|starboy|attention|perfect|shape|water|sugar|memories|payphone|believer|someone|easy|happy|sorry|peaches|levitating|espresso)\b/gi;
@@ -2834,14 +2834,25 @@ export function isHitQualityRadioTrack(
   const seedDna = classifyTrackDNA(seed);
   const candDna = classifyTrackDNA(candidate);
 
-  if (candDna.languageBucket === 'unknown' || candDna.confidence < 0.65) {
-    return false;
-  }
-  if (seedDna.languageBucket === 'unknown') {
-    return false;
-  }
-  if (seedDna.languageBucket !== candDna.languageBucket) {
-    return false;
+  if (seedDna.languageBucket !== 'unknown') {
+    if (candDna.languageBucket === 'unknown' || candDna.confidence < 0.65) {
+      return false;
+    }
+    if (seedDna.languageBucket !== candDna.languageBucket) {
+      return false;
+    }
+  } else {
+    if (
+      candDna.languageBucket === 'dj_edm_jj' ||
+      candDna.languageBucket === 'japan' ||
+      candDna.languageBucket === 'korea' ||
+      candDna.languageBucket === 'daerah'
+    ) {
+      return false;
+    }
+    if (Math.abs(seedDna.energyLevel - candDna.energyLevel) > 2) {
+      return false;
+    }
   }
 
   // Allow holiday songs only if the seed itself is a holiday song
@@ -2994,7 +3005,7 @@ export function scoreSmartNextCandidateDetailed(
 
   const seedDna = classifyTrackDNA(seed);
   const candDna = classifyTrackDNA(candidate);
-  if (seedDna.languageBucket !== candDna.languageBucket) {
+  if (seedDna.languageBucket !== 'unknown' && seedDna.languageBucket !== candDna.languageBucket) {
     return reject('cross_bucket_leak');
   }
   if (!isHitQualityRadioTrack(candidate, seed)) {
@@ -3350,7 +3361,7 @@ export function buildCohesiveSmartQueue(
     if (matchesTrackFingerprintSet(cand, seenKeys)) continue;
     const candFp = buildTrackFingerprints(cand);
     if (candFp.isSpecificCoreTitle && recentCoreSet.has(candFp.coreTitleKey)) continue;
-    if (classifyTrackDNA(cand).languageBucket !== seedDna.languageBucket) continue;
+    if (seedDna.languageBucket !== 'unknown' && classifyTrackDNA(cand).languageBucket !== seedDna.languageBucket) continue;
     if (!isHitQualityRadioTrack(cand, seed)) continue;
     for (const k of getAllFingerprintKeys(candFp)) {
       seenKeys.add(k);
@@ -3473,12 +3484,18 @@ export function countCohesiveUnplayedTracks(
   return count;
 }
 
+let hiddenRadioFetchDepth = 0;
+
+function isSmartRadioBlocked(): boolean {
+  return hiddenRadioFetchDepth === 0 && isAppIdlePaused();
+}
+
 async function fetchJsonSmart(
   url: string,
   timeoutMs = 2800,
   init?: RequestInit
 ): Promise<unknown> {
-  if (isAppIdlePaused()) return null;
+  if (isSmartRadioBlocked()) return null;
   if (typeof Capacitor !== 'undefined' && Capacitor.isNativePlatform?.() && CapacitorHttp) {
     try {
       const method = (init?.method || 'GET').toUpperCase();
@@ -3501,12 +3518,12 @@ async function fetchJsonSmart(
         return typeof res.data === 'string' ? JSON.parse(res.data) : res.data;
       }
     } catch {
-      if (isAppIdlePaused()) return null;
+      if (isSmartRadioBlocked()) return null;
       // fall through to fetch
     }
   }
 
-  if (typeof fetch !== 'function' || isAppIdlePaused()) return null;
+  if (typeof fetch !== 'function' || isSmartRadioBlocked()) return null;
   const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const unregisterBg = ctrl ? registerBackgroundAbortController(ctrl) : null;
   const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
@@ -4346,9 +4363,11 @@ export async function fetchCohesiveSmartNextCandidates(
   recentTrackIds: ReadonlySet<string> | string[],
   recentCoreTitles?: ReadonlySet<string> | string[],
   tasteProfile?: TasteProfileState,
-  overrideSubGenres?: SmartQueueSubGenre[]
+  overrideSubGenres?: SmartQueueSubGenre[],
+  options?: { allowWhileHiddenPlayback?: boolean }
 ): Promise<Track[]> {
-  if (!canPerformNetworkRequest('radio_prefetch')) {
+  const allowHidden = Boolean(options?.allowWhileHiddenPlayback);
+  if (!allowHidden && !canPerformNetworkRequest('radio_prefetch')) {
     return [];
   }
   const activeProfile = tasteProfile || readTasteProfile();
@@ -4391,7 +4410,7 @@ export async function fetchCohesiveSmartNextCandidates(
       const candFp = buildTrackFingerprints(cand);
       if (candFp.isSpecificCoreTitle && recentCoreSet.has(candFp.coreTitleKey)) continue;
       if (areTracksSameSong(effectiveSeed, cand) || areTracksSameSong(seed, cand)) continue;
-      if (classifyTrackDNA(cand).languageBucket !== seedDna.languageBucket) continue;
+      if (seedDna.languageBucket !== 'unknown' && classifyTrackDNA(cand).languageBucket !== seedDna.languageBucket) continue;
       if (!isHitQualityRadioTrack(cand, effectiveSeed)) continue;
       filtered.push(cand);
     }
@@ -4506,7 +4525,7 @@ export async function fetchCohesiveSmartNextCandidates(
       if (item.status !== 'fulfilled' || !Array.isArray(item.value)) continue;
       for (const cand of item.value) {
         if (!cand || !cand.id) continue;
-        if (classifyTrackDNA(cand).languageBucket !== seedDna.languageBucket) continue;
+        if (seedDna.languageBucket !== 'unknown' && classifyTrackDNA(cand).languageBucket !== seedDna.languageBucket) continue;
         if (!isHitQualityRadioTrack(cand, effectiveSeed)) continue;
         const idKey = normalizeTrackIdentityKey(cand.title, cand.artist) || cand.id;
         let srcSet = sourceCoverageByIdentity.get(idKey);
@@ -4549,7 +4568,11 @@ export async function fetchCohesiveSmartNextCandidates(
     ).slice(1);
   };
 
+  if (allowHidden) hiddenRadioFetchDepth += 1;
   const sharedPromise = runFetch().finally(() => {
+    if (allowHidden) {
+      hiddenRadioFetchDepth = Math.max(0, hiddenRadioFetchDepth - 1);
+    }
     if (inFlightRadioRequests.get(radioCacheKey) === sharedPromise) {
       inFlightRadioRequests.delete(radioCacheKey);
     }
