@@ -902,6 +902,9 @@ async function resolveOfficialStudioDurationServer(
     }
   }
 
+  const hasReasonableHint = Number.isFinite(durationHint) && durationHint > 45;
+  const maxHintDeviationSec = 45;
+
   // KuGou audio catalog provides accurate studio master duration even when iTunes/Deezer are blocked and LRCLIB has MV length
   if (bestOfficialDuration <= 45 && kugouRes.status === 'fulfilled' && Array.isArray(kugouRes.value?.data?.info)) {
     for (const item of kugouRes.value.data.info) {
@@ -909,6 +912,7 @@ async function resolveOfficialStudioDurationServer(
       const cArtist = item.singername?.trim() || '';
       const dur = typeof item.duration === 'number' && item.duration > 45 ? Math.round(item.duration) : 0;
       if (!cTitle || dur <= 45) continue;
+      if (hasReasonableHint && Math.abs(dur - durationHint) > maxHintDeviationSec) continue;
       if (isKaraokeOrCoverSpam(cTitle, cArtist, '', term)) continue;
       const sc = scoreStrictTrackMatch(cleanTitle, cleanArtist, cTitle, cArtist);
       if (sc >= 0 && sc + 10 > bestScore) {
@@ -924,6 +928,7 @@ async function resolveOfficialStudioDurationServer(
       const cArtist = item.artistName?.trim() || '';
       const dur = typeof item.duration === 'number' && item.duration > 45 ? Math.round(item.duration) : 0;
       if (!cTitle || dur <= 45) continue;
+      if (hasReasonableHint && Math.abs(dur - durationHint) > maxHintDeviationSec) continue;
       const sc = scoreStrictTrackMatch(cleanTitle, cleanArtist, cTitle, cArtist);
       if (sc >= 0 && sc > bestScore) {
         bestScore = sc;
@@ -1159,6 +1164,13 @@ async function resolveBilibiliStreamCandidate(
           if (artistParts.length > 0 && !artistParts.some((ap) => combinedNorm.includes(ap))) {
             return null;
           }
+          const strictScore = scoreStrictTrackMatch(
+            expectedTitle,
+            expectedArtist,
+            titlePlain,
+            authorPlain
+          );
+          if (strictScore < 35) return null;
           const titleNorm = normAlnum(titlePlain);
           const artistHits = artistParts.filter((ap) => titleNorm.includes(ap)).length;
           const durPenalty = officialDuration >= 60 ? Math.abs(durSec - officialDuration) * 4 : 0;
@@ -1171,7 +1183,7 @@ async function resolveBilibiliStreamCandidate(
           return {
             bvid,
             durSec,
-            score: artistHits * 15 + hiResBonus + mvPenalty + popBonus - durPenalty,
+            score: strictScore * 0.4 + artistHits * 15 + hiResBonus + mvPenalty + popBonus - durPenalty,
           };
         })
         .filter((x): x is NonNullable<typeof x> => x !== null)
@@ -1179,7 +1191,7 @@ async function resolveBilibiliStreamCandidate(
 
     const rankedTight = scoreBili(4);
     const tightIds = new Set(rankedTight.map((c) => c.bvid));
-    const rankedWide = scoreBili(8).filter((c) => !tightIds.has(c.bvid));
+    const rankedWide = scoreBili(6).filter((c) => !tightIds.has(c.bvid));
     const ranked = [...rankedTight, ...rankedWide];
 
     for (const cand of ranked.slice(0, 6)) {
@@ -1320,16 +1332,23 @@ async function resolveAudiusStreamCandidate(
           if (artistTokens.length > 0 && !artistTokens.some((tok) => combined.includes(tok))) {
             return null;
           }
+          const strictScore = scoreStrictTrackMatch(
+            expectedTitle,
+            expectedArtist,
+            title,
+            uploader
+          );
+          if (strictScore < 35) return null;
           const durPenalty = officialDuration >= 60 ? Math.abs(durSec - officialDuration) * 4 : 0;
           const officialBonus = /official|lyric|audio|320/i.test(title) ? 10 : 0;
-          return { id, durSec, score: 50 + officialBonus - durPenalty };
+          return { id, durSec, score: strictScore + officialBonus - durPenalty };
         })
         .filter((x): x is NonNullable<typeof x> => x !== null)
         .sort((a, b) => b.score - a.score);
 
     const tight = scoreItems(4);
     const tightIds = new Set(tight.map((c) => c.id));
-    const ranked = [...tight, ...scoreItems(12).filter((c) => !tightIds.has(c.id))];
+    const ranked = [...tight, ...scoreItems(6).filter((c) => !tightIds.has(c.id))];
 
     for (const cand of ranked.slice(0, 3)) {
       const apiUrl = `https://api.audius.co/v1/tracks/${encodeURIComponent(cand.id)}/stream?app_name=soundway`;
@@ -2087,9 +2106,9 @@ async function resolveFullAudioStreams(
               expectedTitle,
               expectedArtist,
               title,
-              isCommunityMatch && artistInTitle ? `${expectedArtist} ${combinedArtist}` : combinedArtist
+              combinedArtist
             );
-            const minStrict = isOfficialIdentity ? 35 : 42;
+            const minStrict = isOfficialIdentity ? 35 : 55;
             if (strictScore < minStrict) return null;
 
             const titleNorm = norm(title);
@@ -2145,26 +2164,26 @@ async function resolveFullAudioStreams(
           .filter((x): x is NonNullable<typeof x> => x !== null)
           .sort((a, b) => b.score - a.score);
 
-      // Prefer Tier 1 verified/official ±4s, then clean community full-length ±4s, ±10s, then ±22s
-      let scored = scorePool(items, false, 4);
+      // Strictly prefer verified/official studio uploads (±5s, then ±8s); only allow tight (±4s) clean community uploads as last resort.
+      let scored = scorePool(items, false, 5);
+      if (scored.length === 0) {
+        scored = scorePool(items, false, 8);
+      }
       if (scored.length === 0) {
         scored = scorePool(items, true, 4);
-      }
-      if (scored.length === 0) {
-        scored = scorePool(items, true, 10);
-      }
-      if (scored.length === 0) {
-        scored = scorePool(items, true, 22).filter((c) => c.durSec >= 120);
       }
       if (scored.length === 0 && expectedTitle) {
         const altQuery = expectedArtist
           ? `${expectedTitle} ${expectedArtist}`
-          : `${expectedTitle} full`;
+          : `${expectedTitle} official`;
         if (altQuery.toLowerCase() !== cleanQuery.toLowerCase()) {
           const altData = await runScSearch(altQuery);
           const altItems = Array.isArray(altData?.collection) ? altData.collection : [];
           if (altItems.length > 0) {
-            scored = scorePool(altItems, true, 22).filter((c) => c.durSec >= 120);
+            scored = scorePool(altItems, false, 6);
+            if (scored.length === 0) {
+              scored = scorePool(altItems, true, 4);
+            }
           }
         }
       }

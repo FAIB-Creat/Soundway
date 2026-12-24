@@ -1362,25 +1362,25 @@ class SoundclubAudioEngine {
         });
 
         this.compressorNode = ctx.createDynamicsCompressor();
-        this.compressorNode.threshold.value = -14;
-        this.compressorNode.knee.value = 12;
-        this.compressorNode.ratio.value = 4;
+        this.compressorNode.threshold.value = 0;
+        this.compressorNode.knee.value = 0;
+        this.compressorNode.ratio.value = 1;
         this.compressorNode.attack.value = 0.004;
         this.compressorNode.release.value = 0.16;
 
         this.eqLowNode = ctx.createBiquadFilter();
         this.eqLowNode.type = 'lowshelf';
         this.eqLowNode.frequency.value = 75;
-        this.eqLowNode.gain.value = 3.5;
+        this.eqLowNode.gain.value = 0;
 
         this.eqClarityNode = ctx.createBiquadFilter();
         this.eqClarityNode.type = 'highshelf';
         this.eqClarityNode.frequency.value = 8000;
-        this.eqClarityNode.gain.value = 2.0;
+        this.eqClarityNode.gain.value = 0;
 
         this.eqHighNode = ctx.createBiquadFilter();
         this.eqHighNode.type = 'lowpass';
-        this.eqHighNode.frequency.value = 19000;
+        this.eqHighNode.frequency.value = 20000;
         this.eqHighNode.Q.value = 0.7;
 
         this.convolverNode = ctx.createConvolver();
@@ -1452,7 +1452,7 @@ class SoundclubAudioEngine {
         this.nightComfortFilterNode.Q.value = 0.55;
 
         this.masterGain = ctx.createGain();
-        this.masterGain.gain.value = 0.88 * this.userMasterVolume * this.sleepFadeFactor;
+        this.masterGain.gain.value = 1.0 * this.userMasterVolume * this.sleepFadeFactor;
 
         // Pre-EQ chain
         this.eqLowNode.connect(this.eqClarityNode);
@@ -1515,7 +1515,11 @@ class SoundclubAudioEngine {
   }
 
   private applyPlaybackRateToSlot(slot: AudioChannelSlot): void {
-    const rate = getPlaybackRateForEffect(this.state.effect) * this.tempoBlendFactor;
+    const effectiveTempoBlend =
+      this.state.effect === 'original' && !this.state.autoDjMixActive
+        ? 1.0
+        : this.tempoBlendFactor;
+    const rate = getPlaybackRateForEffect(this.state.effect) * effectiveTempoBlend;
     const preservesPitch =
       this.state.effect === 'original' || this.state.effect === 'bass_boost';
     try {
@@ -1534,9 +1538,13 @@ class SoundclubAudioEngine {
   }
 
   private applyPlaybackRateToElement(): void {
+    const effectiveTempoBlend =
+      this.state.effect === 'original' && !this.state.autoDjMixActive
+        ? 1.0
+        : this.tempoBlendFactor;
     if (this.activeBackend === 'native_android') {
       setNativePlaybackSpeed(
-        getPlaybackRateForEffect(this.state.effect) * this.tempoBlendFactor,
+        getPlaybackRateForEffect(this.state.effect) * effectiveTempoBlend,
         this.state.effect
       );
       return;
@@ -1965,16 +1973,17 @@ class SoundclubAudioEngine {
         this.compressorNode.knee.setTargetAtTime(nightMode ? 24 : 12, now, tau);
         this.masterGain.gain.setTargetAtTime((nightMode ? 0.72 : 0.82) * volScale, now, tau);
       } else {
+        // Pure faithful original master when Night Comfort is off (flat EQ, transparent dynamics, unity gain).
         this.eqLowNode.frequency.setTargetAtTime(75, now, tau);
-        this.eqLowNode.gain.setTargetAtTime(3.5, now, tau);
-        this.eqClarityNode.gain.setTargetAtTime(nightMode ? -1.2 : 2.0, now, tau);
-        this.eqHighNode.frequency.setTargetAtTime(19000, now, tau);
+        this.eqLowNode.gain.setTargetAtTime(0, now, tau);
+        this.eqClarityNode.gain.setTargetAtTime(nightMode ? -1.5 : 0, now, tau);
+        this.eqHighNode.frequency.setTargetAtTime(nightMode ? 12000 : 20000, now, tau);
         this.dryGain.gain.setTargetAtTime(1.0, now, tau);
         this.wetGain.gain.setTargetAtTime(0, now, tau);
-        this.compressorNode.threshold.setTargetAtTime(nightMode ? -22 : -14, now, tau);
-        this.compressorNode.ratio.setTargetAtTime(nightMode ? 5.5 : 4, now, tau);
-        this.compressorNode.knee.setTargetAtTime(nightMode ? 24 : 12, now, tau);
-        this.masterGain.gain.setTargetAtTime((nightMode ? 0.76 : 0.88) * volScale, now, tau);
+        this.compressorNode.threshold.setTargetAtTime(nightMode ? -20 : 0, now, tau);
+        this.compressorNode.ratio.setTargetAtTime(nightMode ? 4 : 1, now, tau);
+        this.compressorNode.knee.setTargetAtTime(nightMode ? 20 : 0, now, tau);
+        this.masterGain.gain.setTargetAtTime((nightMode ? 0.8 : 1.0) * volScale, now, tau);
       }
     } catch {
       // ignore

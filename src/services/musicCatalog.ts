@@ -89,7 +89,7 @@ const INVIDIOUS_INSTANCES = [
 const PARALLEL_RACE_TIMEOUT_MS = 2200;
 
 export const CLIENT_STREAM_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
-const STREAM_CACHE_STORAGE_KEY = 'soundway_stream_cache_v3';
+const STREAM_CACHE_STORAGE_KEY = 'soundway_stream_cache_v4';
 
 const VIDEO_ONLY_ITAG_RE =
   /(?:[?&]itag=)(133|134|135|136|137|138|160|242|243|244|245|246|247|248|271|278|298|299|302|303|308|313|315|394|395|396|397|398|399|400|401|402|571|694|695|696|697|698|699|700|701|702)(?:&|$)/i;
@@ -167,7 +167,7 @@ export function purgeLegacyStreamCaches(): void {
       if (!k) continue;
       if (
         (k.startsWith('soundway_stream_cache') && k !== STREAM_CACHE_STORAGE_KEY) ||
-        (k.startsWith('sw_stream_cache') && k !== 'sw_stream_cache_v3') ||
+        (k.startsWith('sw_stream_cache') && k !== 'sw_stream_cache_v4') ||
         k.startsWith('soundway_audio_resolver_cache') ||
         k.startsWith('soundclub_stream_cache')
       ) {

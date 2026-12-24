@@ -1763,7 +1763,7 @@ public class MusicPlaybackService extends Service {
                             }
                             mainHandler.removeCallbacks(positionTicker);
                             mainHandler.postDelayed(positionTicker, 1000L);
-                        } else if (lastBufferedPercent >= 80) {
+                        } else if (!playbackWanted && !isLoading && !isTransitioning && !waitingForNetwork && lastBufferedPercent >= 85) {
                             releaseWifiLockOnly();
                         }
                         emitScreenStateChanged(false);
@@ -1805,7 +1805,7 @@ public class MusicPlaybackService extends Service {
                 this,
                 screenStateReceiver,
                 filter,
-                ContextCompat.RECEIVER_NOT_EXPORTED
+                ContextCompat.RECEIVER_EXPORTED
             );
         } catch (Throwable ignored) {}
     }
@@ -1831,9 +1831,9 @@ public class MusicPlaybackService extends Service {
         try {
             WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
             if (wm != null) {
-                int wifiMode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
-                    ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-                    : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+                // Use WIFI_MODE_FULL_HIGH_PERF because WIFI_MODE_FULL_LOW_LATENCY is ignored by Android when screen is off.
+                @SuppressWarnings("deprecation")
+                int wifiMode = WifiManager.WIFI_MODE_FULL_HIGH_PERF;
                 wifiLock = wm.createWifiLock(wifiMode, "Soundway::PlaybackWifiLock");
                 wifiLock.setReferenceCounted(false);
             }
@@ -1897,14 +1897,27 @@ public class MusicPlaybackService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (isShuttingDown) {
+            if (!foregroundStarted) {
+                ensureForegroundStarted();
+            }
             stopSelf();
             return START_NOT_STICKY;
         }
         if (intent == null) {
             if (!hasActivePlaybackSession()) {
+                if (!foregroundStarted) {
+                    ensureForegroundStarted();
+                }
                 stopSelf();
+            } else {
+                acquireLocks();
+                if (!foregroundStarted) {
+                    ensureForegroundStarted();
+                }
             }
-            return START_NOT_STICKY;
+            return (!isShuttingDown && hasActivePlaybackSession() && !userExplicitlyPaused)
+                ? START_STICKY
+                : START_NOT_STICKY;
         }
         try {
             if (mediaSession != null && Intent.ACTION_MEDIA_BUTTON.equals(intent.getAction())) {
@@ -1923,6 +1936,7 @@ public class MusicPlaybackService extends Service {
                 if (!foregroundStarted) ensureForegroundStarted();
                 handleUserPlayAction();
             } else if (ACTION_PAUSE.equals(action)) {
+                if (!foregroundStarted) ensureForegroundStarted();
                 if (intent.getBooleanExtra(EXTRA_FROM_BRIDGE, false)) {
                     pauseNativeFromBridge();
                 } else {
@@ -1932,20 +1946,20 @@ public class MusicPlaybackService extends Service {
                     stopSelf();
                 }
             } else if (ACTION_TOGGLE_PLAY_PAUSE.equals(action)) {
-                if (!isPlaying && !foregroundStarted) ensureForegroundStarted();
+                if (!foregroundStarted) ensureForegroundStarted();
                 togglePlayPause();
                 if (!hasActivePlaybackSession()) {
                     stopSelf();
                 }
             } else if (ACTION_NEXT.equals(action)) {
-                if (!foregroundStarted && hasActivePlaybackSession()) ensureForegroundStarted();
+                if (!foregroundStarted) ensureForegroundStarted();
                 String src = sanitizeServiceText(intent.getStringExtra(EXTRA_SOURCE), "notification", 64);
                 skipNext(src);
                 if (!hasActivePlaybackSession()) {
                     stopSelf();
                 }
             } else if (ACTION_PREV.equals(action)) {
-                if (!foregroundStarted && hasActivePlaybackSession()) ensureForegroundStarted();
+                if (!foregroundStarted) ensureForegroundStarted();
                 String src = sanitizeServiceText(intent.getStringExtra(EXTRA_SOURCE), "notification", 64);
                 skipPrevious(src);
                 if (!hasActivePlaybackSession()) {
@@ -1959,6 +1973,7 @@ public class MusicPlaybackService extends Service {
                         intent.getBooleanExtra(EXTRA_FROM_BRIDGE, false)
                     );
                 } else {
+                    if (!foregroundStarted) ensureForegroundStarted();
                     stopSelf();
                 }
             } else if (ACTION_SET_VOLUME.equals(action)) {
@@ -2057,8 +2072,10 @@ public class MusicPlaybackService extends Service {
             } else if (ACTION_UPDATE_CANDIDATES.equals(action)) {
                 applyUpdateCandidatesIntent(intent);
             } else if (ACTION_STOP.equals(action)) {
+                if (!foregroundStarted) ensureForegroundStarted();
                 handleUserStopAction();
             } else if (!hasActivePlaybackSession()) {
+                if (!foregroundStarted) ensureForegroundStarted();
                 stopSelf();
             }
         } catch (Throwable ignored) {}
@@ -2951,7 +2968,16 @@ public class MusicPlaybackService extends Service {
     public void onTaskRemoved(Intent rootIntent) {
         super.onTaskRemoved(rootIntent);
         // Keep music playing in background when user locks screen or OEM ROM trims the activity task
-        if (!isShuttingDown && hasActivePlaybackSession() && playbackWanted && !userExplicitlyPaused) {
+        boolean shouldKeepAlive =
+            !isShuttingDown
+                && !userExplicitlyPaused
+                && (hasActivePlaybackSession()
+                    || playbackWanted
+                    || isPlaying
+                    || isLoading
+                    || isTransitioning
+                    || waitingForNetwork);
+        if (shouldKeepAlive) {
             try {
                 acquireLocks();
                 if (!foregroundStarted) {
@@ -3846,6 +3872,9 @@ public class MusicPlaybackService extends Service {
                 PlaybackParams params = nativePlayer.getPlaybackParams();
                 if (params != null) {
                     params.setSpeed(currentSpeed);
+                    if (Math.abs(currentSpeed - 1.0f) <= 0.01f) {
+                        params.setPitch(1.0f);
+                    }
                     nativePlayer.setPlaybackParams(params);
                 }
                 if (!wasPlaying && !playbackWanted && nativePlayer.isPlaying()) {
@@ -5082,6 +5111,9 @@ public class MusicPlaybackService extends Service {
                                     PlaybackParams params = player.getPlaybackParams();
                                     if (params != null) {
                                         params.setSpeed(currentSpeed);
+                                        if (Math.abs(currentSpeed - 1.0f) <= 0.01f) {
+                                            params.setPitch(1.0f);
+                                        }
                                         player.setPlaybackParams(params);
                                     }
                                 } catch (Exception speedEx) {
@@ -5827,6 +5859,9 @@ public class MusicPlaybackService extends Service {
                     PlaybackParams params = preMp.getPlaybackParams();
                     if (params != null) {
                         params.setSpeed(currentSpeed);
+                        if (Math.abs(currentSpeed - 1.0f) <= 0.01f) {
+                            params.setPitch(1.0f);
+                        }
                         preMp.setPlaybackParams(params);
                     }
                 } catch (Throwable ignored) {}
@@ -6044,7 +6079,12 @@ public class MusicPlaybackService extends Service {
         isPlaying = false;
         isLoading = false;
         isBuffering = false;
-        releaseLocks();
+        // Keep PARTIAL_WAKE_LOCK during network-wait recovery when user still wants playback.
+        if (playbackWanted && !userExplicitlyPaused) {
+            acquireLocks();
+        } else {
+            releaseLocks();
+        }
         updateMediaSessionAndNotification();
         updateOutsideAppOverlay();
         emitStateToBridge("ERROR", reason);
@@ -10232,7 +10272,7 @@ public class MusicPlaybackService extends Service {
     }
 
     private void acquireLocks() {
-        if (userExplicitlyPaused || waitingForNetwork) {
+        if (userExplicitlyPaused) {
             return;
         }
         try {
@@ -10242,7 +10282,14 @@ public class MusicPlaybackService extends Service {
         } catch (Throwable ignored) {}
         try {
             if (wifiLock != null) {
-                if (isWifiNetworkActive() && (playbackWanted || lastBufferedPercent < 85)) {
+                boolean needWifi =
+                    playbackWanted
+                        || isPlaying
+                        || isLoading
+                        || isTransitioning
+                        || waitingForNetwork
+                        || lastBufferedPercent < 85;
+                if (isWifiNetworkActive() && needWifi) {
                     if (!wifiLock.isHeld()) {
                         wifiLock.acquire();
                     }

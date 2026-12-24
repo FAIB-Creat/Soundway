@@ -22,9 +22,12 @@ const VERSION_MODIFIER_KEYWORDS = [
   'koplo',
   'jandhut',
   'dangdut',
+  'campursari',
+  'sholawat',
   'remix',
   'rmx',
   'mashup',
+  'medley',
   'parody',
   'reaction',
   'tutorial',
@@ -33,15 +36,37 @@ const VERSION_MODIFIER_KEYWORDS = [
   'violin',
   'acoustic',
   'akustik',
+  'unplugged',
+  'orchestra',
+  'musicbox',
+  'ringtone',
+  'demo',
+  'remake',
+  'rework',
+  'flip',
+  'counter',
+  'balasan',
+  'pov',
+  'lofi',
   'sped',
   'spedup',
+  'speed',
+  'slow',
   'slowed',
+  'fast',
   'reverb',
   'nightcore',
   'pitched',
   'chipmunk',
+  '8bit',
+  'chiptune',
   '8d',
   'bass',
+  'bassboosted',
+  'horeg',
+  'funkot',
+  'breakbeat',
+  'dugem',
   'dj',
   'edit',
   'bootleg',
@@ -49,6 +74,10 @@ const VERSION_MODIFIER_KEYWORDS = [
   'version',
   'versi',
   'jedag',
+  'acapella',
+  'tribute',
+  'snippet',
+  'teaser',
 ];
 
 const GENERIC_ARTIST_NAMES = new Set([
@@ -709,7 +738,7 @@ export function selectStudioAudioCandidates(
   }
 
   const nonOriginalRejectRe =
-    /\b(cover|covered|ai\s*cover|chord|kunci\s+gitar|tutorial|reaction|parody|tribute|karaoke|minus\s*one|instrumental|no\s*vocals|fingerstyle|piano|violin|biola|gitar|guitar|angklung|suling|sax|saxophone|flute|male\s*ver|female\s*ver|cewe|cowo|reggae|ska|punk|pop\s*punk|metal|rock|bossa|jazz|lofi|lo[\s-]?fi|koplo|dangdut|remix|rmx|dj|sped\s*up|speed\s*up|slowed|reverb|nightcore|8d|mashup|medley|bootleg|flip|chipmunk|pitched)\b/i;
+    /\b(cover|covered|ai\s*cover|aicover|\bai\b|chord|kunci\s+gitar|tutorial|reaction|parody|tribute|karaoke|minus\s*one|instrumental|no\s*vocals|fingerstyle|piano|violin|biola|gitar|guitar|angklung|suling|sax|saxophone|flute|male\s*ver|female\s*ver|cewe|cowo|reggae|ska|punk|pop\s*punk|metal|rock|bossa|jazz|lofi|lo[\s-]?fi|koplo|dangdut|campursari|horeg|funkot|breakbeat|dugem|remix|rmx|dj|sped\s*up|speed\s*up|slowed|reverb|nightcore|8d|mashup|medley|bootleg|flip|remake|rework|unplugged|orchestra|music\s*box|ringtone|demo|counter|balasan|chipmunk|pitched)\b/i;
   const expectedTextLower = `${expectedTitle} ${expectedArtist}`;
   const expectedAllowsNonOriginal = nonOriginalRejectRe.test(expectedTextLower);
 
@@ -810,12 +839,12 @@ export function selectStudioAudioCandidates(
   }
 
   if (studioPool.length === 0 && expectedDuration > 20) {
-    // Tier 4: Final safety net — clean lyric/audio uploads within <= 12s OR official channel MV within <= 25s
+    // Tier 4: Final safety net — clean lyric/audio uploads within <= 6s OR official channel MV within <= 15s
     for (const item of rawItems) {
       if (!item.vid || !item.title || item.rawDuration < 70) continue;
       const diff = Math.abs(item.rawDuration - expectedDuration);
       const isOfficial = isOfficialArtistOrLabelChannel(item.uploader, expectedArtist, item.title);
-      const maxAllowed = isOfficial ? Math.min(25, effectiveMaxDiff) : Math.min(12, effectiveMaxDiff);
+      const maxAllowed = isOfficial ? Math.min(15, effectiveMaxDiff) : Math.min(6, effectiveMaxDiff);
       if (diff > maxAllowed) continue;
       if (!expectedAllowsNonOriginal && nonOriginalRejectRe.test(`${item.title} ${item.uploader}`)) {
         continue;

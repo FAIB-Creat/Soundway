@@ -288,8 +288,8 @@ const YOUTUBE_PLAYER_TIMEOUT_MS = 4500;
 const PATH_STEP_TIMEOUT_MS = 4500;
 const RANGE_VERIFY_TIMEOUT_MS = 2800;
 const SPONSORBLOCK_TIMEOUT_MS = 350;
-const STREAM_CACHE_STORAGE_KEY = 'sw_stream_cache_v3';
-const LEGACY_SHARED_STREAM_CACHE_KEY = 'soundway_stream_cache_v3';
+const STREAM_CACHE_STORAGE_KEY = 'sw_stream_cache_v4';
+const LEGACY_SHARED_STREAM_CACHE_KEY = 'soundway_stream_cache_v4';
 const STREAM_CACHE_TTL_MS = 4 * 60 * 60 * 1000;
 const YOUTUBE_SIGNED_URL_TTL_MS = 45 * 60 * 1000;
 const STREAM_CACHE_MAX_ENTRIES = 80;
@@ -299,8 +299,8 @@ const MIN_FULL_TRACK_DURATION_MS = 60_000;
 const MIN_FULL_TRACK_DURATION_SEC = 60;
 const MAX_FULL_TRACK_DURATION_SEC = 540;
 const MAX_FULL_TRACK_DURATION_MS = 540_000;
-const MAX_DURATION_DELTA_SEC = 18;
-const MAX_MV_PASS2_DURATION_DELTA_SEC = 28;
+const MAX_DURATION_DELTA_SEC = 10;
+const MAX_MV_PASS2_DURATION_DELTA_SEC = 20;
 const TRANSIENT_FAILURE_MEMO_TTL_MS = 5_000;
 
 export type CanonicalFormatMode =
@@ -3339,13 +3339,9 @@ async function resolveFromSoundCloud(
           for (const tok of queryTokens) {
             if (meta.includes(tok)) matchedTokens += 1;
           }
-          const evalArtist =
-            isCommunityMatch && artistInTitle && opts?.expectedArtist
-              ? `${opts.expectedArtist} ${combinedArtist}`
-              : combinedArtist;
           const officialScore = evaluateOfficialArtistAndCover(
             titleStr,
-            evalArtist,
+            combinedArtist,
             requestedTitle,
             opts?.expectedArtist,
             opts?.category,
@@ -3447,18 +3443,18 @@ async function resolveFromSoundCloud(
               {
                 allowOfficialMvFallback: false,
                 requireCandidateMeta: true,
-                allowArtistInTitleFallback: true,
+                allowArtistInTitleFallback: false,
               }
             )
         )
         .sort((a, b) => b.score - a.score);
 
-    let candidates = buildScoredCandidates(false, 4);
+    let candidates = buildScoredCandidates(false, 5);
     if (candidates.length === 0) {
-      candidates = buildScoredCandidates(true, 4);
+      candidates = buildScoredCandidates(false, 8);
     }
     if (candidates.length === 0) {
-      candidates = buildScoredCandidates(true, 10);
+      candidates = buildScoredCandidates(true, 4);
     }
 
     const collectedProgressiveUrls: string[] = [];
@@ -3781,6 +3777,7 @@ async function resolveFromJioSaavn(
     type SaavnSongItem = {
       name?: string;
       title?: string;
+      label?: string;
       duration?: number | string;
       artists?: { primary?: Array<{ name?: string }> };
       primaryArtists?: string;
@@ -3790,6 +3787,9 @@ async function resolveFromJioSaavn(
       data?: SaavnSongItem[] | { results?: SaavnSongItem[] };
       results?: SaavnSongItem[];
     };
+
+    const saavnSpamLabelRe =
+      /\b(karaoke|cover|tribute|piano|lullaby|nightcore|sped\s*up|slowed|8d|lofi|lo[\s-]?fi|ringtone|instrumental|made\s+famous|glowave|soundalike)\b/i;
 
     const parseSaavnBest = (payload: SaavnResponse | null): ResolvedAudioStream | null => {
       if (!payload) return null;
@@ -3803,12 +3803,20 @@ async function resolveFromJioSaavn(
       const localEntries: Array<{ urls: string[]; durSec: number; score: number; title: string; artist: string }> = [];
       for (const item of list) {
         const songName = (item.name || item.title || '').trim();
+        const labelName = (item.label || '').trim();
         const artistName =
           item.artists?.primary?.map((a) => a.name).filter(Boolean).join(', ') ||
           item.primaryArtists ||
           '';
         const durSec = Math.round(Number(item.duration || 0));
         if (!songName || durSec < MIN_FULL_TRACK_DURATION_SEC || (durSec > MAX_FULL_TRACK_DURATION_SEC && (opts?.expectedDurationSec || 0) <= MAX_FULL_TRACK_DURATION_SEC)) {
+          continue;
+        }
+        if (
+          labelName &&
+          saavnSpamLabelRe.test(labelName) &&
+          !saavnSpamLabelRe.test(`${requestedTitle} ${opts?.expectedArtist || ''}`)
+        ) {
           continue;
         }
         if (
@@ -4186,21 +4194,11 @@ export function rankProvidersByEwma<T extends { id: string }>(items: T[]): T[] {
 }
 
 export function getOrderedPhase1Providers(
-  languageBucket?: string,
-  isDjOrRemix = false
+  _languageBucket?: string,
+  _isDjOrRemix = false
 ): Array<'youtube_innertube' | 'soundcloud' | 'jiosaavn'> {
-  const bucket = (languageBucket || '').trim().toLowerCase();
-  const isAsiaOrLocal =
-    isDjOrRemix ||
-    bucket === 'indo' ||
-    bucket === 'daerah' ||
-    bucket === 'dj_edm_jj' ||
-    bucket === 'japan' ||
-    bucket === 'korea';
-  if (isAsiaOrLocal) {
-    return ['youtube_innertube', 'soundcloud', 'jiosaavn'];
-  }
-  return ['jiosaavn', 'youtube_innertube', 'soundcloud'];
+  // Prioritize official YouTube Music / Topic / Artist audio first for all regions to avoid JioSaavn karaoke/nightcore spam.
+  return ['youtube_innertube', 'soundcloud', 'jiosaavn'];
 }
 
 export function isProviderCircuitOpen(provider: string, nowMs = Date.now()): boolean {
