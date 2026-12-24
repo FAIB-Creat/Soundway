@@ -893,11 +893,11 @@ export const FullPlayer = memo(function FullPlayer({
   }, [activeSyncedLines, duration, track.duration]);
 
   const paintLyricsAtTime = useCallback(
-    (audioSec: number, applyLead: boolean) => {
-      const effectiveTime = Math.max(0, (audioSec + (applyLead ? 0.06 : 0)) * autoTimelineScale);
+    (audioSec: number, _applyLead: boolean) => {
+      const effectiveTime = Math.max(0, audioSec * autoTimelineScale);
       let nextIdx = -1;
       for (let i = activeSyncedLines.length - 1; i >= 0; i--) {
-        if (activeSyncedLines[i].time <= effectiveTime + 0.08) {
+        if (activeSyncedLines[i].time <= effectiveTime + 0.02) {
           nextIdx = i;
           break;
         }
@@ -1108,10 +1108,10 @@ export const FullPlayer = memo(function FullPlayer({
       monotonicSecRef.current = safePropTime;
       snapNextFrameRef.current = false;
       userScrollingUntilRef.current = 0;
-    } else if (delta < 0 && Math.abs(delta) < 0.18) {
-      // suppress micro-jitter < 0.18s during steady playback
+    } else if (delta < 0 && Math.abs(delta) < 0.025) {
+      // suppress sub-25ms micro-jitter only so lyrics never latch ahead of the singer
     } else {
-      monotonicSecRef.current = Math.max(monotonicSecRef.current, safePropTime);
+      monotonicSecRef.current = safePropTime;
     }
 
     const syncedSec =
@@ -1157,11 +1157,19 @@ export const FullPlayer = memo(function FullPlayer({
 
   useEffect(() => {
     if (!isClockActive) return;
+    const initialLive = soundclubEngine.getLiveLyricsClock();
+    const startSec =
+      Number.isFinite(initialLive.time) && initialLive.time >= 0
+        ? initialLive.time
+        : monotonicSecRef.current;
     anchorRef.current = {
-      posSec: monotonicSecRef.current,
+      posSec: safeDuration > 0 ? Math.min(startSec, safeDuration) : startSec,
       clientMs: performance.now(),
-      playbackRate: resolveModePlaybackRate(anchorRef.current.audioMode || effect),
-      audioMode: anchorRef.current.audioMode || effect,
+      playbackRate: resolveModePlaybackRate(
+        initialLive.audioMode || anchorRef.current.audioMode || effect,
+        initialLive.playbackRate
+      ),
+      audioMode: initialLive.audioMode || anchorRef.current.audioMode || effect,
     };
     let rafId = 0;
     const tick = () => {
@@ -1169,32 +1177,54 @@ export const FullPlayer = memo(function FullPlayer({
         rafId = window.requestAnimationFrame(tick);
         return;
       }
-      const anchor = anchorRef.current;
       const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
-      const liveMs = computeFreshExtrapolatedPositionMs({
-        anchorPosMs: Math.round(anchor.posSec * 1000),
-        anchorPerfMs: anchor.clientMs,
-        lastAdvancePerfMs: getLastAdvancePerfMs(),
-        nowPerfMs: nowPerf,
-        playing: true,
-        buffering: false,
-        rate: anchor.playbackRate,
-        durationMs: safeDuration > 0 ? Math.round(safeDuration * 1000) : undefined,
-      });
-      let candidate = liveMs / 1000;
+      const liveClock = soundclubEngine.getLiveLyricsClock();
+      let candidate: number;
+
+      // Always drive word-by-word sync directly from the live speaker-compensated audio clock
+      if (
+        liveClock.isPlaying &&
+        !liveClock.isBuffering &&
+        Number.isFinite(liveClock.time) &&
+        liveClock.time >= 0
+      ) {
+        candidate = liveClock.time;
+        anchorRef.current = {
+          posSec: candidate,
+          clientMs: nowPerf,
+          playbackRate: resolveModePlaybackRate(liveClock.audioMode || effect, liveClock.playbackRate),
+          audioMode: liveClock.audioMode || effect,
+        };
+      } else if (liveClock.isBuffering) {
+        candidate = monotonicSecRef.current;
+      } else {
+        const anchor = anchorRef.current;
+        const liveMs = computeFreshExtrapolatedPositionMs({
+          anchorPosMs: Math.round(anchor.posSec * 1000),
+          anchorPerfMs: anchor.clientMs,
+          lastAdvancePerfMs: getLastAdvancePerfMs(),
+          nowPerfMs: nowPerf,
+          playing: true,
+          buffering: false,
+          rate: anchor.playbackRate,
+          durationMs: safeDuration > 0 ? Math.round(safeDuration * 1000) : undefined,
+        });
+        candidate = liveMs / 1000;
+      }
+
       if (!snapNextFrameRef.current && candidate < monotonicSecRef.current) {
         const backwardDelta = monotonicSecRef.current - candidate;
-        if (backwardDelta < 0.18) {
+        // Suppress only sub-25ms micro-jitter so real audio corrections snap back cleanly
+        if (backwardDelta < 0.025) {
           candidate = monotonicSecRef.current;
         }
       } else if (snapNextFrameRef.current) {
         snapNextFrameRef.current = false;
-      } else {
-        candidate = Math.max(monotonicSecRef.current, candidate);
       }
+
       const bounded = safeDuration > 0 ? Math.min(candidate, safeDuration) : candidate;
       monotonicSecRef.current = bounded;
-      paintLyricsAtTime(bounded, true);
+      paintLyricsAtTime(bounded, false);
       rafId = window.requestAnimationFrame(tick);
     };
     rafId = window.requestAnimationFrame(tick);

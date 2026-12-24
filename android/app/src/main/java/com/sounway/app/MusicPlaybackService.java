@@ -2672,6 +2672,7 @@ public class MusicPlaybackService extends Service {
         currentCandidateIndex = 0;
         currentDurationMs = durationMs;
         if (playing) {
+            userExplicitlyPaused = false;
             playbackState = PlaybackState.LOADING;
             isPlaying = true;
             isLoading = true;
@@ -2748,6 +2749,9 @@ public class MusicPlaybackService extends Service {
                 currentEngineMode = engineMode;
                 if ("html5".equals(engineMode) && (takeoverActive || nativePlayer != null)) {
                     stopNativeTakeoverPlayer();
+                }
+                if ("html5".equals(engineMode) && !takeoverActive && nativePlayer == null && isTransitioning) {
+                    isTransitioning = false;
                 }
             }
         }
@@ -2933,14 +2937,33 @@ public class MusicPlaybackService extends Service {
 
         persistCurrentTrackState();
 
-        if (!(takeoverActive || isTransitioning) && isPlaying) {
-            userExplicitlyPaused = false;
-            acquireLocks();
-            requestAudioFocus();
-        } else if (!(takeoverActive || isTransitioning) && !isPlaying && !waitingForNetwork && !playbackWanted) {
-            releaseLocks();
-            stopGameWatchdog();
-            cancelAutoCollapseTimer();
+        boolean loadingChanged = false;
+        boolean pauseFlagChanged = false;
+        if (!(takeoverActive || isTransitioning)) {
+            boolean wasLoading = isLoading;
+            boolean wasUserPaused = userExplicitlyPaused;
+            isPlaying = playing;
+            if (isPlaying) {
+                userExplicitlyPaused = false;
+                playbackWanted = true;
+                waitingForNetwork = false;
+                if (isValidStreamUrl(nextSafeStream) || positionMs > 0L) {
+                    isLoading = false;
+                    playbackState = PlaybackState.PLAYING;
+                }
+                acquireLocks();
+                requestAudioFocus();
+            } else if (!waitingForNetwork) {
+                isLoading = false;
+                playbackWanted = false;
+                userExplicitlyPaused = true;
+                playbackState = PlaybackState.PAUSED;
+                releaseLocks();
+                stopGameWatchdog();
+                cancelAutoCollapseTimer();
+            }
+            loadingChanged = wasLoading != isLoading;
+            pauseFlagChanged = wasUserPaused != userExplicitlyPaused;
         }
 
         if (!foregroundStarted && (isPlaying || playbackWanted || takeoverActive || isTransitioning || isValidStreamUrl(nextSafeStream))) {
@@ -2950,7 +2973,7 @@ public class MusicPlaybackService extends Service {
             return;
         }
 
-        boolean shouldRebuildNotification = trackChanged || stateChanged || lineChanged;
+        boolean shouldRebuildNotification = trackChanged || stateChanged || lineChanged || loadingChanged || pauseFlagChanged;
         updateMediaSession(shouldRebuildNotification);
         if (shouldRebuildNotification && foregroundStarted && notificationManager != null) {
             try {
@@ -7220,9 +7243,12 @@ public class MusicPlaybackService extends Service {
                 mediaSession.setMetadata(metaBuilder.build());
             }
             boolean showPauseIcon = (isPlaying || isTransitioning) && !userExplicitlyPaused;
-            int state = (waitingForNetwork || isLoading || isTransitioning)
+            boolean hasActivePlayback = isPlaying && !userExplicitlyPaused && !waitingForNetwork;
+            boolean activelyBuffering =
+                waitingForNetwork || (!hasActivePlayback && (isLoading || isTransitioning));
+            int state = activelyBuffering
                 ? PlaybackStateCompat.STATE_BUFFERING
-                : isPlaying
+                : hasActivePlayback
                 ? PlaybackStateCompat.STATE_PLAYING
                 : PlaybackStateCompat.STATE_PAUSED;
             long actions = PlaybackStateCompat.ACTION_PLAY
@@ -7232,7 +7258,7 @@ public class MusicPlaybackService extends Service {
                 | PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS
                 | PlaybackStateCompat.ACTION_SEEK_TO
                 | PlaybackStateCompat.ACTION_STOP;
-            float rate = (isPlaying && !isTransitioning && !isLoading) ? currentSpeed : 0f;
+            float rate = (state == PlaybackStateCompat.STATE_PLAYING) ? currentSpeed : 0f;
             PlaybackStateCompat playbackState = new PlaybackStateCompat.Builder()
                 .setActions(actions)
                 .setState(state, estimatedPositionMs(), rate, SystemClock.elapsedRealtime())

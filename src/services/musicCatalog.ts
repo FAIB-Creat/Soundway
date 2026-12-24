@@ -6047,7 +6047,7 @@ async function fetchServerCatalogSearch(
 } | null> {
   if (!isWebServerOrigin()) return null;
   try {
-    const res = await fetchWithTimeout(`/api/search?q=${encodeURIComponent(term)}`, 8500, externalSignal);
+    const res = await fetchWithTimeout(`/api/search?q=${encodeURIComponent(term)}`, 4000, externalSignal);
     if (!res.ok) return null;
     const json = (await res.json()) as { items?: ServerSearchTrack[] };
     const items = Array.isArray(json.items) ? json.items : [];
@@ -6168,15 +6168,49 @@ export async function searchAllCatalogs(
   const runSearch = async (): Promise<Track[]> => {
     const useServerProxy = isWebServerOrigin();
 
-    const [serverSearchRes, lrclibRes, neteaseRes, lastFmRes, ytmRes, saavnRes] =
-      await Promise.allSettled([
-        useServerProxy ? fetchServerCatalogSearch(clean, signal) : Promise.resolve(null),
+    let serverSearchValue: Awaited<ReturnType<typeof fetchServerCatalogSearch>> = null;
+    let lrclibHits: LyricSnippetTrackHit[] = [];
+    let neteaseHits: LyricSnippetTrackHit[] = [];
+    let lastFmMatches: Awaited<ReturnType<typeof searchLastFmTracks>> = [];
+    let ytMusicTracks: Track[] = [];
+    let jiosaavnTracks: Track[] = [];
+
+    if (useServerProxy) {
+      serverSearchValue = await fetchServerCatalogSearch(clean, signal);
+      if (signal?.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
+      const serverTrackCount = serverSearchValue
+        ? serverSearchValue.idTracks.length +
+          serverSearchValue.usTracks.length +
+          serverSearchValue.deezerTracks.length +
+          serverSearchValue.ytMusicTracks.length +
+          serverSearchValue.jiosaavnTracks.length
+        : 0;
+      if (serverTrackCount < 4) {
+        const [lrclibRes, neteaseRes, lastFmRes] = await Promise.allSettled([
+          searchLrclibTracksAndSnippets(clean, signal),
+          searchNetEaseTracks(clean, signal),
+          searchLastFmTracks(clean, 20),
+        ]);
+        lrclibHits = lrclibRes.status === 'fulfilled' ? lrclibRes.value : [];
+        neteaseHits = neteaseRes.status === 'fulfilled' ? neteaseRes.value : [];
+        lastFmMatches = lastFmRes.status === 'fulfilled' ? lastFmRes.value : [];
+      }
+    } else {
+      const [lrclibRes, neteaseRes, lastFmRes, ytmRes, saavnRes] = await Promise.allSettled([
         searchLrclibTracksAndSnippets(clean, signal),
         searchNetEaseTracks(clean, signal),
         searchLastFmTracks(clean, 30),
-        useServerProxy ? Promise.resolve([] as Track[]) : searchYoutubeMusicCatalog(clean, 30, signal),
-        useServerProxy ? Promise.resolve([] as Track[]) : searchJioSaavnCatalog(clean, 25, signal),
+        searchYoutubeMusicCatalog(clean, 30, signal),
+        searchJioSaavnCatalog(clean, 25, signal),
       ]);
+      lrclibHits = lrclibRes.status === 'fulfilled' ? lrclibRes.value : [];
+      neteaseHits = neteaseRes.status === 'fulfilled' ? neteaseRes.value : [];
+      lastFmMatches = lastFmRes.status === 'fulfilled' ? lastFmRes.value : [];
+      ytMusicTracks = ytmRes.status === 'fulfilled' ? ytmRes.value : [];
+      jiosaavnTracks = saavnRes.status === 'fulfilled' ? saavnRes.value : [];
+    }
 
     if (signal?.aborted) {
       throw new DOMException('Aborted', 'AbortError');
@@ -6185,18 +6219,16 @@ export async function searchAllCatalogs(
     let itunesIdTracks: Track[] = [];
     let itunesUsTracks: Track[] = [];
     let deezerTracks: Track[] = [];
-    let ytMusicTracks: Track[] = ytmRes.status === 'fulfilled' ? ytmRes.value : [];
-    let jiosaavnTracks: Track[] = saavnRes.status === 'fulfilled' ? saavnRes.value : [];
 
-    if (serverSearchRes.status === 'fulfilled' && serverSearchRes.value) {
-      itunesIdTracks = serverSearchRes.value.idTracks;
-      itunesUsTracks = serverSearchRes.value.usTracks;
-      deezerTracks = serverSearchRes.value.deezerTracks;
-      if (serverSearchRes.value.ytMusicTracks.length > 0) {
-        ytMusicTracks = serverSearchRes.value.ytMusicTracks;
+    if (serverSearchValue) {
+      itunesIdTracks = serverSearchValue.idTracks;
+      itunesUsTracks = serverSearchValue.usTracks;
+      deezerTracks = serverSearchValue.deezerTracks;
+      if (serverSearchValue.ytMusicTracks.length > 0) {
+        ytMusicTracks = serverSearchValue.ytMusicTracks;
       }
-      if (serverSearchRes.value.jiosaavnTracks.length > 0) {
-        jiosaavnTracks = serverSearchRes.value.jiosaavnTracks;
+      if (serverSearchValue.jiosaavnTracks.length > 0) {
+        jiosaavnTracks = serverSearchValue.jiosaavnTracks;
       }
     } else {
       const fetchUsInitially = !queryIntent.wantsIndonesianRegional;
@@ -6222,19 +6254,15 @@ export async function searchAllCatalogs(
       throw new DOMException('Aborted', 'AbortError');
     }
 
+    const totalStudioTracks =
+      itunesIdTracks.length + itunesUsTracks.length + deezerTracks.length + jiosaavnTracks.length;
     let pipedTracks: Track[] = [];
-    if (ytMusicTracks.length < 6 || queryIntent.wantsRemixOrDj) {
+    if (totalStudioTracks < 6 || queryIntent.wantsRemixOrDj) {
       pipedTracks = await searchPiped(clean, 18, signal).catch(() => []);
     }
 
-    const lrclibHits = lrclibRes.status === 'fulfilled' ? lrclibRes.value : [];
-    const neteaseHits = neteaseRes.status === 'fulfilled' ? neteaseRes.value : [];
-    const lastFmMatches = lastFmRes.status === 'fulfilled' ? lastFmRes.value : [];
-
     const lyricMatchKeys = new Set<string>(
-      serverSearchRes.status === 'fulfilled' && serverSearchRes.value
-        ? serverSearchRes.value.lyricMatchKeys
-        : []
+      serverSearchValue ? serverSearchValue.lyricMatchKeys : []
     );
     const combinedLyricHits: LyricSnippetTrackHit[] = [];
     const seenLyricKeys = new Set<string>();
@@ -6531,7 +6559,7 @@ async function resolveTrackInternal(
       if (track.source === 'piped' && !track.artist && track.pipedVideoId) {
         params.set('videoId', track.pipedVideoId);
       }
-      const res = await fetchWithTimeout(`/api/stream?${params.toString()}`, 10500, signal);
+      const res = await fetchWithTimeout(`/api/stream?${params.toString()}`, 11500, signal);
       if (res.ok) {
         const json = (await res.json()) as {
           urls?: string[];

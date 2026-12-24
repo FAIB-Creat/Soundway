@@ -61,6 +61,19 @@ export function registerMediaSessionHandlers(handlers: MediaSessionHandlers): ()
 
 let lastSyncedMetadataSignature = '';
 
+export function syncMediaSessionPlaybackState(isPlaying: boolean): void {
+  if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+  const ms = navigator.mediaSession;
+  const target: MediaSessionPlaybackState = isPlaying ? 'playing' : 'paused';
+  try {
+    if (ms.playbackState !== target) {
+      ms.playbackState = target;
+    }
+  } catch {
+    // ignore
+  }
+}
+
 export function syncMediaSessionMetadata(
   track: Track | null,
   isPlaying: boolean,
@@ -81,7 +94,10 @@ export function syncMediaSessionMetadata(
   }
 
   try {
-    ms.playbackState = isPlaying ? 'playing' : 'paused';
+    const targetState: MediaSessionPlaybackState = isPlaying ? 'playing' : 'paused';
+    if (ms.playbackState !== targetState) {
+      ms.playbackState = targetState;
+    }
     if (typeof MediaMetadata !== 'undefined') {
       const albumLabel = activeLyricLine?.trim() || track.album || 'Soundway';
       const sig = `${track.id}|${track.title}|${track.artist}|${albumLabel}|${track.artworkUrl || ''}`;
@@ -109,7 +125,8 @@ export function syncMediaSessionMetadata(
 export function syncMediaSessionPosition(
   durationSec: number,
   currentTimeSec: number,
-  playbackRate = 1
+  playbackRate = 1,
+  isPlaying?: boolean
 ): void {
   if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
   const ms = navigator.mediaSession;
@@ -118,9 +135,15 @@ export function syncMediaSessionPosition(
 
   try {
     const safePos = Math.max(0, Math.min(durationSec, currentTimeSec || 0));
+    const safeRate =
+      isPlaying === false
+        ? 0
+        : Number.isFinite(playbackRate) && playbackRate > 0
+        ? playbackRate
+        : 1;
     ms.setPositionState({
       duration: durationSec,
-      playbackRate: Number.isFinite(playbackRate) && playbackRate > 0 ? playbackRate : 1,
+      playbackRate: safeRate,
       position: safePos,
     });
   } catch {

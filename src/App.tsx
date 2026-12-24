@@ -113,6 +113,7 @@ import {
   isDocumentPipSupported,
   registerMediaSessionHandlers,
   syncMediaSessionMetadata,
+  syncMediaSessionPlaybackState,
   syncMediaSessionPosition,
   type DocumentPipWindowApi,
 } from './services/mediaSessionService';
@@ -2776,7 +2777,9 @@ export default function App() {
               : engineEffectRef.current === 'slowed_reverb'
               ? 0.85
               : clock.playbackRate || 1;
-          syncMediaSessionPosition(effectiveDur, currentTime, effectiveRate);
+          const isActivePlayingNow = engineIsPlayingRef.current || clock.isPlaying;
+          syncMediaSessionPlaybackState(isActivePlayingNow);
+          syncMediaSessionPosition(effectiveDur, currentTime, effectiveRate, isActivePlayingNow);
           const idx = queueRef.current.findIndex((t) => t.id === track.id);
           const suppressNativeNext =
             repeatModeRef.current === 'one' || sleepTimerRef.current?.preset === 'end_of_track';
@@ -2789,7 +2792,7 @@ export default function App() {
           const nextTrack = nextItem && nextItem.id !== track.id ? nextItem : null;
           const nextCached = nextTrack ? getCachedPlayableTrack(nextTrack) : null;
           syncNativePlaybackState(track, {
-            isPlaying: engineIsPlayingRef.current || clock.isPlaying,
+            isPlaying: isActivePlayingNow,
             streamUrl: soundclubEngine.getActiveStreamUrl() || track.streamUrl || '',
             backupUrls: track.fallbackUrls || [],
             ...(track.streamHeaders ? { headers: track.streamHeaders } : {}),
@@ -4318,6 +4321,8 @@ export default function App() {
         soundclubEngine.unlockAudioForUserGesture();
       }
       soundclubEngine.togglePlayPause();
+      syncMediaSessionMetadata(activeTrack, nextPlaying);
+      syncMediaSessionPlaybackState(nextPlaying);
       return;
     }
     if (activeTrack) {
@@ -5335,6 +5340,9 @@ export default function App() {
         markUserToggleAction(true);
         userIntentPlayRef.current = true;
         shouldAutoPlayRef.current = true;
+        if (currentTrackRef.current) {
+          syncMediaSessionMetadata(currentTrackRef.current, true);
+        }
         if (soundclubEngine.isNativeAndroidBackend()) {
           soundclubEngine.applyExternalNativeState(true);
           return;
@@ -5348,6 +5356,9 @@ export default function App() {
         markUserToggleAction(false);
         userIntentPlayRef.current = false;
         shouldAutoPlayRef.current = false;
+        if (currentTrackRef.current) {
+          syncMediaSessionMetadata(currentTrackRef.current, false);
+        }
         if (soundclubEngine.isNativeAndroidBackend()) {
           soundclubEngine.applyExternalNativeState(false);
           return;
@@ -5400,7 +5411,9 @@ export default function App() {
   }, [engineState.effect, currentTrack?.id, engineState.isPlaying]);
 
   useEffect(() => {
-    syncMediaSessionMetadata(currentTrack, engineState.isPlaying);
+    const effectivePlaying =
+      engineState.isPlaying || (engineState.isLoading && userIntentPlayRef.current);
+    syncMediaSessionMetadata(currentTrack, effectivePlaying);
     const clock = soundclubEngine.getLiveLyricsClock();
     const effectiveRate =
       engineState.effect === 'sped_up'
@@ -5408,6 +5421,10 @@ export default function App() {
         : engineState.effect === 'slowed_reverb'
         ? 0.85
         : clock.playbackRate || 1;
+    const resolvedDur = engineState.duration > 0 ? engineState.duration : currentTrack?.duration || 0;
+    if (currentTrack && resolvedDur > 0) {
+      syncMediaSessionPosition(resolvedDur, clock.time, effectiveRate, effectivePlaying);
+    }
     const idx = currentTrack ? queueRef.current.findIndex((t) => t.id === currentTrack.id) : -1;
     const suppressNativeNext =
       repeatMode === 'one' || sleepTimerState?.preset === 'end_of_track';
@@ -5423,11 +5440,11 @@ export default function App() {
     const nextTrack = nextItem && nextItem.id !== currentTrack?.id ? nextItem : null;
     const nextCached = nextTrack ? getCachedPlayableTrack(nextTrack) : null;
     syncNativePlaybackState(currentTrack, {
-      isPlaying: engineState.isPlaying || (engineState.isLoading && userIntentPlayRef.current),
+      isPlaying: effectivePlaying,
       streamUrl: soundclubEngine.getActiveStreamUrl() || currentTrack?.streamUrl || '',
       ...(currentTrack?.streamHeaders ? { headers: currentTrack.streamHeaders } : {}),
       positionSec: clock.time,
-      durationSec: engineState.duration > 0 ? engineState.duration : currentTrack?.duration || 0,
+      durationSec: resolvedDur,
       playbackSpeed: effectiveRate,
       deviceLabel: engineState.deviceStatus.deviceLabel,
       playSessionId: playSessionIdRef.current,
@@ -5439,6 +5456,7 @@ export default function App() {
   }, [
     currentTrack,
     engineState.isPlaying,
+    engineState.isLoading,
     engineState.duration,
     engineState.effect,
     engineState.deviceStatus.deviceLabel,
@@ -6052,7 +6070,7 @@ export default function App() {
     searchDebounceTimerRef.current = window.setTimeout(() => {
       searchDebounceTimerRef.current = null;
       void executeCatalogSearch(clean, { recordHistory: false });
-    }, 250);
+    }, 120);
 
     return () => {
       if (searchDebounceTimerRef.current !== null) {

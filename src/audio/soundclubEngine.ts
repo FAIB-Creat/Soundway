@@ -2406,7 +2406,12 @@ class SoundclubAudioEngine {
         const rawTime = Number.isFinite(slot.el.currentTime)
           ? slot.el.currentTime
           : this.state.currentTime;
-        const compensatedTime = Math.max(0, rawTime);
+        // Compensate hardware output delay only when audio genuinely flows through Web Audio graph
+        const isWebAudioRouted = Boolean(
+          slot.sourceNode && this.ctx && this.ctx.state === 'running'
+        );
+        const appliedLatency = isWebAudioRouted ? Math.min(0.25, outputLatency) : 0;
+        const compensatedTime = Math.max(0, rawTime - appliedLatency);
         const isBuffering =
           slot.el.seeking ||
           slot.el.readyState < 2 ||
@@ -2418,7 +2423,7 @@ class SoundclubAudioEngine {
           audioMode: this.state.effect,
           isPlaying,
           isBuffering,
-          outputLatency,
+          outputLatency: appliedLatency,
         };
       }
     }
@@ -2768,6 +2773,7 @@ class SoundclubAudioEngine {
                 ) as HTMLIFrameElement | null;
                 if (iframe) {
                   iframe.tabIndex = -1;
+                  iframe.allow = 'autoplay; encrypted-media';
                   iframe.setAttribute('aria-hidden', 'true');
                   iframe.style.pointerEvents = 'none';
                 }
@@ -4125,7 +4131,11 @@ class SoundclubAudioEngine {
     this.currentUrls = this.buildCandidateUrls(track);
     this.urlIndex = 0;
     this.ytCandidateIds = Array.from(
-      new Set([...(track.candidateVideoIds || []), track.pipedVideoId].filter((v): v is string => Boolean(v)))
+      new Set(
+        [...(track.candidateVideoIds || []), track.pipedVideoId].filter(
+          (v): v is string => typeof v === 'string' && /^[a-zA-Z0-9_-]{11}$/.test(v.trim())
+        )
+      )
     );
     this.ytCandidateIndex = 0;
 
