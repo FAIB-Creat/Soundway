@@ -1,33 +1,30 @@
--keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod,SourceFile,LineNumberTable
--renamesourcefileattribute SourceFile
+-keep class com.sounway.app.SoundwayApplication { *; }
+-keep class com.sounway.app.MainActivity { *; }
+-keep class com.sounway.app.playback.SoundwayPlaybackService { *; }
 
--keep class com.sounway.app.** { *; }
--keepclassmembers class com.sounway.app.** {
-    @android.webkit.JavascriptInterface <methods>;
-    @com.getcapacitor.PluginMethod <methods>;
-    <init>(...);
-}
-
--keep @com.getcapacitor.annotation.CapacitorPlugin class * { *; }
--keep @com.getcapacitor.NativePlugin class * { *; }
--keep class * extends com.getcapacitor.Plugin {
-    public <init>();
-    @com.getcapacitor.PluginMethod public void *(com.getcapacitor.PluginCall);
-}
--keep class * extends com.getcapacitor.BridgeActivity { *; }
--keep class com.getcapacitor.** { *; }
--keep class org.apache.cordova.** { *; }
-
--keep class androidx.media.app.NotificationCompat$MediaStyle { *; }
--keep class android.support.v4.media.** { *; }
--keep class androidx.media.** { *; }
--keep class androidx.media.session.** { *; }
+-keepattributes *Annotation*, Signature, InnerClasses, EnclosingMethod
 
 -keepclassmembers class * {
-    @android.webkit.JavascriptInterface <methods>;
+    @kotlinx.serialization.Serializable <fields>;
+}
+-keep,includedescriptorclasses class com.sounway.app.**$$serializer { *; }
+-keepclassmembers class com.sounway.app.** {
+    *** Companion;
+}
+-keepclasseswithmembers class com.sounway.app.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keepclassmembers @kotlinx.serialization.Serializable class com.sounway.app.** {
+    static <fields>;
 }
 
--dontwarn org.apache.cordova.**
--dontwarn com.getcapacitor.community.**
+-dontwarn okhttp3.**
 -dontwarn okio.**
--dontwarn javax.annotation.**
+-dontwarn org.conscrypt.**
+-dontwarn org.bouncycastle.**
+-dontwarn org.openjsse.**
+-keep class okhttp3.** { *; }
+-keep interface okhttp3.** { *; }
+
+-keep class androidx.media3.** { *; }
+-dontwarn androidx.media3.**

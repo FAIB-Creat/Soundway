@@ -1,7 +1,5 @@
-<?xml version='1.0' encoding='utf-8'?>
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Soundway</string>
-    <string name="title_activity_main">Soundway</string>
-    <string name="package_name">com.sounway.app</string>
-    <string name="custom_url_scheme">com.sounway.app</string>
+    <string name="playback_channel_name">Pemutaran Musik</string>
 </resources>
