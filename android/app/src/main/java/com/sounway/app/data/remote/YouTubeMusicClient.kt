@@ -88,41 +88,43 @@ class YouTubeMusicClient(
         emptyList()
     }
 
-    suspend fun fetchRadioNextTracks(videoId: String, limit: Int = 20): List<Track> = try {
-        val cleanId = videoId.trim()
-        if (!VIDEO_ID_REGEX.matches(cleanId)) return emptyList()
-        val body = buildJsonObject {
-            putJsonObject("context") {
-                putJsonObject("client") {
-                    put("clientName", "WEB_REMIX")
-                    put("clientVersion", "1.20250303.01.00")
-                    put("hl", "id")
-                    put("gl", "ID")
+    suspend fun fetchRadioNextTracks(videoId: String, limit: Int = 20): List<Track> {
+        return try {
+            val cleanId = videoId.trim()
+            if (!VIDEO_ID_REGEX.matches(cleanId)) return emptyList()
+            val body = buildJsonObject {
+                putJsonObject("context") {
+                    putJsonObject("client") {
+                        put("clientName", "WEB_REMIX")
+                        put("clientVersion", "1.20250303.01.00")
+                        put("hl", "id")
+                        put("gl", "ID")
+                    }
                 }
-            }
-            put("videoId", cleanId)
-            put("playlistId", "RDAMVM$cleanId")
-            put("isAudioOnly", true)
-        }.toString()
+                put("videoId", cleanId)
+                put("playlistId", "RDAMVM$cleanId")
+                put("isAudioOnly", true)
+            }.toString()
 
-        val raw = http.postJson(
-            ytmNextUrl,
-            body,
-            headers = mapOf(
-                "Origin" to "https://music.youtube.com",
-                "Referer" to "https://music.youtube.com/",
-            ),
-            timeoutMs = 5000L,
-        ) ?: return emptyList()
+            val raw = http.postJson(
+                ytmNextUrl,
+                body,
+                headers = mapOf(
+                    "Origin" to "https://music.youtube.com",
+                    "Referer" to "https://music.youtube.com/",
+                ),
+                timeoutMs = 5000L,
+            ) ?: return emptyList()
 
-        val results = mutableListOf<Track>()
-        val seen = mutableSetOf(cleanId)
-        collectPlaylistPanelItems(json.parseToJsonElement(raw), results, seen, limit)
-        results
-    } catch (e: CancellationException) {
-        throw e
-    } catch (_: Exception) {
-        emptyList()
+            val results = mutableListOf<Track>()
+            val seen = mutableSetOf(cleanId)
+            collectPlaylistPanelItems(json.parseToJsonElement(raw), results, seen, limit)
+            results
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptyList()
+        }
     }
 
     suspend fun resolveByVideoId(

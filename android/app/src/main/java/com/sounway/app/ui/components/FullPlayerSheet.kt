@@ -658,7 +658,7 @@ private fun LyricsExpandedPanel(
 
                     Text(
                         text = displayText,
-                        fontSize = if (isActive) (textSize.sp + 2f).sp else textSize.sp,
+                        fontSize = if (isActive) (textSize.sp + 2f).sp else textSize.sp.sp,
                         lineHeight = (textSize.sp * 1.42f).sp,
                         modifier = Modifier
                             .fillMaxWidth()
