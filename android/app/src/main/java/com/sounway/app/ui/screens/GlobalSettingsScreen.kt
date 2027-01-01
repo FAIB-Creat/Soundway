@@ -40,8 +40,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sounway.app.BuildConfig
+import com.sounway.app.core.DeviceIslandDetector
 import com.sounway.app.core.DiagnosticsSnapshot
 import com.sounway.app.core.ExplicitMode
+import com.sounway.app.core.GameModeDetector
 import com.sounway.app.core.UserSettings
 import com.sounway.app.core.WifiQuality
 import com.sounway.app.ui.components.GpuSegmentedPill
@@ -67,6 +69,8 @@ fun GlobalSettingsScreen(
 ) {
     val context = LocalContext.current
     val powerManager = remember { context.getSystemService(PowerManager::class.java) }
+    val nativeIslandLabel = remember { DeviceIslandDetector.getNativeIslandLabel(context) }
+    val hasGameAccess = remember { GameModeDetector.hasUsageStatsPermission(context) }
     var ignoringBattery by remember {
         mutableStateOf(powerManager?.isIgnoringBatteryOptimizations(context.packageName) ?: false)
     }
@@ -100,10 +104,45 @@ fun GlobalSettingsScreen(
         Spacer(Modifier.height(20.dp))
         SettingsToggleRow(
             title = "Dynamic Island Pill",
-            subtitle = "Tampilkan kapsul lagu di sekitar kamera depan / cutout layar",
-            checked = settings.dynamicIslandEnabled,
+            subtitle = if (nativeIslandLabel.isNotEmpty()) {
+                "Terdeteksi $nativeIslandLabel bawaan HP · Tidak perlu overlay ganda"
+            } else {
+                "Tampilkan kapsul lagu di sekitar kamera depan / cutout layar"
+            },
+            checked = settings.dynamicIslandEnabled && nativeIslandLabel.isEmpty(),
             onCheckedChange = onDynamicIslandChanged,
         )
+        Spacer(Modifier.height(10.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(OledColors.SurfaceHigh)
+                .border(1.dp, OledColors.Border, RoundedCornerShape(16.dp))
+                .clickable { GameModeDetector.openUsageAccessSettings(context) }
+                .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    "Auto-Hide Dynamic Island di Game",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = OledColors.PrimaryText,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    if (hasGameAccess) {
+                        "Aktif · Kapsul otomatis sembunyi saat game dibuka"
+                    } else {
+                        "Ketuk untuk izinkan Akses Penggunaan agar sembunyi otomatis di game"
+                    },
+                    fontSize = 12.sp,
+                    color = OledColors.SecondaryText,
+                )
+            }
+        }
         Spacer(Modifier.height(10.dp))
         SettingsToggleRow(
             title = "Data Saver",
