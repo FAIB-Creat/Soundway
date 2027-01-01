@@ -1,0 +1,615 @@
+/*
+ * Metrolist Project (C) 2026
+ * Licensed under GPL-3.0 | See git history for contributors
+ */
+
+package com.metrolist.shared.remoteapi
+
+import com.metrolist.shared.api.PlaylistNotFoundException
+import com.metrolist.shared.api.PlaylistRemovalFailedException
+import com.metrolist.shared.api.YouTubeRepository
+import com.metrolist.shared.db.MusicDatabase
+import com.metrolist.shared.db.entities.PlaylistEntity
+import com.metrolist.shared.db.entities.toSongItem
+import com.metrolist.shared.db.hasCompleteStoredSongs
+import com.metrolist.shared.db.loadAndCachePlaylistPage
+import com.metrolist.shared.generated.resources.Res
+import com.metrolist.shared.generated.resources.import_api_invalid_duration
+import com.metrolist.shared.generated.resources.import_api_invalid_search
+import com.metrolist.shared.generated.resources.import_api_lookup_failed
+import com.metrolist.shared.generated.resources.import_api_missing_track
+import com.metrolist.shared.generated.resources.import_api_no_matches
+import com.metrolist.shared.generated.resources.import_api_partial
+import com.metrolist.shared.generated.resources.import_error_search_limited
+import com.metrolist.shared.model.SearchFilter
+import com.metrolist.shared.model.SongItem
+import com.metrolist.shared.model.playlistLibraryKey
+import com.metrolist.shared.network.OfflineModeException
+import com.metrolist.shared.playlist.LibraryBookmarkMutations
+import com.metrolist.shared.playlist.deleteStoredPlaylist
+import com.metrolist.shared.playlist.remotePlaylistId
+import com.metrolist.shared.playlist.removeSongsFromStoredPlaylist
+import com.metrolist.shared.playlist.updateStoredPlaylist
+import com.metrolist.shared.playlistimport.ImportException
+import com.metrolist.shared.playlistimport.PlaylistImportManager
+import com.metrolist.shared.playlistimport.PlaylistImportManager.TrackResolution
+import com.metrolist.shared.playlistimport.UniversalPlaylistParser
+import com.metrolist.shared.repository.LyricsRepository
+import com.metrolist.shared.settings.Settings
+import com.metrolist.shared.ui.playback.PlaybackController
+import com.metrolist.shared.utils.Logger
+import com.metrolist.shared.viewmodels.currentLibraryAccountKey
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import org.jetbrains.compose.resources.StringResource
+import org.jetbrains.compose.resources.getString
+
+/**
+ * The operations for remote clients. Search and playlists are here, the other areas have a file each. Descriptions
+ * and errors are protocol text read by the client or its model, not app UI, so they are not localized. Authorization
+ * happens before an operation runs, in [RemoteApiService].
+ */
+class RemoteApi(
+    private val database: MusicDatabase,
+    private val repository: YouTubeRepository,
+    playback: PlaybackController,
+    downloads: ApiDownloads,
+    lyrics: LyricsRepository,
+) {
+    private val importManager = PlaylistImportManager(database, repository)
+
+    val operations: ApiOperations =
+        ApiOperations(
+            listOf(
+                ApiOperation(
+                    name = "search_songs",
+                    description = "Search YouTube Music for songs. Returns video IDs that other tools accept.",
+                    inputSchema =
+                        objectSchema(required = listOf("query")) {
+                            stringProperty("query", "Search text, for example an artist and song title.")
+                            integerProperty("limit", "Maximum number of results, 1 to $MAX_SEARCH_RESULTS. Defaults to 10.")
+                        },
+                    effect = ApiEffect.READS,
+                    handler = ::searchSongs,
+                ),
+                ApiOperation(
+                    name = "list_playlists",
+                    description = "List the playlists in the Metrolist library with their IDs and song counts.",
+                    inputSchema = objectSchema {},
+                    effect = ApiEffect.READS,
+                    handler = { listPlaylists() },
+                ),
+                ApiOperation(
+                    name = "get_playlist",
+                    description = "Get the songs saved in a library playlist.",
+                    inputSchema =
+                        objectSchema(required = listOf("playlist_id")) {
+                            stringProperty("playlist_id", "Playlist ID from list_playlists or create_playlist.")
+                        },
+                    effect = ApiEffect.READS,
+                    handler = ::getPlaylist,
+                ),
+                ApiOperation(
+                    name = "get_playlists",
+                    description =
+                        "Get the songs of several library playlists. Each answer has whole playlists with up to " +
+                            "$PLAYLISTS_PAGE_SONGS songs in total. A playlist that could not be read has an error.",
+                    inputSchema =
+                        objectSchema {
+                            arrayProperty("playlist_ids", "string", "Defaults to the whole library.")
+                            integerProperty("offset", "Playlists to skip. Use next_offset of the previous answer.")
+                        },
+                    effect = ApiEffect.READS,
+                    handler = ::getPlaylists,
+                ),
+                ApiOperation(
+                    name = "create_playlist",
+                    description =
+                        "Create a library playlist. Songs without a video ID are matched on YouTube Music using the supplied metadata. " +
+                            "Pass tracks, text in any format the playlist importer reads " +
+                            "(one \"Artist - Title\" per line, CSV, M3U or JSON), or both. " +
+                            "Check unmatched_tracks and failed_tracks. If a playlist was saved, retry with add_to_playlist using its ID and retry_tracks.",
+                    inputSchema =
+                        objectSchema(required = listOf("name")) {
+                            stringProperty("name", "Playlist name.")
+                            tracksProperty()
+                            stringProperty("text", "Playlist text, for example one \"Artist - Title\" per line.")
+                            booleanProperty(
+                                "sync_to_youtube",
+                                "Also create the playlist on the signed-in YouTube Music account. Defaults to false.",
+                            )
+                        },
+                    effect = ApiEffect.CHANGES,
+                    handler = ::createPlaylist,
+                ),
+                ApiOperation(
+                    name = "add_to_playlist",
+                    description = "Add songs to an editable library playlist. Accepts the same tracks and text as create_playlist.",
+                    inputSchema =
+                        objectSchema(required = listOf("playlist_id")) {
+                            stringProperty("playlist_id", "Playlist ID from list_playlists or create_playlist.")
+                            tracksProperty()
+                            stringProperty("text", "Playlist text, for example one \"Artist - Title\" per line.")
+                        },
+                    effect = ApiEffect.CHANGES,
+                    handler = ::addToPlaylist,
+                ),
+                ApiOperation(
+                    name = "remove_from_playlist",
+                    description =
+                        "Remove every copy of the given songs from an editable library playlist, on YouTube Music too when it is synced.",
+                    inputSchema =
+                        objectSchema(required = listOf("playlist_id", "video_ids")) {
+                            stringProperty("playlist_id", "Playlist ID from list_playlists or create_playlist.")
+                            videoIdsProperty("Video IDs from get_playlist.")
+                        },
+                    effect = ApiEffect.DELETES,
+                    handler = ::removeFromPlaylist,
+                ),
+                ApiOperation(
+                    name = "rename_playlist",
+                    description = "Rename an editable library playlist, on YouTube Music too when it is synced.",
+                    inputSchema =
+                        objectSchema(required = listOf("playlist_id", "name")) {
+                            stringProperty("playlist_id", "Playlist ID from list_playlists or create_playlist.")
+                            stringProperty("name", "New playlist name.")
+                        },
+                    effect = ApiEffect.CHANGES,
+                    handler = ::renamePlaylist,
+                ),
+                ApiOperation(
+                    name = "delete_playlist",
+                    description =
+                        "Permanently delete an editable library playlist, on YouTube Music too when it is synced. " +
+                            "The account must own a synced playlist. This cannot be undone.",
+                    inputSchema =
+                        objectSchema(required = listOf("playlist_id")) {
+                            stringProperty("playlist_id", "Playlist ID from list_playlists or create_playlist.")
+                        },
+                    effect = ApiEffect.DELETES,
+                    handler = ::deletePlaylist,
+                ),
+            ) +
+                PlaybackOperations(database, repository, playback) { playlistSongs(requirePlaylist(it)) }.list +
+                LibraryOperations(database, repository, playback, lyrics).list +
+                DownloadOperations(database, repository, downloads).list +
+                SettingOperations(Settings.shared).list,
+        )
+
+    private suspend fun searchSongs(arguments: JsonObject): JsonElement {
+        val query = arguments.requireString("query")
+        val limit = (arguments.int("limit") ?: DEFAULT_SEARCH_RESULTS).coerceIn(1, MAX_SEARCH_RESULTS)
+        val page = repository.searchFiltered(query, SearchFilter.SONG)
+        val songs = page.items.filterIsInstance<SongItem>().take(limit)
+        if (songs.isEmpty() && page.onlineSearchFailed) throw ApiException("YouTube Music search failed.")
+        return buildJsonArray { songs.forEach { add(it.toJson()) } }
+    }
+
+    private fun isVisible(playlist: PlaylistEntity): Boolean {
+        if (playlist.isLocal) return true
+        if (playlist.bookmarkedAt == null) return false
+        // Stored remote bookmarks have no owner. Wait for this account's refresh or an explicit bookmark.
+        LibraryBookmarkMutations.choice(playlistLibraryKey(playlist.browseId ?: playlist.id))?.let { return it }
+        return Settings.shared.lastLibraryRefreshAccount == currentLibraryAccountKey() ||
+            (!repository.canManagePlaylists() && Settings.shared.innerTubeCookie.isBlank())
+    }
+
+    private suspend fun listPlaylists(): JsonElement {
+        val playlists = database.dao().libraryPlaylistsWithCounts()
+        return buildJsonArray {
+            playlists.forEach { row ->
+                if (isVisible(row.playlist)) add(row.playlist.toJson(row.songCount))
+            }
+        }
+    }
+
+    private suspend fun getPlaylist(arguments: JsonObject): JsonElement {
+        val playlist = requirePlaylist(arguments.requireString("playlist_id"))
+        val songs = playlistSongs(playlist)
+        return buildJsonObject {
+            put("playlist", playlist.toJson(songs.size))
+            putJsonArray("songs") { songs.forEach { add(it.toJson()) } }
+        }
+    }
+
+    private suspend fun getPlaylists(arguments: JsonObject): JsonElement {
+        val ids =
+            arguments.optionalStrings("playlist_ids")?.distinct()
+                ?: database
+                    .dao()
+                    .libraryPlaylistsWithCounts()
+                    .map { it.playlist }
+                    .filter(::isVisible)
+                    .map { it.id }
+        val offset = arguments.checkedInt("offset", 0..Int.MAX_VALUE) ?: 0
+        var next = offset
+        var songCount = 0
+        return buildJsonObject {
+            put("total", ids.size)
+            putJsonArray("playlists") {
+                while (next < ids.size) {
+                    val id = ids[next]
+                    val row = playlistRow(id)
+                    val size = (row["songs"] as? JsonArray)?.size ?: 0
+                    // Always answer with one playlist, or a long one would block the paging.
+                    if (next > offset && songCount + size > PLAYLISTS_PAGE_SONGS) break
+                    add(row)
+                    songCount += size
+                    next++
+                }
+            }
+            if (next < ids.size) put("next_offset", next)
+        }
+    }
+
+    private suspend fun playlistRow(id: String): JsonObject =
+        try {
+            val playlist = requirePlaylist(id)
+            val songs = playlistSongs(playlist)
+            buildJsonObject {
+                playlist.toJson(songs.size).forEach { (key, value) -> put(key, value) }
+                putJsonArray("songs") {
+                    // Short rows, because one answer can have hundreds of them.
+                    songs.forEach { song ->
+                        add(
+                            buildJsonObject {
+                                put("video_id", song.id)
+                                put("title", song.title)
+                                put("artists", song.artists.joinToString(", ") { it.name })
+                            },
+                        )
+                    }
+                }
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            if (error !is ApiException) Logger.e(REMOTE_API_LOG_TAG, "Reading a playlist failed", error)
+            buildJsonObject {
+                put("playlist_id", id)
+                put("error", (error as? ApiException)?.message ?: "The playlist could not be read.")
+            }
+        }
+
+    private suspend fun createPlaylist(arguments: JsonObject): JsonElement {
+        val name = arguments.requireString("name")
+        val destination =
+            if (arguments.boolean("sync_to_youtube") == true) {
+                PlaylistImportManager.Destination.NewSynced
+            } else {
+                PlaylistImportManager.Destination.NewLocal
+            }
+        return importTracks(name, arguments.tracks(), destination)
+    }
+
+    private suspend fun addToPlaylist(arguments: JsonObject): JsonElement {
+        val playlist = requireEditablePlaylist(arguments)
+        return importTracks(playlist.name, arguments.tracks(), PlaylistImportManager.Destination.EXISTING(playlist))
+    }
+
+    private suspend fun removeFromPlaylist(arguments: JsonObject): JsonElement {
+        val session = repository.playbackTrackingSession()
+        val playlist = requireEditablePlaylist(arguments)
+        val videoIds = arguments.videoIds().distinct()
+        if (videoIds.isEmpty()) throw ApiException("Pass video_ids.")
+
+        return editPlaylist(playlist) {
+            var stored = storedSongs(playlist)
+            // YouTube Music removes songs by item ID, which an incomplete or outdated stored copy lacks.
+            if (playlist.isSynced && (!playlist.hasCompleteStoredSongs(stored) || videoIds.any { id -> stored.none { it.id == id } })) {
+                stored = reloadStoredSongs(playlist, session)
+            }
+            // Without the IDs of one copy, the removal takes every copy of the song.
+            val songs =
+                stored
+                    .filter { it.id in videoIds }
+                    .distinctBy { it.id }
+                    .map { it.copy(playlistSetVideoId = null, playlistLocalMappingId = null) }
+
+            suspend fun remove() =
+                removeSongsFromStoredPlaylist(database, repository, playlist.id, songs, allOccurrences = true, session = session)
+            remove().onFailure { error ->
+                // An edit on another device makes the stored item IDs outdated, so try once more with new ones.
+                if (!playlist.isSynced || error is PlaylistNotFoundException) throw error
+                reloadStoredSongs(playlist, session)
+                remove().getOrThrow()
+            }
+            val (removed, missing) = videoIds.partition { id -> songs.any { it.id == id } }
+            buildJsonObject {
+                putJsonArray("removed_video_ids") { removed.forEach { add(JsonPrimitive(it)) } }
+                putJsonArray("missing_video_ids") { missing.forEach { add(JsonPrimitive(it)) } }
+            }
+        }
+    }
+
+    private suspend fun renamePlaylist(arguments: JsonObject): JsonElement {
+        val session = repository.playbackTrackingSession()
+        val playlist = requireEditablePlaylist(arguments)
+        val name = arguments.requireString("name")
+        editPlaylist(playlist) {
+            updateStoredPlaylist(
+                database = database,
+                repository = repository,
+                id = playlist.id,
+                // The name on YouTube Music can differ from the stored one, so always send the new one.
+                currentName = "",
+                currentDescription = playlist.description,
+                name = name,
+                description = playlist.description.orEmpty(),
+                session = session,
+            ).getOrThrow()
+        }
+        return buildJsonObject { put("playlist", playlist.copy(name = name).toJson(songCount = null)) }
+    }
+
+    private suspend fun deletePlaylist(arguments: JsonObject): JsonElement {
+        val session = repository.playbackTrackingSession()
+        val playlist = requireEditablePlaylist(arguments)
+        editPlaylist(playlist) {
+            deleteStoredPlaylist(database, repository, playlist.id, ownedOnly = true, session = session).getOrThrow()
+        }
+        return buildJsonObject { put("deleted_playlist", playlist.toJson(songCount = null)) }
+    }
+
+    /**
+     * Runs an edit and tells the client why YouTube Music did not apply it. Take the session before looking up the playlist
+     * and pass it to the edit, so that an account change in between cancels the edit instead of moving it to another account.
+     */
+    private suspend fun <T> editPlaylist(
+        playlist: PlaylistEntity,
+        edit: suspend () -> T,
+    ): T =
+        try {
+            edit()
+        } catch (error: Exception) {
+            if (!playlist.isSynced || error is CancellationException || error is ApiException) throw error
+            Logger.e(REMOTE_API_LOG_TAG, "Editing a synced playlist failed", error)
+            throw ApiException(
+                when (error) {
+                    is OfflineModeException -> "Offline mode is on in Metrolist, so the synced playlist was not changed."
+                    is PlaylistNotFoundException -> "YouTube Music no longer has this playlist, so it was removed from the library."
+                    is PlaylistRemovalFailedException -> "The YouTube Music account does not own this playlist, so it was not deleted."
+                    else -> "YouTube Music did not confirm the change. Try again."
+                },
+            )
+        }
+
+    private suspend fun importTracks(
+        name: String,
+        tracks: List<PlaylistImportManager.CsvTrack>,
+        destination: PlaylistImportManager.Destination,
+    ): JsonElement {
+        if (tracks.isEmpty()) throw ApiException("No tracks given. Pass tracks or text.")
+        if (tracks.size > PlaylistImportManager.MAX_PLAYLIST_TRACKS) {
+            throw ApiException("Too many tracks; the limit is ${PlaylistImportManager.MAX_PLAYLIST_TRACKS}.")
+        }
+        val session = repository.playbackTrackingSession()
+        if (destination.isRemote && !repository.canManagePlaylists()) {
+            throw ApiException(SIGN_IN_REQUIRED)
+        }
+        val resolution = importManager.resolveImportTracks(tracks, destination, provider = null)
+        if (destination != PlaylistImportManager.Destination.NewLocal && !repository.isPlaybackTrackingSessionCurrent(session)) {
+            throw ApiException("The account changed during matching. Try again.")
+        }
+        if (resolution.matches.isEmpty()) {
+            val message =
+                if (resolution.hasFailures) {
+                    importFailure(Res.string.import_api_lookup_failed, resolution.outcomes)
+                } else {
+                    getString(Res.string.import_api_no_matches)
+                }
+            throw ApiException(message, buildJsonObject { putImportTracks(resolution.outcomes) })
+        }
+        if (destination is PlaylistImportManager.Destination.EXISTING) requirePlaylist(destination.playlist.id)
+        val result =
+            importManager.importResolvedTracks(name, resolution, destination, provider = null).getOrElse { error ->
+                if (error is CancellationException) throw error
+                val partial = error as? PlaylistImportManager.IncompleteImportException ?: throw error
+                // The playlist exists, so the client needs its ID to finish the import instead of creating a second one.
+                throw ApiException(
+                    importFailure(Res.string.import_api_partial, resolution.outcomes),
+                    buildJsonObject {
+                        put("playlist", partial.playlist.toJson(songCount = null))
+                        put("added_songs", partial.importedSongCount)
+                        put("failed_songs", partial.failedSongCount)
+                        putImportTracks(resolution.outcomes)
+                    },
+                )
+            }
+        return playlistImportResponse(result.playlist, result.importedSongCount, resolution.outcomes)
+    }
+
+    private suspend fun requirePlaylist(id: String): PlaylistEntity =
+        database
+            .dao()
+            .playlist(id)
+            .first()
+            ?.playlist
+            ?.takeIf(::isVisible)
+            ?: throw ApiException("No playlist with ID $id. Use list_playlists to find one.")
+
+    private suspend fun requireEditablePlaylist(arguments: JsonObject): PlaylistEntity {
+        val playlist = requirePlaylist(arguments.requireString("playlist_id"))
+        if (!playlist.isEditable) throw ApiException("Playlist ${playlist.id} is not editable.")
+        if (playlist.isSynced && !repository.canManagePlaylists()) throw ApiException(SIGN_IN_REQUIRED)
+        return playlist
+    }
+
+    private val PlaylistEntity.isSynced: Boolean
+        get() = remotePlaylistId(this, id) != null
+
+    private suspend fun storedSongs(playlist: PlaylistEntity): List<SongItem> =
+        database
+            .dao()
+            .playlistSongs(playlist.id)
+            .first()
+            .map { it.toSongItem() }
+
+    /** Replaces the stored songs of a synced playlist with the ones that it has on YouTube Music now. */
+    private suspend fun reloadStoredSongs(
+        playlist: PlaylistEntity,
+        session: YouTubeRepository.PlaybackTrackingSession,
+    ): List<SongItem> {
+        // Loading with another account would find no playlist and remove the stored one.
+        repository.checkPlaylistSession(session)
+        val page =
+            database.loadAndCachePlaylistPage(
+                repository,
+                playlist.id,
+                shouldCache = { repository.isPlaybackTrackingSessionCurrent(session) },
+            )
+        repository.checkPlaylistSession(session)
+        if (page.isOffline) throw ApiException("The playlist could not be loaded from YouTube Music, so it was not changed.")
+        return storedSongs(playlist)
+    }
+
+    private suspend fun playlistSongs(playlist: PlaylistEntity): List<SongItem> {
+        val session = repository.playbackTrackingSession()
+        val stored = storedSongs(playlist)
+        val remoteId = playlist.browseId ?: return stored
+        if (playlist.hasCompleteStoredSongs(stored)) return stored
+
+        val firstPage = repository.getPlaylistPageData(remoteId, applyContentFilters = false)
+        val page = repository.completePlaylistPage(firstPage, applyContentFilters = false)
+        if (!repository.isPlaybackTrackingSessionCurrent(session) || requirePlaylist(playlist.id).browseId != remoteId) {
+            throw ApiException("The playlist or account changed during loading. Try again.")
+        }
+        return page.songs
+    }
+
+    private suspend fun JsonObject.tracks(): List<PlaylistImportManager.CsvTrack> {
+        val listed =
+            this["tracks"]
+                ?.let { it as? JsonArray ?: throw ApiException("Expected a tracks array.") }
+                ?.map { element ->
+                    val track = element as? JsonObject ?: throw ApiException("Expected a track object.")
+                    track.toPlaylistTrack()
+                }.orEmpty()
+        val parsed =
+            try {
+                string("text")?.let(UniversalPlaylistParser::parseImportable).orEmpty()
+            } catch (_: ImportException) {
+                throw ApiException("The playlist text is invalid or unsupported.")
+            }
+        return listed + parsed
+    }
+
+    private companion object {
+        const val DEFAULT_SEARCH_RESULTS = 10
+        const val MAX_SEARCH_RESULTS = 50
+        const val PLAYLISTS_PAGE_SONGS = 500
+        const val SIGN_IN_REQUIRED = "Sign in to YouTube Music to create or edit a synced playlist."
+    }
+}
+
+internal suspend fun JsonObject.toPlaylistTrack(): PlaylistImportManager.CsvTrack {
+    val reference = string("video_id")
+    val videoId = reference?.let(UniversalPlaylistParser::extractVideoId)
+    val directReference = reference?.takeIf { videoId == null && UniversalPlaylistParser.looksLikeDirectReference(it) }
+    val artist = string("artist").orEmpty()
+    val malformedId = reference != null && videoId == null && directReference == null
+    val searchAllowed =
+        if ("search_allowed" in this) {
+            boolean("search_allowed") ?: throw ApiException(getString(Res.string.import_api_invalid_search))
+        } else {
+            true
+        }
+    val title = string("title").orEmpty()
+    if (title.isBlank() && videoId == null && directReference == null && searchAllowed) {
+        throw ApiException(getString(Res.string.import_api_missing_track))
+    }
+    val duration =
+        when (this["duration_seconds"]) {
+            null, JsonNull -> null
+            else -> int("duration_seconds")?.takeIf { it >= -1 } ?: throw ApiException(getString(Res.string.import_api_invalid_duration))
+        }
+    return PlaylistImportManager.CsvTrack(
+        title = title,
+        artist = artist,
+        videoId = videoId,
+        directReference = directReference,
+        album = string("album").orEmpty(),
+        durationSeconds = duration?.takeIf { it > 0 }?.toLong(),
+        customTitle = string("custom_title"),
+        searchAllowed = searchAllowed && (!malformedId || artist.isNotBlank()),
+    )
+}
+
+/** Clients that retry right away during a search block only run into it again, so name it. */
+private suspend fun importFailure(
+    message: StringResource,
+    outcomes: List<TrackResolution>,
+): String =
+    if (outcomes.any(TrackResolution::isSearchLimited)) {
+        getString(message) + " " + getString(Res.string.import_error_search_limited)
+    } else {
+        getString(message)
+    }
+
+internal suspend fun playlistImportResponse(
+    playlist: PlaylistEntity,
+    addedSongs: Int,
+    outcomes: List<TrackResolution>,
+): JsonObject {
+    val incomplete = outcomes.any { it is TrackResolution.Failed }
+    val details =
+        buildJsonObject {
+            put("playlist", playlist.toJson(songCount = null))
+            put("added_songs", addedSongs)
+            putImportTracks(outcomes, includeRetry = outcomes.any { it !is TrackResolution.Matched })
+        }
+    // Both transports expose ApiException details. Legacy clients still see a failed lookup as an error.
+    if (incomplete) throw ApiException(importFailure(Res.string.import_api_partial, outcomes), details)
+    return details
+}
+
+private fun JsonObjectBuilder.putImportTracks(
+    outcomes: List<TrackResolution>,
+    includeRetry: Boolean = true,
+) {
+    putJsonArray("unmatched_tracks") {
+        outcomes.forEach { if (it is TrackResolution.Unmatched) add(it.track.toUnmatchedTrack()) }
+    }
+    putJsonArray("failed_tracks") {
+        outcomes.forEach { if (it is TrackResolution.Failed) add(it.track.toUnmatchedTrack()) }
+    }
+    if (includeRetry) {
+        // Keep every occurrence in source order. Replaying a successful row must never rematch its metadata.
+        putJsonArray("retry_tracks") {
+            for (outcome in outcomes) {
+                val track = outcome.track
+                add(
+                    if (outcome is TrackResolution.Matched) {
+                        track
+                            .copy(
+                                videoId = outcome.song.id,
+                            ).toUnmatchedTrack()
+                    } else {
+                        track.toUnmatchedTrack()
+                    },
+                )
+            }
+        }
+    }
+}
+
+internal fun PlaylistImportManager.CsvTrack.toUnmatchedTrack(): JsonObject =
+    buildJsonObject {
+        put("title", if (titleIsReference) "" else title)
+        put("artist", artist)
+        videoId?.let { put("video_id", it) }
+        if (album.isNotBlank()) put("album", album)
+        durationSeconds?.let { put("duration_seconds", it) }
+        customTitle?.takeUnless { it == title && titleIsReference }?.let { put("custom_title", it) }
+        if (!searchAllowed || (videoId == null && !canSearchByMetadata)) put("search_allowed", false)
+    }

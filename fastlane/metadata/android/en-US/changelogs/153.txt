@@ -1,0 +1,8 @@
+v13.7.0
+• Moved networking to InnerTubeX with auto fallback
+• Less memory in large libraries, History, Cache, Android Auto
+• Fixed upgrades, Android Auto, artist metadata, channels
+• Better login, uploads, downloads, caching, playlist sync
+• Playlist add position; Jewish music lyrics; copyable error reports
+• Unified update prompt; restored classic icon, x86 support
+• Fixed artwork, lyrics, repeat/shuffle/crossfade, Listen Together

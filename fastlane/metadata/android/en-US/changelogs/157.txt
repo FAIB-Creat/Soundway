@@ -1,0 +1,7 @@
+• Android Auto gets search, a queue and pinned playlists
+• Playback starts faster, uses less battery and caches whole songs
+• Redesigned artist header, sleep timer, predictive back
+• Downloaded and liked filters, new Library sort options
+• Sonosphere and teal.fm scrobbling, opt-in API and MCP server, Neural icons
+• AI song detection also uses YouTube Music's AI label
+• Fixed audio stalls, Android 17 background audio, Cast, DLNA, Sonos

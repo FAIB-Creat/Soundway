@@ -1,9 +1,0 @@
-{
-  "name": "Soundway",
-  "version": "4.6.4",
-  "description": "Pemutar musik mobile-first dengan tampilan monokrom Obsidian Matte, Dynamic Island interaktif, dan mesin efek suara instan.",
-  "requestFramePermissions": [],
-  "majorCapabilities": [
-    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
-  ]
-}

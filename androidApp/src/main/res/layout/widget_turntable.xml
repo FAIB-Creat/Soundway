@@ -1,0 +1,105 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The manager insets this frame so artwork and controls share a centered square. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:id="@android:id/background"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:padding="4dp"
+    android:theme="@style/Theme.Widget.Metrolist"
+    tools:ignore="UseAppTint">
+
+    <!-- Album Art - MaterialShapes.Cookie12Sided bitmap set programmatically -->
+    <ImageView
+        android:id="@+id/widget_turntable_album_art"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:layout_gravity="center"
+        android:contentDescription="@string/album_art"
+        android:scaleType="fitCenter"
+        android:src="@drawable/widget_turntable_default_art" />
+
+    <!-- Each button group fills one corner. -->
+    <LinearLayout
+        android:id="@+id/widget_corner_top_start"
+        android:layout_width="wrap_content"
+        android:layout_height="48dp"
+        android:layout_gravity="top|start"
+        android:gravity="center"
+        android:layoutDirection="ltr"
+        android:baselineAligned="false"
+        android:orientation="horizontal" />
+
+    <LinearLayout
+        android:id="@+id/widget_corner_top_end"
+        android:layout_width="wrap_content"
+        android:layout_height="48dp"
+        android:layout_gravity="top|end"
+        android:gravity="center"
+        android:layoutDirection="ltr"
+        android:baselineAligned="false"
+        android:orientation="horizontal">
+
+        <!-- Samples for the widget picker; the manager replaces them. -->
+        <ImageView
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="@drawable/widget_group_start"
+            android:importantForAccessibility="no"
+            android:padding="12dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_widget_skip_previous" />
+
+        <ImageView
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="@drawable/widget_group_end"
+            android:importantForAccessibility="no"
+            android:padding="12dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_widget_skip_next" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/widget_corner_bottom_start"
+        android:layout_width="wrap_content"
+        android:layout_height="48dp"
+        android:layout_gravity="bottom|start"
+        android:gravity="center"
+        android:layoutDirection="ltr"
+        android:baselineAligned="false"
+        android:orientation="horizontal">
+
+        <!-- Samples for the widget picker; the manager replaces them. -->
+        <ImageView
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="@drawable/widget_play_pill_bg"
+            android:importantForAccessibility="no"
+            android:padding="12dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_widget_play"
+            android:tint="@color/widget_on_primary" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/widget_corner_bottom_end"
+        android:layout_width="wrap_content"
+        android:layout_height="48dp"
+        android:layout_gravity="bottom|end"
+        android:gravity="center"
+        android:layoutDirection="ltr"
+        android:baselineAligned="false"
+        android:orientation="horizontal">
+
+        <!-- Samples for the widget picker; the manager replaces them. -->
+        <ImageView
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="@drawable/widget_button_sample_bg"
+            android:importantForAccessibility="no"
+            android:padding="12dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_widget_heart_outline_nav" />
+    </LinearLayout>
+</FrameLayout>
