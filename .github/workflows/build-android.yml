@@ -6,8 +6,8 @@ on:
       variant:
         description: APK variant to build and upload as an artifact
         type: choice
-        options: [release, debug, foss]
-        default: release
+        options: [foss, debug, release]
+        default: foss
 
 concurrency:
   # Dispatched APK builds get their own group so pushes to main cannot cancel them.
@@ -21,9 +21,9 @@ jobs:
     permissions:
       contents: read
     with:
-      variant: ${{ inputs.variant || 'debug' }}
+      variant: ${{ inputs.variant || 'foss' }}
       upload-artifact: ${{ github.event_name == 'workflow_dispatch' }}
-      require-signing: ${{ inputs.variant != 'debug' }}
+      require-signing: false
       cache-read-only: ${{ github.event_name == 'pull_request' }}
     secrets:
       KEYSTORE_PATH: ${{ secrets.KEYSTORE_PATH || secrets.KEYSTORE }}
