@@ -28,3 +28,13 @@
 
 -keep class androidx.media3.** { *; }
 -dontwarn androidx.media3.**
+
+-keep class * extends androidx.room.RoomDatabase { *; }
+-keep @androidx.room.Entity class * { *; }
+-keep @androidx.room.Dao interface * { *; }
+-keep class com.sounway.app.data.local.** { *; }
+-dontwarn androidx.room.**
+
+-keep class com.sounway.app.extensions.** { *; }
+-keep class com.sounway.app.links.** { *; }
+

@@ -40,6 +40,9 @@ class SettingsStore(
         val PROVIDER_EWMA = stringPreferencesKey("provider_ewma_json")
         val LEARNED_ARTIST_BUCKETS = stringPreferencesKey("learned_artist_buckets_json")
         val TASTE_PROFILE = stringPreferencesKey("taste_profile_json")
+        val SKIP_AI_CONTENT = booleanPreferencesKey("skip_ai_content")
+        val EXPLICIT_MODE = stringPreferencesKey("explicit_mode")
+        val WIFI_QUALITY = stringPreferencesKey("wifi_quality")
     }
 
     val settingsFlow: Flow<UserSettings> = context.soundwayDataStore.data.map { prefs ->
@@ -61,6 +64,11 @@ class SettingsStore(
             recentSearches = decodeList(prefs[Keys.RECENT_SEARCHES]),
             providerEwmaMs = decodeMap(prefs[Keys.PROVIDER_EWMA]),
             learnedArtistBuckets = decodeBucketMap(prefs[Keys.LEARNED_ARTIST_BUCKETS]),
+            skipAiContent = prefs[Keys.SKIP_AI_CONTENT] ?: false,
+            explicitMode = prefs[Keys.EXPLICIT_MODE]?.let { runCatching { ExplicitMode.valueOf(it) }.getOrNull() }
+                ?: ExplicitMode.ALL,
+            wifiQuality = prefs[Keys.WIFI_QUALITY]?.let { runCatching { WifiQuality.valueOf(it) }.getOrNull() }
+                ?: WifiQuality.HIGH,
         )
     }
 
@@ -83,6 +91,9 @@ class SettingsStore(
     suspend fun setChorusOnlyEnabled(enabled: Boolean) = update { it[Keys.CHORUS_ONLY_ENABLED] = enabled }
     suspend fun setVolume(volume: Float) = update { it[Keys.VOLUME] = volume.coerceIn(0f, 1f) }
     suspend fun setShuffleEnabled(enabled: Boolean) = update { it[Keys.SHUFFLE_ENABLED] = enabled }
+    suspend fun setSkipAiContent(enabled: Boolean) = update { it[Keys.SKIP_AI_CONTENT] = enabled }
+    suspend fun setExplicitMode(mode: ExplicitMode) = update { it[Keys.EXPLICIT_MODE] = mode.name }
+    suspend fun setWifiQuality(quality: WifiQuality) = update { it[Keys.WIFI_QUALITY] = quality.name }
 
     suspend fun addRecentSearch(query: String) {
         val clean = query.trim()

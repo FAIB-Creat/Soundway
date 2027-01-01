@@ -119,6 +119,18 @@ class LibraryRepository(
         playlistDao.upsertPlaylist(pl.copy(updatedAtMs = System.currentTimeMillis()))
     }
 
+    suspend fun reorderPlaylistTrack(playlistId: String, fromIndex: Int, toIndex: Int) {
+        val current = playlistDao.getTracksForPlaylist(playlistId).toMutableList()
+        if (fromIndex !in current.indices || toIndex !in current.indices || fromIndex == toIndex) return
+        val moved = current.removeAt(fromIndex)
+        current.add(toIndex, moved)
+        current.forEachIndexed { idx, entity ->
+            playlistDao.upsertTrack(entity.copy(position = idx))
+        }
+        val pl = playlistDao.getPlaylists().firstOrNull { it.id == playlistId } ?: return
+        playlistDao.upsertPlaylist(pl.copy(updatedAtMs = System.currentTimeMillis()))
+    }
+
     suspend fun recordPlayed(track: Track) {
         val now = System.currentTimeMillis()
         val key = track.canonicalKey

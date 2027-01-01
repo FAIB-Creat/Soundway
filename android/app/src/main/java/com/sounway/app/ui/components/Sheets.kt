@@ -410,3 +410,125 @@ fun SettingsToggleRow(
         )
     }
 }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ArtistDetailBottomSheet(
+    artistName: String,
+    tracks: List<Track>,
+    isLoading: Boolean,
+    currentTrackKey: String?,
+    onDismiss: () -> Unit,
+    onPlayTrack: (Track, List<Track>) -> Unit,
+    onAddTrackToPlaylist: (Track) -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = OledColors.Surface,
+        contentColor = OledColors.PrimaryText,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 26.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = artistName,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = OledColors.PrimaryText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = if (isLoading) "Memuat lagu populer..." else "${tracks.size} lagu terkait",
+                        fontSize = 12.sp,
+                        color = OledColors.SecondaryText,
+                    )
+                }
+                if (tracks.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(OledColors.PrimaryText)
+                            .clickable { onPlayTrack(tracks.first(), tracks) }
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                    ) {
+                        Text(
+                            text = "Putar Semua",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = OledColors.Black,
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            when {
+                isLoading -> Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(160.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    LoadingDots()
+                }
+                tracks.isEmpty() -> Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(120.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "Belum ada lagu ditemukan untuk artis ini.",
+                        fontSize = 13.sp,
+                        color = OledColors.SecondaryText,
+                    )
+                }
+                else -> LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 380.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    itemsIndexed(tracks, key = { idx, t -> "artist_${t.id}_$idx" }) { _, track ->
+                        val active = track.canonicalKey == currentTrackKey
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (active) OledColors.SurfacePill else OledColors.SurfaceHigh)
+                                .border(
+                                    1.dp,
+                                    if (active) OledColors.BorderStrong else OledColors.Border,
+                                    RoundedCornerShape(14.dp),
+                                )
+                                .clickable { onPlayTrack(track, tracks) }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            ArtworkImage(track.artworkUrl, track.title, maxPx = 140, modifier = Modifier.size(42.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(track.title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(track.artist, fontSize = 11.sp, color = OledColors.SecondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            IconButton(onClick = { onAddTrackToPlaylist(track) }, modifier = Modifier.size(36.dp)) {
+                                Icon(SoundwayIcons.More, contentDescription = "Tambah ke Playlist", tint = OledColors.SecondaryText, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

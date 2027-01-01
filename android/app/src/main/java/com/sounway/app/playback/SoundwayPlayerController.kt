@@ -20,6 +20,7 @@ import com.sounway.app.core.SleepTimerPreset
 import com.sounway.app.core.SoundwayError
 import com.sounway.app.core.SpeedMode
 import com.sounway.app.core.Track
+import com.sounway.app.core.WifiQuality
 import com.sounway.app.data.local.AudioCacheManager
 import com.sounway.app.data.local.LibraryRepository
 import com.sounway.app.data.remote.CatalogClient
@@ -189,7 +190,10 @@ class SoundwayPlayerController(
             settingsStore.tasteProfileFlow.collect { smartQueueEngine.updateTasteProfile(it) }
         }
         scope.launch {
-            settingsStore.settingsFlow.collect { smartQueueEngine.updateLearnedBuckets(it.learnedArtistBuckets) }
+            settingsStore.settingsFlow.collect { s ->
+                smartQueueEngine.updateLearnedBuckets(s.learnedArtistBuckets)
+                smartQueueEngine.updateContentFilters(s.skipAiContent, s.explicitMode)
+            }
         }
     }
 
@@ -551,7 +555,7 @@ class SoundwayPlayerController(
             val resolved = withContext(Dispatchers.IO) {
                 audioResolver.resolve(
                     track = track,
-                    dataSaverEnabled = settings.dataSaverEnabled,
+                    dataSaverEnabled = settings.dataSaverEnabled || settings.wifiQuality == WifiQuality.STANDARD,
                     excludeUrls = failedUrlsForTrack.toSet(),
                     excludeProviders = failedProvidersForTrack.toSet(),
                     forceFresh = didAttemptFreshFailover,

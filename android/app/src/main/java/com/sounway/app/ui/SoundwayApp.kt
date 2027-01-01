@@ -55,7 +55,9 @@ import com.sounway.app.core.Track
 import com.sounway.app.core.UserSettings
 import com.sounway.app.core.ViralRegion
 import com.sounway.app.data.remote.StarterCatalog
+import com.sounway.app.links.ExternalLinkParser
 import com.sounway.app.ui.components.AddToPlaylistBottomSheet
+import com.sounway.app.ui.components.ArtistDetailBottomSheet
 import com.sounway.app.ui.components.DynamicIslandPill
 import com.sounway.app.ui.components.FullPlayerOverlay
 import com.sounway.app.ui.components.MiniPlayer
@@ -102,6 +104,9 @@ fun SoundwayApp(container: AppContainer) {
     var showPlayerSettingsSheet by remember { mutableStateOf(false) }
     var playerSettingsInitialTab by remember { mutableIntStateOf(0) }
     var playlistPickerTrack by remember { mutableStateOf<Track?>(null) }
+    var artistDetailName by remember { mutableStateOf<String?>(null) }
+    var artistDetailTracks by remember { mutableStateOf<List<Track>>(emptyList()) }
+    var artistDetailLoading by remember { mutableStateOf(false) }
 
     var homeFeed by remember {
         mutableStateOf(
@@ -160,6 +165,8 @@ fun SoundwayApp(container: AppContainer) {
         refreshHome()
     }
 
+    val pendingExternalLink by container.pendingExternalLink.collectAsState()
+
     fun runSearch(query: String, saveHistory: Boolean) {
         searchJob?.cancel()
         val clean = query.trim()
@@ -168,28 +175,75 @@ fun SoundwayApp(container: AppContainer) {
             isSearching = false
             return
         }
+        val parsed = ExternalLinkParser.parse(clean)
+        val effectiveQuery = parsed?.searchQuery ?: clean
         searchJob = scope.launch {
             if (!saveHistory) delay(320L)
             isSearching = true
             if (saveHistory) {
-                container.settingsStore.addRecentSearch(clean)
+                container.settingsStore.addRecentSearch(effectiveQuery)
             }
             val found = withContext(Dispatchers.IO) {
-                container.catalogClient.searchAllSources(clean)
+                container.catalogClient.searchAllSources(
+                    query = effectiveQuery,
+                    skipAiContent = settings.skipAiContent,
+                    explicitMode = settings.explicitMode,
+                )
             }
             searchResults = found
             isSearching = false
         }
     }
 
+    fun openExternalLink(rawText: String): Boolean {
+        val parsed = ExternalLinkParser.parse(rawText) ?: return false
+        showGlobalSettings = false
+        showFullPlayer = false
+        activeTab = AppTab.SEARCH
+        searchQuery = parsed.searchQuery
+        runSearch(parsed.searchQuery, saveHistory = true)
+        showToast("Membuka tautan ${parsed.platform.label}")
+        return true
+    }
+
+    fun openArtistDetail(name: String) {
+        val clean = name.trim()
+        if (clean.isEmpty()) return
+        artistDetailName = clean
+        artistDetailTracks = emptyList()
+        artistDetailLoading = true
+        scope.launch {
+            val found = withContext(Dispatchers.IO) {
+                container.catalogClient.fetchArtistTopTracks(clean, limit = 18)
+            }
+            if (artistDetailName == clean) {
+                artistDetailTracks = found
+                artistDetailLoading = false
+            }
+        }
+    }
+
+    LaunchedEffect(pendingExternalLink) {
+        val incoming = pendingExternalLink ?: return@LaunchedEffect
+        container.pendingExternalLink.value = null
+        if (!openExternalLink(incoming)) {
+            showGlobalSettings = false
+            activeTab = AppTab.SEARCH
+            searchQuery = incoming.trim()
+            runSearch(incoming.trim(), saveHistory = true)
+        }
+    }
+
     BackHandler(
-        enabled = playlistPickerTrack != null ||
+        enabled = artistDetailName != null ||
+            playlistPickerTrack != null ||
             showPlayerSettingsSheet ||
             showQueueSheet ||
             showFullPlayer ||
             showGlobalSettings,
     ) {
         when {
+            artistDetailName != null -> artistDetailName = null
             playlistPickerTrack != null -> playlistPickerTrack = null
             showPlayerSettingsSheet -> showPlayerSettingsSheet = false
             showQueueSheet -> showQueueSheet = false
@@ -220,10 +274,17 @@ fun SoundwayApp(container: AppContainer) {
                             .navigationBarsPadding(),
                     ) {
                         if (playback.currentTrack != null) {
+                            val currentLiked = playback.currentTrack?.canonicalKey in likedKeys
                             MiniPlayer(
                                 playback = playback,
+                                isLiked = currentLiked,
                                 onOpenFullPlayer = { showFullPlayer = true },
                                 onTogglePlayPause = { container.playerController.togglePlayPause() },
+                                onToggleLike = {
+                                    playback.currentTrack?.let { t ->
+                                        scope.launch { container.libraryRepository.toggleLike(t) }
+                                    }
+                                },
                                 onNext = { container.playerController.skipNext() },
                                 onPrevious = { container.playerController.skipPrevious() },
                                 modifier = Modifier.padding(bottom = 8.dp),
@@ -247,12 +308,29 @@ fun SoundwayApp(container: AppContainer) {
                     .padding(bottom = innerPadding.calculateBottomPadding()),
             ) {
                 if (showGlobalSettings) {
+                    val diagnostics = remember(
+                        playback.activeProvider,
+                        playback.cachedPlayback,
+                        settings.cacheCapMb,
+                        settings.providerEwmaMs,
+                    ) {
+                        container.buildDiagnosticsSnapshot(settings.cacheCapMb)
+                    }
                     GlobalSettingsScreen(
                         settings = settings,
-                        cacheUsedBytes = container.audioCacheManager.usedBytes(),
+                        diagnostics = diagnostics,
                         onBack = { showGlobalSettings = false },
                         onDynamicIslandChanged = { scope.launch { container.settingsStore.setDynamicIslandEnabled(it) } },
                         onDataSaverChanged = { scope.launch { container.settingsStore.setDataSaverEnabled(it) } },
+                        onWifiQualityChanged = { scope.launch { container.settingsStore.setWifiQuality(it) } },
+                        onSkipAiContentChanged = { scope.launch { container.settingsStore.setSkipAiContent(it) } },
+                        onExplicitModeChanged = { scope.launch { container.settingsStore.setExplicitMode(it) } },
+                        onCacheCapChanged = { cap ->
+                            scope.launch {
+                                container.settingsStore.setCacheCapMb(cap)
+                                showToast("Batas cache diperbarui ke $cap MB")
+                            }
+                        },
                         onClearCache = {
                             container.audioCacheManager.clearCache()
                             showToast("Cache audio dibersihkan")
@@ -273,6 +351,7 @@ fun SoundwayApp(container: AppContainer) {
                     when (activeTab) {
                         AppTab.HOME -> HomeScreen(
                             feed = homeFeed,
+                            recentHistory = recentHistory,
                             currentTrackKey = playback.currentTrack?.canonicalKey,
                             onSelectMood = { mood ->
                                 homeFeed = homeFeed.copy(selectedMood = mood)
@@ -311,6 +390,30 @@ fun SoundwayApp(container: AppContainer) {
                                 runSearch(it, saveHistory = false)
                             },
                             onSubmitQuery = { runSearch(it, saveHistory = true) },
+                            onPasteLink = {
+                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                val text = clipboard?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                                if (text.isBlank()) {
+                                    showToast("Clipboard kosong")
+                                } else if (!openExternalLink(text)) {
+                                    searchQuery = text.trim()
+                                    runSearch(searchQuery, saveHistory = true)
+                                }
+                            },
+                            onSelectMood = { mood ->
+                                activeTab = AppTab.HOME
+                                homeFeed = homeFeed.copy(selectedMood = mood)
+                                scope.launch {
+                                    if (homeFeed.moodTracks[mood].isNullOrEmpty()) {
+                                        val list = withContext(Dispatchers.IO) {
+                                            container.catalogClient.fetchMoodTracks(mood, 16)
+                                        }
+                                        if (list.isNotEmpty()) {
+                                            homeFeed = homeFeed.copy(moodTracks = homeFeed.moodTracks + (mood to list))
+                                        }
+                                    }
+                                }
+                            },
                             onClearHistory = { scope.launch { container.settingsStore.clearRecentSearches() } },
                             onPlayTrack = { track, list ->
                                 container.playerController.playTrack(track, newQueue = list, isManual = true)
@@ -342,6 +445,9 @@ fun SoundwayApp(container: AppContainer) {
                             },
                             onRemoveFromPlaylist = { pl, track ->
                                 scope.launch { container.libraryRepository.removeTrackFromPlaylist(pl.id, track) }
+                            },
+                            onReorderPlaylistTrack = { pl, from, to ->
+                                scope.launch { container.libraryRepository.reorderPlaylistTrack(pl.id, from, to) }
                             },
                             onExportBackup = {
                                 scope.launch {
@@ -437,6 +543,9 @@ fun SoundwayApp(container: AppContainer) {
                     playerSettingsInitialTab = 1
                     showPlayerSettingsSheet = true
                 },
+                onOpenArtist = { artist ->
+                    openArtistDetail(artist)
+                },
             )
         }
 
@@ -489,6 +598,21 @@ fun SoundwayApp(container: AppContainer) {
                     }
                     playlistPickerTrack = null
                 },
+            )
+        }
+
+        artistDetailName?.let { artist ->
+            ArtistDetailBottomSheet(
+                artistName = artist,
+                tracks = artistDetailTracks,
+                isLoading = artistDetailLoading,
+                currentTrackKey = playback.currentTrack?.canonicalKey,
+                onDismiss = { artistDetailName = null },
+                onPlayTrack = { track, list ->
+                    container.playerController.playTrack(track, newQueue = list, isManual = true)
+                    artistDetailName = null
+                },
+                onAddTrackToPlaylist = { playlistPickerTrack = it },
             )
         }
 

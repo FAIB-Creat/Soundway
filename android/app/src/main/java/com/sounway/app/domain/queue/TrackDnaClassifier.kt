@@ -1,5 +1,6 @@
 package com.sounway.app.domain.queue
 
+import com.sounway.app.core.ExplicitMode
 import com.sounway.app.core.FormatMode
 import com.sounway.app.core.LanguageBucket
 import com.sounway.app.core.OriginHint
@@ -153,7 +154,29 @@ object TrackDnaClassifier {
             formatMode = dna.formatMode,
             bucketConfidence = dna.confidence,
             energyLevel = dna.energyLevel,
+            isAiGenerated = track.isAiGenerated || isAiContentSuspected(track),
         )
+    }
+
+    private val AI_CONTENT_REGEX = Regex(
+        """\b(?:ai\s*cover|ai\s*voice|ai\s*version|ai\s*generated|suno\s*ai|udio\s*ai|vocaloid\s*ai|made\s*with\s*ai)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    fun isAiContentSuspected(track: Track): Boolean =
+        track.isAiGenerated || AI_CONTENT_REGEX.containsMatchIn("${track.title} ${track.artist} ${track.album}")
+
+    fun passesContentFilters(
+        track: Track,
+        skipAiContent: Boolean,
+        explicitMode: ExplicitMode,
+    ): Boolean {
+        if (skipAiContent && isAiContentSuspected(track)) return false
+        return when (explicitMode) {
+            ExplicitMode.ALL -> true
+            ExplicitMode.SFW_ONLY -> !track.isExplicit
+            ExplicitMode.EXPLICIT_ONLY -> track.isExplicit
+        }
     }
 
     fun evaluate(

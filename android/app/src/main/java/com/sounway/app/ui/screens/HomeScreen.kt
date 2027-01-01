@@ -28,6 +28,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -39,12 +40,14 @@ import com.sounway.app.core.ViralRegion
 import com.sounway.app.ui.components.ArtworkImage
 import com.sounway.app.ui.components.GpuSegmentedPill
 import com.sounway.app.ui.components.LoadingDots
+import com.sounway.app.ui.components.PlaybackUiTruth
 import com.sounway.app.ui.components.SoundwayIcons
 import com.sounway.app.ui.theme.OledColors
 
 @Composable
 fun HomeScreen(
     feed: HomeFeedState,
+    recentHistory: List<Track>,
     currentTrackKey: String?,
     onSelectMood: (MoodCategory) -> Unit,
     onSelectViralRegion: (ViralRegion) -> Unit,
@@ -217,11 +220,16 @@ fun HomeScreen(
                     color = OledColors.PrimaryText,
                 )
                 Spacer(Modifier.height(8.dp))
+                val heroWash = PlaybackUiTruth.artworkWashColor(heroTrack.canonicalKey)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(22.dp))
-                        .background(OledColors.Surface)
+                        .background(
+                            Brush.horizontalGradient(
+                                colors = listOf(heroWash, OledColors.Surface),
+                            ),
+                        )
                         .border(1.dp, OledColors.BorderStrong, RoundedCornerShape(22.dp))
                         .clickable { onPlayTrack(heroTrack, activeMoodTracks) }
                         .padding(14.dp),
@@ -310,6 +318,26 @@ fun HomeScreen(
                     rank = idx + 1,
                     isActive = track.canonicalKey == currentTrackKey,
                     onClick = { onPlayTrack(track, viralList) },
+                    onMoreClick = { onAddTrackToPlaylist(track) },
+                )
+            }
+        }
+
+        if (recentHistory.isNotEmpty()) {
+            item {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "Baru Diputar",
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = OledColors.PrimaryText,
+                )
+            }
+            itemsIndexed(recentHistory.take(5), key = { idx, t -> "recent_${t.canonicalKey}_$idx" }) { _, track ->
+                TrackListRow(
+                    track = track,
+                    isActive = track.canonicalKey == currentTrackKey,
+                    onClick = { onPlayTrack(track, recentHistory) },
                     onMoreClick = { onAddTrackToPlaylist(track) },
                 )
             }

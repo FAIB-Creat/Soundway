@@ -38,28 +38,23 @@ import com.sounway.app.ui.theme.OledColors
 @Composable
 fun MiniPlayer(
     playback: PlaybackUiState,
+    isLiked: Boolean,
     onOpenFullPlayer: () -> Unit,
     onTogglePlayPause: () -> Unit,
+    onToggleLike: () -> Unit,
     onNext: () -> Unit,
     onPrevious: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val track = playback.currentTrack ?: return
-    val isLoading = playback.status == PlaybackStatus.LOADING || playback.status == PlaybackStatus.BUFFERING
-    val isPlaying = playback.status == PlaybackStatus.PLAYING
+    val actionKind = PlaybackUiTruth.primaryActionFor(playback.status)
     val isError = playback.status == PlaybackStatus.ERROR
     val progress = if (playback.durationMs > 0L) {
         (playback.positionMs.toFloat() / playback.durationMs.toFloat()).coerceIn(0f, 1f)
     } else {
         0f
     }
-
-    val subtitle = when {
-        isError -> playback.error?.message ?: "Gagal memuat audio"
-        isLoading -> "Menyiapkan audio..."
-        playback.activeLyricLineText.isNotBlank() -> playback.activeLyricLineText
-        else -> track.artist
-    }
+    val subtitle = PlaybackUiTruth.miniPlayerSubtitle(playback)
 
     var dragAccum by remember { mutableFloatStateOf(0f) }
 
@@ -121,29 +116,40 @@ fun MiniPlayer(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Spacer(Modifier.width(8.dp))
+            IconButton(
+                onClick = onToggleLike,
+                modifier = Modifier.size(40.dp),
+            ) {
+                Icon(
+                    imageVector = if (isLiked) SoundwayIcons.HeartFilled else SoundwayIcons.HeartOutline,
+                    contentDescription = if (isLiked) "Hapus dari Disukai" else "Sukai Lagu",
+                    tint = if (isLiked) OledColors.PrimaryText else OledColors.SecondaryText,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Spacer(Modifier.width(2.dp))
             IconButton(
                 onClick = onTogglePlayPause,
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(42.dp)
                     .clip(CircleShape)
                     .background(if (isError) OledColors.ErrorRed.copy(alpha = 0.16f) else OledColors.SurfacePill),
             ) {
-                when {
-                    isLoading -> LoadingDots()
-                    isError -> Icon(
+                when (actionKind) {
+                    PrimaryActionKind.LOADING -> LoadingDots()
+                    PrimaryActionKind.RETRY -> Icon(
                         imageVector = SoundwayIcons.Retry,
                         contentDescription = "Coba Lagi",
                         tint = OledColors.ErrorRed,
                         modifier = Modifier.size(18.dp),
                     )
-                    isPlaying -> Icon(
+                    PrimaryActionKind.PAUSE -> Icon(
                         imageVector = SoundwayIcons.Pause,
                         contentDescription = "Jeda",
                         tint = OledColors.PrimaryText,
                         modifier = Modifier.size(18.dp),
                     )
-                    else -> Icon(
+                    PrimaryActionKind.PLAY -> Icon(
                         imageVector = SoundwayIcons.Play,
                         contentDescription = "Putar",
                         tint = OledColors.PrimaryText,

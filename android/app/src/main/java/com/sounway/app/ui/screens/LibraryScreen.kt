@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -41,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sounway.app.core.Playlist
 import com.sounway.app.core.Track
+import com.sounway.app.ui.components.ArtworkImage
 import com.sounway.app.ui.components.GpuSegmentedPill
 import com.sounway.app.ui.components.SoundwayIcons
 import com.sounway.app.ui.theme.OledColors
@@ -56,6 +58,7 @@ fun LibraryScreen(
     onRenamePlaylist: (Playlist, String) -> Unit,
     onDeletePlaylist: (Playlist) -> Unit,
     onRemoveFromPlaylist: (Playlist, Track) -> Unit,
+    onReorderPlaylistTrack: (Playlist, Int, Int) -> Unit,
     onExportBackup: () -> Unit,
     onImportBackup: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -100,13 +103,13 @@ fun LibraryScreen(
                         .clip(CircleShape)
                         .background(OledColors.SurfaceHigh)
                         .clickable { openedPlaylist = null }
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                 )
             } else {
                 IconButton(
                     onClick = { showCreateDialog = true },
                     modifier = Modifier
-                        .size(38.dp)
+                        .size(40.dp)
                         .clip(CircleShape)
                         .background(OledColors.SurfaceHigh),
                 ) {
@@ -154,7 +157,7 @@ fun LibraryScreen(
                     contentPadding = PaddingValues(bottom = 180.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(plTracks, key = { it.canonicalKey }) { track ->
+                    itemsIndexed(plTracks, key = { idx, t -> "${t.canonicalKey}_$idx" }) { index, track ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             TrackListRow(
                                 track = track,
@@ -162,7 +165,34 @@ fun LibraryScreen(
                                 onClick = { onPlayTrack(track, plTracks) },
                                 modifier = Modifier.weight(1f),
                             )
-                            IconButton(onClick = { onRemoveFromPlaylist(syncedOpenPlaylist, track) }) {
+                            IconButton(
+                                onClick = { onReorderPlaylistTrack(syncedOpenPlaylist, index, index - 1) },
+                                enabled = index > 0,
+                                modifier = Modifier.size(32.dp),
+                            ) {
+                                Icon(
+                                    imageVector = SoundwayIcons.ArrowUp,
+                                    contentDescription = "Naik",
+                                    tint = if (index > 0) OledColors.PrimaryText else OledColors.TertiaryText,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                            IconButton(
+                                onClick = { onReorderPlaylistTrack(syncedOpenPlaylist, index, index + 1) },
+                                enabled = index < plTracks.lastIndex,
+                                modifier = Modifier.size(32.dp),
+                            ) {
+                                Icon(
+                                    imageVector = SoundwayIcons.ArrowDown,
+                                    contentDescription = "Turun",
+                                    tint = if (index < plTracks.lastIndex) OledColors.PrimaryText else OledColors.TertiaryText,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                            IconButton(
+                                onClick = { onRemoveFromPlaylist(syncedOpenPlaylist, track) },
+                                modifier = Modifier.size(32.dp),
+                            ) {
                                 Icon(SoundwayIcons.Trash, contentDescription = "Hapus", tint = OledColors.ErrorRed, modifier = Modifier.size(16.dp))
                             }
                         }
@@ -213,7 +243,7 @@ fun LibraryScreen(
                                 .padding(vertical = 10.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text("Ekspor JSON", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Ekspor JSON", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = OledColors.PrimaryText)
                         }
                         Box(
                             modifier = Modifier
@@ -225,7 +255,7 @@ fun LibraryScreen(
                                 .padding(vertical = 10.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text("Impor JSON", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Impor JSON", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = OledColors.PrimaryText)
                         }
                     }
                     Spacer(Modifier.height(12.dp))
@@ -239,6 +269,11 @@ fun LibraryScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             items(playlists, key = { it.id }) { pl ->
+                                val coverUrls = pl.items
+                                    .map { it.track.artworkUrl }
+                                    .filter { it.isNotBlank() }
+                                    .distinct()
+                                    .take(4)
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -249,18 +284,10 @@ fun LibraryScreen(
                                         .padding(14.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(44.dp)
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(OledColors.SurfacePill),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Icon(SoundwayIcons.Library, contentDescription = null, tint = OledColors.PrimaryText, modifier = Modifier.size(20.dp))
-                                    }
+                                    PlaylistMosaicCover(urls = coverUrls)
                                     Spacer(Modifier.width(12.dp))
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(pl.name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                        Text(pl.name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = OledColors.PrimaryText)
                                         Text("${pl.items.size} lagu", fontSize = 12.sp, color = OledColors.SecondaryText)
                                     }
                                 }
@@ -332,6 +359,94 @@ fun LibraryScreen(
                 showImportDialog = false
             },
         )
+    }
+}
+
+@Composable
+private fun PlaylistMosaicCover(urls: List<String>) {
+    if (urls.isEmpty()) {
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(OledColors.SurfacePill),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = SoundwayIcons.Library,
+                contentDescription = null,
+                tint = OledColors.PrimaryText,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        return
+    }
+    if (urls.size < 4) {
+        ArtworkImage(
+            url = urls.first(),
+            contentDescription = null,
+            maxPx = 140,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.size(48.dp),
+        )
+        return
+    }
+    Column(
+        modifier = Modifier
+            .size(48.dp)
+            .clip(RoundedCornerShape(12.dp)),
+        verticalArrangement = Arrangement.spacedBy(1.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            ArtworkImage(
+                url = urls[0],
+                contentDescription = null,
+                maxPx = 96,
+                shape = RoundedCornerShape(0.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxSize(),
+            )
+            ArtworkImage(
+                url = urls[1],
+                contentDescription = null,
+                maxPx = 96,
+                shape = RoundedCornerShape(0.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxSize(),
+            )
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            ArtworkImage(
+                url = urls[2],
+                contentDescription = null,
+                maxPx = 96,
+                shape = RoundedCornerShape(0.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxSize(),
+            )
+            ArtworkImage(
+                url = urls[3],
+                contentDescription = null,
+                maxPx = 96,
+                shape = RoundedCornerShape(0.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxSize(),
+            )
+        }
     }
 }
 

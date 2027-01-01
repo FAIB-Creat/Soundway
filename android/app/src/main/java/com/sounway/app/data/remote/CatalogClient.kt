@@ -24,7 +24,11 @@ class CatalogClient(
     private val jioSaavnClient: JioSaavnClient,
     private val youTubeMusicClient: YouTubeMusicClient,
 ) {
-    suspend fun searchAllSources(query: String): List<Track> = coroutineScope {
+    suspend fun searchAllSources(
+        query: String,
+        skipAiContent: Boolean = false,
+        explicitMode: com.sounway.app.core.ExplicitMode = com.sounway.app.core.ExplicitMode.ALL,
+    ): List<Track> = coroutineScope {
         val clean = query.trim()
         if (clean.isEmpty()) return@coroutineScope emptyList()
 
@@ -42,6 +46,7 @@ class CatalogClient(
         merged.addAll(saavn.await())
 
         deduplicateAndEnrich(merged)
+            .filter { TrackDnaClassifier.passesContentFilters(it, skipAiContent, explicitMode) }
     }
 
     suspend fun fetchViralIndonesia(limit: Int = 25): List<Track> = coroutineScope {
@@ -76,15 +81,31 @@ class CatalogClient(
 
     suspend fun fetchMoodTracks(mood: MoodCategory, limit: Int = 16): List<Track> {
         val query = when (mood) {
+            MoodCategory.SEMUA -> "lagu hits indonesia terbaik"
             MoodCategory.VIRAL_TIKTOK -> "viral tiktok indonesia"
             MoodCategory.SENANG -> "lagu pop upbeat bahagia"
             MoodCategory.BERSANTAI -> "lagu santai akustik chill"
             MoodCategory.JEDAG_JEDUG -> "dj jedag jedug viral tiktok"
+            MoodCategory.GALAU -> "lagu galau indonesia sedih"
+            MoodCategory.FOKUS -> "musik fokus belajar instrumental chill"
         }
         val results = searchAllSources(query)
         return results
             .filter { !isSpamTrack(it) }
             .map { it.copy(mood = mood) }
+            .take(limit)
+    }
+
+    suspend fun fetchArtistTopTracks(artistName: String, limit: Int = 18): List<Track> {
+        val clean = artistName.trim()
+        if (clean.isEmpty()) return emptyList()
+        return searchAllSources(clean)
+            .filter { !isSpamTrack(it) }
+            .sortedByDescending {
+                val primaryMatch = it.primaryArtist.equals(clean, ignoreCase = true) ||
+                    it.artist.contains(clean, ignoreCase = true)
+                (if (primaryMatch) 100f else 0f) + it.viralScore + it.sourceCount * 8f
+            }
             .take(limit)
     }
 
@@ -200,6 +221,7 @@ class CatalogClient(
             ?: albumObj?.get("cover_medium")?.jsonPrimitive?.contentOrNull
             ?: ""
         val rank = obj["rank"]?.jsonPrimitive?.intOrNull ?: 0
+        val explicit = obj["explicit_lyrics"]?.jsonPrimitive?.contentOrNull?.equals("true", ignoreCase = true) == true
         val (primary, featured) = TextNormalizer.splitArtists(artist, title)
         return Track(
             id = "dz_$id",
@@ -213,6 +235,7 @@ class CatalogClient(
             primaryArtist = primary,
             featuredArtists = featured,
             viralScore = (rank / 100_000f).coerceIn(0f, 10f),
+            isExplicit = explicit,
         )
     }
 
@@ -237,6 +260,7 @@ class CatalogClient(
             val genre = obj["primaryGenreName"]?.jsonPrimitive?.contentOrNull.orEmpty()
             if (genre.equals("Karaoke", ignoreCase = true)) return@mapNotNull null
             val year = obj["releaseDate"]?.jsonPrimitive?.contentOrNull?.take(4)?.toIntOrNull() ?: 0
+            val explicit = obj["trackExplicitness"]?.jsonPrimitive?.contentOrNull?.equals("explicit", ignoreCase = true) == true
             val (primary, featured) = TextNormalizer.splitArtists(artist, title)
             Track(
                 id = "itunes_${country}_$id",
@@ -251,6 +275,7 @@ class CatalogClient(
                 releaseYear = year,
                 primaryArtist = primary,
                 featuredArtists = featured,
+                isExplicit = explicit,
             )
         }
     } catch (e: CancellationException) {

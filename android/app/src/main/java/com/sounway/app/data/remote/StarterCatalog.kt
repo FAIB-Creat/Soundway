@@ -209,8 +209,79 @@ object StarterCatalog {
                 bucketConfidence = 0.95f,
             ),
         ),
-    )
+        MoodCategory.GALAU to listOf(
+            Track(
+                id = "starter_galau_1",
+                title = "Sisa Rasa",
+                artist = "Mahalini",
+                durationSec = 254,
+                mood = MoodCategory.GALAU,
+                source = "curated",
+                languageBucket = LanguageBucket.INDO,
+                bucketConfidence = 0.98f,
+            ),
+            Track(
+                id = "starter_galau_2",
+                title = "Komang",
+                artist = "Raim Laode",
+                durationSec = 222,
+                mood = MoodCategory.GALAU,
+                source = "curated",
+                languageBucket = LanguageBucket.INDO,
+                bucketConfidence = 0.98f,
+            ),
+            Track(
+                id = "starter_galau_3",
+                title = "Tak Segampang Itu",
+                artist = "Anggi Marito",
+                durationSec = 231,
+                mood = MoodCategory.GALAU,
+                source = "curated",
+                languageBucket = LanguageBucket.INDO,
+                bucketConfidence = 0.98f,
+            ),
+        ),
+        MoodCategory.FOKUS to listOf(
+            Track(
+                id = "starter_fokus_1",
+                title = "Resah",
+                artist = "Payung Teduh",
+                durationSec = 248,
+                mood = MoodCategory.FOKUS,
+                source = "curated",
+                languageBucket = LanguageBucket.INDO,
+                bucketConfidence = 0.98f,
+            ),
+            Track(
+                id = "starter_fokus_2",
+                title = "Zona Nyaman",
+                artist = "Fourtwnty",
+                durationSec = 254,
+                mood = MoodCategory.FOKUS,
+                source = "curated",
+                languageBucket = LanguageBucket.INDO,
+                bucketConfidence = 0.98f,
+            ),
+            Track(
+                id = "starter_fokus_3",
+                title = "Rehat",
+                artist = "Kunto Aji",
+                durationSec = 319,
+                mood = MoodCategory.FOKUS,
+                source = "curated",
+                languageBucket = LanguageBucket.INDO,
+                bucketConfidence = 0.98f,
+            ),
+        ),
+    ).let { base ->
+        val all = (base[MoodCategory.VIRAL_TIKTOK].orEmpty() +
+            base[MoodCategory.SENANG].orEmpty() +
+            base[MoodCategory.BERSANTAI].orEmpty() +
+            base[MoodCategory.GALAU].orEmpty()).distinctBy { it.canonicalKey }
+        base + (MoodCategory.SEMUA to all)
+    }
 
     val fypSeeds: List<Track> = tracksByMood[MoodCategory.VIRAL_TIKTOK].orEmpty() +
-        tracksByMood[MoodCategory.BERSANTAI].orEmpty()
+        tracksByMood[MoodCategory.BERSANTAI].orEmpty() +
+        tracksByMood[MoodCategory.GALAU].orEmpty()
 }

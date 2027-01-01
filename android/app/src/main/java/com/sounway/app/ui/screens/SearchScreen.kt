@@ -38,7 +38,9 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.sounway.app.core.MoodCategory
 import com.sounway.app.core.Track
+import com.sounway.app.links.ExternalLinkParser
 import com.sounway.app.ui.components.ArtworkImage
 import com.sounway.app.ui.components.LoadingDots
 import com.sounway.app.ui.components.SoundwayIcons
@@ -54,11 +56,15 @@ fun SearchScreen(
     currentTrackKey: String?,
     onQueryChange: (String) -> Unit,
     onSubmitQuery: (String) -> Unit,
+    onPasteLink: () -> Unit,
+    onSelectMood: (MoodCategory) -> Unit,
     onClearHistory: () -> Unit,
     onPlayTrack: (Track, List<Track>) -> Unit,
     onAddTrackToPlaylist: (Track) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val parsedLink = if (query.isNotBlank()) ExternalLinkParser.parse(query) else null
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -94,7 +100,7 @@ fun SearchScreen(
             Box(modifier = Modifier.weight(1f)) {
                 if (query.isEmpty()) {
                     Text(
-                        text = "Judul lagu, artis, atau mood...",
+                        text = "Judul lagu, artis, atau tempel tautan...",
                         fontSize = 14.sp,
                         color = OledColors.TertiaryText,
                     )
@@ -113,7 +119,7 @@ fun SearchScreen(
             if (isSearching) {
                 LoadingDots()
             } else if (query.isNotEmpty()) {
-                IconButton(onClick = { onQueryChange("") }, modifier = Modifier.size(28.dp)) {
+                IconButton(onClick = { onQueryChange("") }, modifier = Modifier.size(32.dp)) {
                     Icon(
                         imageVector = SoundwayIcons.Close,
                         contentDescription = "Hapus",
@@ -124,55 +130,166 @@ fun SearchScreen(
             }
         }
 
+        if (parsedLink != null) {
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(OledColors.SurfaceHigh)
+                    .border(1.dp, OledColors.BorderStrong, CircleShape)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = parsedLink.platform.label,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = OledColors.PrimaryText,
+                )
+                Text(
+                    text = parsedLink.searchQuery,
+                    fontSize = 11.sp,
+                    color = OledColors.SecondaryText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
         Spacer(Modifier.height(14.dp))
 
         if (query.isBlank()) {
-            if (recentSearches.isNotEmpty()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Riwayat Pencarian", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        text = "Hapus",
-                        fontSize = 12.sp,
-                        color = OledColors.SecondaryText,
+            LazyColumn(
+                contentPadding = PaddingValues(bottom = 180.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                item {
+                    Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(onClick = onClearHistory)
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                    )
-                }
-                Spacer(Modifier.height(10.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    recentSearches.forEach { term ->
-                        Text(
-                            text = term,
-                            fontSize = 12.sp,
-                            color = OledColors.PrimaryText,
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(OledColors.SurfaceHigh)
+                            .border(1.dp, OledColors.Border, RoundedCornerShape(18.dp))
+                            .clickable(onClick = onPasteLink)
+                            .padding(horizontal = 14.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Buka dari Tautan",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = OledColors.PrimaryText,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = "Tempel tautan Spotify, Apple Music, atau YouTube Music",
+                                fontSize = 12.sp,
+                                color = OledColors.SecondaryText,
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Box(
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .background(OledColors.SurfaceHigh)
-                                .border(1.dp, OledColors.Border, CircleShape)
-                                .clickable {
-                                    onQueryChange(term)
-                                    onSubmitQuery(term)
-                                }
-                                .padding(horizontal = 12.dp, vertical = 7.dp),
-                        )
+                                .background(OledColors.PrimaryText)
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                        ) {
+                            Text(
+                                text = "Tempel Tautan",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = OledColors.Black,
+                            )
+                        }
                     }
                 }
-            } else {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+
+                if (recentSearches.isNotEmpty()) {
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Riwayat Pencarian", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = OledColors.PrimaryText)
+                            Text(
+                                text = "Hapus",
+                                fontSize = 12.sp,
+                                color = OledColors.SecondaryText,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(onClick = onClearHistory)
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            recentSearches.forEach { term ->
+                                Text(
+                                    text = term,
+                                    fontSize = 12.sp,
+                                    color = OledColors.PrimaryText,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(OledColors.SurfaceHigh)
+                                        .border(1.dp, OledColors.Border, CircleShape)
+                                        .clickable {
+                                            onQueryChange(term)
+                                            onSubmitQuery(term)
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                item {
                     Text(
-                        text = "Cari lagu dari Deezer, iTunes, YouTube Music, dan JioSaavn.",
-                        fontSize = 13.sp,
-                        color = OledColors.SecondaryText,
+                        text = "Jelajahi Mood",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = OledColors.PrimaryText,
                     )
+                    Spacer(Modifier.height(10.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MoodCategory.entries.chunked(2).forEach { pair ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                pair.forEach { mood ->
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(54.dp)
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .background(OledColors.SurfaceHigh)
+                                            .border(1.dp, OledColors.Border, RoundedCornerShape(16.dp))
+                                            .clickable { onSelectMood(mood) }
+                                            .padding(horizontal = 14.dp),
+                                        contentAlignment = Alignment.CenterStart,
+                                    ) {
+                                        Text(
+                                            text = mood.label,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = OledColors.PrimaryText,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                if (pair.size == 1) Spacer(Modifier.weight(1f))
+                            }
+                        }
+                    }
                 }
             }
         } else if (results.isEmpty() && !isSearching) {
@@ -186,7 +303,7 @@ fun SearchScreen(
             ) {
                 results.firstOrNull()?.let { top ->
                     item {
-                        Text("Teratas", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        Text("Teratas", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = OledColors.PrimaryText)
                         Spacer(Modifier.height(6.dp))
                         Row(
                             modifier = Modifier
@@ -225,7 +342,7 @@ fun SearchScreen(
                             }
                             Box(
                                 modifier = Modifier
-                                    .size(38.dp)
+                                    .size(40.dp)
                                     .clip(CircleShape)
                                     .background(OledColors.PrimaryText),
                                 contentAlignment = Alignment.Center,
@@ -239,7 +356,7 @@ fun SearchScreen(
                             }
                         }
                         Spacer(Modifier.height(8.dp))
-                        Text("Lagu (${results.size})", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        Text("Lagu (${results.size})", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = OledColors.PrimaryText)
                     }
                 }
 

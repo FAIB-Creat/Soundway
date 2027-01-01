@@ -1,6 +1,7 @@
 package com.sounway.app
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Build
@@ -30,11 +31,20 @@ class MainActivity : ComponentActivity() {
         requestNotificationPermissionIfNeeded()
 
         val container = (application as SoundwayApplication).container
+        extractIncomingLink(intent)?.let { container.pendingExternalLink.value = it }
+
         setContent {
             SoundwayTheme {
                 SoundwayApp(container = container)
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val container = (application as SoundwayApplication).container
+        extractIncomingLink(intent)?.let { container.pendingExternalLink.value = it }
     }
 
     override fun onStart() {
@@ -45,6 +55,15 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         (application as SoundwayApplication).container.playerController.setAppVisible(false)
+    }
+
+    private fun extractIncomingLink(intent: Intent?): String? {
+        if (intent == null) return null
+        return when (intent.action) {
+            Intent.ACTION_VIEW -> intent.dataString?.takeIf { it.isNotBlank() }
+            Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)?.takeIf { it.isNotBlank() }
+            else -> null
+        }
     }
 
     private fun requestNotificationPermissionIfNeeded() {

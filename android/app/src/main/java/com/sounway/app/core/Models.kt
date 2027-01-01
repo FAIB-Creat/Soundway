@@ -4,10 +4,26 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 enum class MoodCategory(val label: String) {
+    SEMUA("Semua"),
     VIRAL_TIKTOK("Viral TikTok"),
     SENANG("Senang"),
     BERSANTAI("Bersantai"),
     JEDAG_JEDUG("Jedag-Jedug"),
+    GALAU("Galau"),
+    FOKUS("Fokus"),
+}
+
+@Serializable
+enum class ExplicitMode(val label: String) {
+    ALL("Semua"),
+    SFW_ONLY("Hanya Aman"),
+    EXPLICIT_ONLY("Eksplisit"),
+}
+
+@Serializable
+enum class WifiQuality(val label: String, val targetKbps: Int) {
+    STANDARD("128 kbps", 128),
+    HIGH("160 kbps", 160),
 }
 
 @Serializable
@@ -119,6 +135,8 @@ data class Track(
     val primaryArtist: String = "",
     val featuredArtists: List<String> = emptyList(),
     val viralScore: Float = 0f,
+    val isExplicit: Boolean = false,
+    val isAiGenerated: Boolean = false,
 ) {
     val canonicalKey: String
         get() = TextNormalizer.canonicalTrackKey(title, artist, formatMode)
@@ -214,6 +232,21 @@ data class UserSettings(
     val recentSearches: List<String> = emptyList(),
     val providerEwmaMs: Map<String, Long> = emptyMap(),
     val learnedArtistBuckets: Map<String, LanguageBucket> = emptyMap(),
+    val skipAiContent: Boolean = false,
+    val explicitMode: ExplicitMode = ExplicitMode.ALL,
+    val wifiQuality: WifiQuality = WifiQuality.HIGH,
+)
+
+data class DiagnosticsSnapshot(
+    val isOnline: Boolean,
+    val isMetered: Boolean,
+    val cacheUsedBytes: Long,
+    val cacheCapMb: Int,
+    val providerEwmaMs: Map<String, Long>,
+    val activeBucket: LanguageBucket,
+    val playedKeysCount: Int,
+    val activeProvider: String,
+    val cachedPlayback: Boolean,
 )
 
 @Serializable

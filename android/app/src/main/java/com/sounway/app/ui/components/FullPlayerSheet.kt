@@ -3,6 +3,7 @@ package com.sounway.app.ui.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,7 +42,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -79,20 +82,18 @@ fun FullPlayerOverlay(
     onOpenQueue: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenSleepTimer: () -> Unit,
+    onOpenArtist: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val track = playback.currentTrack ?: return
     var showLyrics by remember { mutableStateOf(false) }
     var isSeeking by remember { mutableStateOf(false) }
     var seekFraction by remember { mutableFloatStateOf(0f) }
+    var coverDragAccum by remember { mutableFloatStateOf(0f) }
 
-    val statusLabel = when (playback.status) {
-        PlaybackStatus.LOADING, PlaybackStatus.BUFFERING -> "Menyiapkan"
-        PlaybackStatus.PLAYING -> "Diputar"
-        PlaybackStatus.PAUSED -> "Dijeda"
-        PlaybackStatus.ERROR -> "Gagal"
-        PlaybackStatus.IDLE -> "Siap"
-    }
+    val statusLabel = PlaybackUiTruth.statusPillLabel(playback.status)
+    val actionKind = PlaybackUiTruth.primaryActionFor(playback.status)
+    val washColor = PlaybackUiTruth.artworkWashColor(track.canonicalKey)
     val isPlaying = playback.status == PlaybackStatus.PLAYING
     val isLoading = playback.status == PlaybackStatus.LOADING || playback.status == PlaybackStatus.BUFFERING
     val isError = playback.status == PlaybackStatus.ERROR
@@ -113,7 +114,11 @@ fun FullPlayerOverlay(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(OledColors.Black)
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(washColor, OledColors.Black, OledColors.Black),
+                ),
+            )
             .statusBarsPadding()
             .navigationBarsPadding()
             .padding(horizontal = 20.dp),
@@ -199,7 +204,20 @@ fun FullPlayerOverlay(
                     shape = RoundedCornerShape(24.dp),
                     modifier = Modifier
                         .fillMaxWidth(0.86f)
-                        .aspectRatio(1f),
+                        .aspectRatio(1f)
+                        .pointerInput(track.id) {
+                            detectHorizontalDragGestures(
+                                onDragStart = { coverDragAccum = 0f },
+                                onHorizontalDrag = { _, delta -> coverDragAccum += delta },
+                                onDragEnd = {
+                                    when {
+                                        coverDragAccum < -100f -> onNext()
+                                        coverDragAccum > 100f -> onPrevious()
+                                    }
+                                    coverDragAccum = 0f
+                                },
+                            )
+                        },
                 )
 
                 Spacer(Modifier.height(16.dp))
@@ -258,6 +276,10 @@ fun FullPlayerOverlay(
                             color = OledColors.SecondaryText,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { onOpenArtist(track.primaryArtist.ifBlank { track.artist }) }
+                                .padding(vertical = 2.dp),
                         )
                     }
                     IconButton(onClick = onToggleLike) {
@@ -377,21 +399,21 @@ fun FullPlayerOverlay(
                             .clickable(onClick = onTogglePlayPause),
                         contentAlignment = Alignment.Center,
                     ) {
-                        when {
-                            isLoading -> LoadingDots(dotColor = OledColors.Black)
-                            isError -> Icon(
+                        when (actionKind) {
+                            PrimaryActionKind.LOADING -> LoadingDots(dotColor = OledColors.Black)
+                            PrimaryActionKind.RETRY -> Icon(
                                 imageVector = SoundwayIcons.Retry,
                                 contentDescription = "Coba Lagi",
                                 tint = OledColors.Black,
                                 modifier = Modifier.size(26.dp),
                             )
-                            isPlaying -> Icon(
+                            PrimaryActionKind.PAUSE -> Icon(
                                 imageVector = SoundwayIcons.Pause,
                                 contentDescription = "Jeda",
                                 tint = OledColors.Black,
                                 modifier = Modifier.size(28.dp),
                             )
-                            else -> Icon(
+                            PrimaryActionKind.PLAY -> Icon(
                                 imageVector = SoundwayIcons.Play,
                                 contentDescription = "Putar",
                                 tint = OledColors.Black,
@@ -448,6 +470,52 @@ fun FullPlayerOverlay(
                         active = playback.bassBoostEnabled,
                         onClick = onToggleBassBoost,
                         modifier = Modifier.weight(1f),
+                    )
+                }
+
+                Spacer(Modifier.height(14.dp))
+
+                val previewLine = playback.activeLyricLineText.ifBlank {
+                    playback.lyrics?.lines?.firstOrNull()?.text.orEmpty()
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(OledColors.Surface)
+                        .border(1.dp, OledColors.Border, RoundedCornerShape(18.dp))
+                        .clickable { showLyrics = true }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Pratinjau Lirik",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = OledColors.SecondaryText,
+                        )
+                        Text(
+                            text = "Buka",
+                            fontSize = 11.sp,
+                            color = OledColors.TertiaryText,
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = when {
+                            playback.lyricsLoading -> "Memuat lirik..."
+                            previewLine.isNotBlank() -> previewLine
+                            else -> "Ketuk untuk melihat lirik lagu"
+                        },
+                        fontSize = 14.sp,
+                        fontWeight = if (previewLine.isNotBlank()) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (previewLine.isNotBlank()) OledColors.PrimaryText else OledColors.TertiaryText,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
 

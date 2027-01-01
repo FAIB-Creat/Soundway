@@ -101,4 +101,28 @@ class SmartQueueAndDnaTest {
         assertEquals(true, pivot3)
         assertEquals(LanguageBucket.WESTERN, engine.getActiveBucket())
     }
+
+    @Test
+    fun enforcesSkipAiAndExplicitModeContentFilters() {
+        val engine = SmartQueueEngine()
+        val anchor = TrackDnaClassifier.classify(Track("a0", "Satu Bulan", "Bernadya"))
+        engine.onManualTrackPlay(anchor, emptyList())
+
+        val cleanTrack = TrackDnaClassifier.classify(Track("c1", "Lantas", "Juicy Luicy", isExplicit = false))
+        val explicitTrack = TrackDnaClassifier.classify(Track("c2", "Tak Segampang Itu", "Anggi Marito", isExplicit = true))
+        val aiTrack = TrackDnaClassifier.classify(Track("c3", "Rindu Malam Hujan (AI Version)", "Suno AI", isExplicit = false))
+        val candidates = listOf(cleanTrack, explicitTrack, aiTrack)
+
+        engine.updateContentFilters(skipAi = true, explicit = com.sounway.app.core.ExplicitMode.SFW_ONLY)
+        val sfwNoAi = engine.rankAndAddToQueue(anchor, candidates, emptyList(), desiredUpcoming = 10)
+        assertEquals(listOf("c1"), sfwNoAi.map { it.id })
+
+        engine.updateContentFilters(skipAi = true, explicit = com.sounway.app.core.ExplicitMode.EXPLICIT_ONLY)
+        val explicitOnly = engine.rankAndAddToQueue(anchor, candidates, emptyList(), desiredUpcoming = 10)
+        assertEquals(listOf("c2"), explicitOnly.map { it.id })
+
+        engine.updateContentFilters(skipAi = false, explicit = com.sounway.app.core.ExplicitMode.ALL)
+        val allAllowed = engine.rankAndAddToQueue(anchor, candidates, emptyList(), desiredUpcoming = 10)
+        assertEquals(3, allAllowed.size)
+    }
 }

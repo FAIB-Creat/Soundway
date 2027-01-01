@@ -1,5 +1,6 @@
 package com.sounway.app.domain.queue
 
+import com.sounway.app.core.ExplicitMode
 import com.sounway.app.core.LanguageBucket
 import com.sounway.app.core.SubRegion
 import com.sounway.app.core.TasteProfile
@@ -21,6 +22,8 @@ class SmartQueueEngine(
     private var preferredSubGenrePivot: Boolean = false
     private var tasteProfile: TasteProfile = TasteProfile()
     private var learnedArtistBuckets: Map<String, LanguageBucket> = emptyMap()
+    private var skipAiContent: Boolean = false
+    private var explicitMode: ExplicitMode = ExplicitMode.ALL
 
     fun updateTasteProfile(profile: TasteProfile) {
         tasteProfile = profile
@@ -28,6 +31,11 @@ class SmartQueueEngine(
 
     fun updateLearnedBuckets(learned: Map<String, LanguageBucket>) {
         learnedArtistBuckets = learned
+    }
+
+    fun updateContentFilters(skipAi: Boolean, explicit: ExplicitMode) {
+        skipAiContent = skipAi
+        explicitMode = explicit
     }
 
     fun seedPlayedKeys(keys: Set<String>) {
@@ -128,6 +136,7 @@ class SmartQueueEngine(
                 cand.canonicalKey !in sessionPlayedKeys &&
                     cand.bucketConfidence >= MIN_BUCKET_CONFIDENCE &&
                     cand.languageBucket == targetBucket &&
+                    TrackDnaClassifier.passesContentFilters(cand, skipAiContent, explicitMode) &&
                     !isArtistInGap(cand)
             }
 
@@ -236,8 +245,9 @@ class SmartQueueEngine(
         val eligible = discoveryReservePool
             .filterNot { it.canonicalKey in sessionPlayedKeys }
             .filter {
-                activeBucket == LanguageBucket.UNKNOWN ||
-                    (it.languageBucket == activeBucket && it.bucketConfidence >= MIN_BUCKET_CONFIDENCE)
+                TrackDnaClassifier.passesContentFilters(it, skipAiContent, explicitMode) &&
+                    (activeBucket == LanguageBucket.UNKNOWN ||
+                        (it.languageBucket == activeBucket && it.bucketConfidence >= MIN_BUCKET_CONFIDENCE))
             }
             .sortedByDescending { scoreCandidate(anchor, it) }
 
