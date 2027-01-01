@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       app_version:
-        description: Versi rilis (contoh: 4.6.6)
+        description: "Versi rilis (contoh: 4.6.6)"
         type: string
         required: true
         default: '4.6.6'
