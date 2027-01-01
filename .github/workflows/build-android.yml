@@ -3,8 +3,13 @@ name: Build Android
 on:
   workflow_dispatch:
     inputs:
+      app_version:
+        description: Versi rilis (contoh: 4.6.6)
+        type: string
+        required: true
+        default: '4.6.6'
       variant:
-        description: APK variant to build and upload as an artifact
+        description: Tipe build (default foss)
         type: choice
         options: [foss, debug, release]
         default: foss
@@ -21,6 +26,7 @@ jobs:
     permissions:
       contents: read
     with:
+      app-version: ${{ inputs.app_version || '' }}
       variant: ${{ inputs.variant || 'foss' }}
       upload-artifact: ${{ github.event_name == 'workflow_dispatch' }}
       require-signing: false
